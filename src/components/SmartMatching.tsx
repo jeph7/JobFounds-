@@ -1,28 +1,49 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
+  Bot,
   Check,
+  CheckCircle2,
+  ClipboardCheck,
+  Crown,
   Database,
   Info,
   Loader2,
+  Lock,
+  Play,
   PlusCircle,
   Send,
+  ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   UserCheck,
 } from 'lucide-react';
 import {
   CandidateProfile,
   ContractType,
+  CvDocument,
   IntelligenceMatchItem,
   JobListing,
   Lang,
   NeedClassification,
+  ProfileAnalysisSummary,
   SmartMatchReport,
   TrackedApplication,
   WorkMode,
 } from '../types';
 import { computeBaselineMatch } from '../data/initialData';
-import { computeIntelligenceMatches, evaluateSmartMatch } from '../utils/api';
+import {
+  analyzeCandidateProfileApi,
+  AutoApplyRunView,
+  AutoApplySettingsView,
+  BillingEntitlements,
+  computeIntelligenceMatches,
+  evaluateSmartMatch,
+  fetchAutoApplyStatusApi,
+  runAutoApplyNowApi,
+  saveAutoApplySettingsApi,
+} from '../utils/api';
+import { evaluateFrontendProfileCompleteness } from '../utils/profileCompleteness';
 import { safeExternalUrl } from '../utils/safeUrl';
 import type { ApplicationModalTarget } from './ApplicationSubmissionModal';
 
@@ -37,6 +58,11 @@ interface SmartMatchingProps {
   onCreateCrmApplication?: (app: TrackedApplication) => void;
   onOpenApplyModal?: (target: ApplicationModalTarget) => void;
   onNotify?: (msg: string) => void;
+  entitlements?: BillingEntitlements | null;
+  primaryCv?: CvDocument | null;
+  onUpgradePlan?: () => void;
+  onOpenOnboarding?: () => void;
+  onRefreshApplications?: () => void;
 }
 
 function tierBadge(c: NeedClassification, lang: Lang): { label: string; style: string } {
@@ -75,9 +101,41 @@ export function SmartMatching({
   onCreateCrmApplication,
   onOpenApplyModal,
   onNotify,
+  entitlements,
+  primaryCv = null,
+  onUpgradePlan,
+  onOpenOnboarding,
+  onRefreshApplications,
 }: SmartMatchingProps) {
   const [draft, setDraft] = useState<CandidateProfile>(profile);
   const [savedNotice, setSavedNotice] = useState(false);
+
+  const canUseAdvancedMatching = entitlements ? entitlements.canUseAdvancedMatching : false;
+  const canUseAutoApply = entitlements ? entitlements.canUseAutoApply : false;
+
+  const completeness = useMemo(() => evaluateFrontendProfileCompleteness(draft), [draft]);
+
+  // Automatic 8-Dimension Profile Analysis state
+  const [analysisLoading, setAnalysisLoading] = useState(false);
+  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [analysisReport, setAnalysisReport] = useState<ProfileAnalysisSummary | null>(
+    profile.profileAnalysis ?? null
+  );
+
+  // Automatic Job Search & Applications (Premium) state
+  const [autoSettings, setAutoSettings] = useState<AutoApplySettingsView | null>(null);
+  const [autoRuns, setAutoRuns] = useState<AutoApplyRunView[]>([]);
+  const [autoLoading, setAutoLoading] = useState(false);
+  const [autoSaving, setAutoSaving] = useState(false);
+  const [autoRunning, setAutoRunning] = useState(false);
+  const [autoError, setAutoError] = useState<string | null>(null);
+  const [autoResendReady, setAutoResendReady] = useState(false);
+  const [autoDraftEnabled, setAutoDraftEnabled] = useState(false);
+  const [autoDraftConsent, setAutoDraftConsent] = useState(false);
+  const [autoDraftMinScore, setAutoDraftMinScore] = useState(65);
+  const [autoDraftDirect, setAutoDraftDirect] = useState(true);
+  const [autoDraftEmail, setAutoDraftEmail] = useState(true);
+  const [autoDraftPortals, setAutoDraftPortals] = useState(true);
 
   const [matchMode, setMatchMode] = useState<'central' | 'single_job'>('central');
   const [selectedJobId, setSelectedJobId] = useState<string>(
@@ -102,7 +160,158 @@ export function SmartMatching({
 
   useEffect(() => {
     setDraft(profile);
+    if (profile.profileAnalysis) {
+      setAnalysisReport(profile.profileAnalysis);
+    }
   }, [profile]);
+
+  useEffect(() => {
+    if (!signedIn) return;
+    let active = true;
+    setAutoLoading(true);
+    fetchAutoApplyStatusApi()
+      .then((res) => {
+        if (!active) return;
+        setAutoSettings(res.settings);
+        setAutoRuns(res.runs || []);
+        setAutoResendReady(Boolean(res.resendReady));
+        setAutoDraftEnabled(Boolean(res.settings.enabled));
+        setAutoDraftConsent(Boolean(res.settings.consentGranted));
+        setAutoDraftMinScore(res.settings.minMatchScore || 65);
+        setAutoDraftDirect(res.settings.allowDirectPortal !== false);
+        setAutoDraftEmail(res.settings.allowVerifiedEmail !== false);
+        setAutoDraftPortals(res.settings.queueManualPortals !== false);
+      })
+      .catch(() => {
+        // non-blocking
+      })
+      .finally(() => {
+        if (active) setAutoLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [signedIn, canUseAutoApply]);
+
+  const handleRunProfileAnalysis = async () => {
+    if (!signedIn) {
+      onRequireSignIn?.();
+      return;
+    }
+    setAnalysisLoading(true);
+    setAnalysisError(null);
+    try {
+      const res = await analyzeCandidateProfileApi({
+        profile: draft,
+        cv: primaryCv,
+        lang,
+        deepAi: canUseAdvancedMatching,
+      });
+      setAnalysisReport(res.analysis);
+      onSaveProfile({ ...draft, profileAnalysis: res.analysis });
+      onNotify?.(
+        lang === 'fr'
+          ? 'Analyse professionnelle automatique terminée sur les 8 axes.'
+          : 'Automatic 8-dimension professional profile analysis complete.'
+      );
+    } catch (err) {
+      setAnalysisError(
+        err instanceof Error ? err.message : 'Erreur lors de l’analyse du profil.'
+      );
+    } finally {
+      setAnalysisLoading(false);
+    }
+  };
+
+  const handleSaveAutoApplySettings = async () => {
+    if (!signedIn) {
+      onRequireSignIn?.();
+      return;
+    }
+    if (!canUseAutoApply) {
+      onUpgradePlan?.();
+      return;
+    }
+    setAutoSaving(true);
+    setAutoError(null);
+    try {
+      const res = await saveAutoApplySettingsApi({
+        enabled: autoDraftEnabled,
+        consentGranted: autoDraftConsent,
+        minMatchScore: autoDraftMinScore,
+        allowDirectPortal: autoDraftDirect,
+        allowVerifiedEmail: autoDraftEmail,
+        queueManualPortals: autoDraftPortals,
+      });
+      setAutoSettings(res.settings);
+      onNotify?.(
+        lang === 'fr'
+          ? 'Préférences de candidatures automatiques enregistrées.'
+          : 'Automatic application preferences saved.'
+      );
+    } catch (err) {
+      setAutoError(err instanceof Error ? err.message : 'Impossible d’enregistrer les préférences.');
+    } finally {
+      setAutoSaving(false);
+    }
+  };
+
+  const handleRunAutoApplyNow = async () => {
+    if (!signedIn) {
+      onRequireSignIn?.();
+      return;
+    }
+    if (!canUseAutoApply) {
+      onUpgradePlan?.();
+      return;
+    }
+    if (!autoDraftConsent) {
+      setAutoError(
+        lang === 'fr'
+          ? 'Veuillez cocher votre autorisation explicite avant de lancer la recherche automatique.'
+          : 'Please grant explicit consent before running automatic applications.'
+      );
+      return;
+    }
+    if (!completeness.isMandatoryComplete) {
+      setAutoError(
+        lang === 'fr'
+          ? 'Complétez d’abord tous les champs obligatoires de votre profil professionnel.'
+          : 'Complete all mandatory professional profile fields first.'
+      );
+      return;
+    }
+    setAutoRunning(true);
+    setAutoError(null);
+    try {
+      await saveAutoApplySettingsApi({
+        enabled: true,
+        consentGranted: true,
+        minMatchScore: autoDraftMinScore,
+        allowDirectPortal: autoDraftDirect,
+        allowVerifiedEmail: autoDraftEmail,
+        queueManualPortals: autoDraftPortals,
+      });
+      setAutoDraftEnabled(true);
+      const res = await runAutoApplyNowApi({
+        profile: draft,
+        cv: primaryCv,
+        includeLiveFeeds: true,
+      });
+      setAutoSettings(res.settings);
+      setAutoRuns((prev) => [res.run, ...prev.filter((r) => r.id !== res.run.id)].slice(0, 12));
+      onRefreshApplications?.();
+      onNotify?.(
+        lang === 'fr'
+          ? `Recherche automatique terminée : ${res.run.offersScanned} offres analysées, ${res.run.compatibleFound} compatibles, ${res.run.transmittedCount} transmise(s) avec preuve.`
+          : `Auto-apply complete: ${res.run.offersScanned} offers scanned, ${res.run.compatibleFound} compatible, ${res.run.transmittedCount} transmitted with proof.`
+      );
+    } catch (err) {
+      setAutoError(err instanceof Error ? err.message : 'Erreur lors de la recherche automatique.');
+    } finally {
+      setAutoRunning(false);
+    }
+  };
 
   useEffect(() => {
     if (focusedJob) {
@@ -143,6 +352,14 @@ export function SmartMatching({
       onRequireSignIn?.();
       return;
     }
+    if (!canUseAdvancedMatching) {
+      setCentralError(
+        lang === 'fr'
+          ? 'Le matching avancé avec les offres d’emploi et entreprises est réservé au Plan Premium (25 $/mois).'
+          : 'Advanced matching is included in the Premium Plan ($25/month).'
+      );
+      return;
+    }
     onSaveProfile(draft);
     setCentralLoading(true);
     setCentralError(null);
@@ -159,6 +376,14 @@ export function SmartMatching({
 
   const handleRunDeepMatch = async () => {
     if (!selectedJob) return;
+    if (!canUseAdvancedMatching) {
+      setError(
+        lang === 'fr'
+          ? 'L’évaluation avancée sur les 9 critères est réservée au Plan Premium (25 $/mois).'
+          : 'Advanced 9-criteria compatibility evaluation requires the Premium Plan ($25/month).'
+      );
+      return;
+    }
     onSaveProfile(draft);
     setLoading(true);
     setError(null);
@@ -237,11 +462,416 @@ export function SmartMatching({
             <Info className="w-4 h-4 text-jf-blue shrink-0 mt-0.5" aria-hidden="true" />
             <span>
               {lang === 'fr'
-                ? 'Éthique IA : chaque score est explicable, basé sur des preuves sourcées, et ne constitue jamais une décision automatique.'
-                : 'AI Ethics Standard: every score is explainable, backed by sourced proofs, and is never used as an automated hiring decision.'}
+                ? 'Transparence : chaque score est explicable, basé sur des éléments vérifiables, et ne constitue jamais une décision automatique.'
+                : 'Transparency Standard: every score is explainable, backed by verifiable evidence, and is never used as an automated hiring decision.'}
             </span>
           </div>
         </div>
+      </section>
+
+      {/* Profile Completeness + Mandatory vs Optional Status + 8-Dimension Automatic Analysis */}
+      <section className="bg-white border border-jf-border rounded-xl p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <ClipboardCheck className="w-4 h-4 text-jf-blue" />
+              <h2 className="text-sm font-semibold text-jf-navy">
+                {lang === 'fr'
+                  ? 'Complétion du profil professionnel'
+                  : 'Professional Profile Completion'}
+              </h2>
+              <span className="font-mono text-xs font-semibold text-jf-blue">
+                {completeness.completionPercent}%
+              </span>
+              <span className="text-xs text-slate-500">
+                ({lang === 'fr' ? 'Obligatoires' : 'Mandatory'}: {completeness.mandatoryFilled}/{completeness.mandatoryTotal} ·{' '}
+                {lang === 'fr' ? 'Facultatifs' : 'Optional'}: {completeness.optionalFilled}/{completeness.optionalTotal})
+              </span>
+            </div>
+
+            <div className="w-full h-2 bg-jf-soft rounded-full overflow-hidden">
+              <div
+                className={`h-full transition-all duration-300 ${
+                  completeness.isMandatoryComplete ? 'bg-emerald-600' : 'bg-jf-blue'
+                }`}
+                style={{ width: `${completeness.completionPercent}%` }}
+              />
+            </div>
+
+            {completeness.isMandatoryComplete ? (
+              <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  {lang === 'fr'
+                    ? completeness.completionMessageFr
+                    : completeness.completionMessageEn}
+                </span>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-600">
+                {lang === 'fr'
+                  ? `Champs obligatoires restants (${completeness.missingMandatoryKeys.length}) : ${completeness.fields
+                      .filter((f) => f.required && !f.filled)
+                      .map((f) => f.labelFr)
+                      .join(', ')}. Les champs facultatifs peuvent être complétés plus tard.`
+                  : `Remaining mandatory fields (${completeness.missingMandatoryKeys.length}): ${completeness.fields
+                      .filter((f) => f.required && !f.filled)
+                      .map((f) => f.labelEn)
+                      .join(', ')}. Optional fields can be completed anytime.`}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onOpenOnboarding && (
+              <button
+                type="button"
+                onClick={onOpenOnboarding}
+                className="px-3.5 py-2 text-xs font-semibold text-jf-navy bg-jf-ice hover:bg-jf-soft border border-jf-border rounded-lg inline-flex items-center gap-1.5"
+              >
+                <ClipboardCheck className="w-3.5 h-3.5 text-jf-blue" />
+                <span>
+                  {lang === 'fr'
+                    ? 'Questionnaire complet du profil'
+                    : 'Guided Profile Questionnaire'}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void handleRunProfileAnalysis()}
+              disabled={analysisLoading}
+              className="px-3.5 py-2 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5"
+            >
+              {analysisLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 text-jf-sky" />
+              )}
+              <span>
+                {lang === 'fr'
+                  ? 'Analyser mon profil (8 axes)'
+                  : 'Run 8-Dimension Profile Analysis'}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        {analysisError && (
+          <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+            {analysisError}
+          </div>
+        )}
+
+        {analysisReport && (
+          <div className="pt-4 border-t border-jf-border space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-jf-navy">
+                {lang === 'fr'
+                  ? 'Analyse professionnelle automatique — Profil de matching sur 9 critères'
+                  : 'Automatic Professional Analysis — 9-Criteria Matching Profile'}
+              </div>
+              <span className="text-[11px] font-mono text-slate-500">
+                {analysisReport.analyzedAt?.slice(0, 16).replace('T', ' ')}
+                {analysisReport.aiEnriched ? ' · IA Premium' : ''}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="p-3 rounded-lg bg-jf-ice border border-jf-border space-y-1">
+                <div className="font-semibold text-jf-navy">1. CV</div>
+                <p className="text-slate-600">{analysisReport.cvAssessment}</p>
+              </div>
+              <div className="p-3 rounded-lg bg-jf-ice border border-jf-border space-y-1">
+                <div className="font-semibold text-jf-navy">2. Expériences</div>
+                <p className="text-slate-600">{analysisReport.experienceSummary}</p>
+              </div>
+              <div className="p-3 rounded-lg bg-jf-ice border border-jf-border space-y-1">
+                <div className="font-semibold text-jf-navy">3. Compétences</div>
+                <p className="text-slate-600">
+                  {analysisReport.identifiedSkills.length > 0
+                    ? analysisReport.identifiedSkills.slice(0, 10).join(' · ')
+                    : '—'}
+                </p>
+              </div>
+              <div className="p-3 rounded-lg bg-jf-ice border border-jf-border space-y-1">
+                <div className="font-semibold text-jf-navy">4. Diplômes & Langues</div>
+                <p className="text-slate-600">{analysisReport.educationAndLanguagesSummary}</p>
+              </div>
+              <div className="p-3 rounded-lg bg-jf-ice border border-jf-border space-y-1">
+                <div className="font-semibold text-jf-navy">5. Secteurs compatibles</div>
+                <p className="text-slate-600">
+                  {analysisReport.compatibleSectors.length > 0
+                    ? analysisReport.compatibleSectors.join(' · ')
+                    : '—'}
+                </p>
+              </div>
+              <div className="p-3 rounded-lg bg-jf-ice border border-jf-border space-y-1">
+                <div className="font-semibold text-jf-navy">6. Mobilité & Autorisations</div>
+                <p className="text-slate-600">{analysisReport.mobilityAndAuthorizationAssessment}</p>
+              </div>
+              <div className="p-3 rounded-lg bg-jf-ice border border-jf-border space-y-1">
+                <div className="font-semibold text-jf-navy">7. Préférences & Motivations</div>
+                <p className="text-slate-600">{analysisReport.preferencesAndMotivationsSummary}</p>
+              </div>
+              <div className="p-3 rounded-lg bg-jf-ice border border-jf-border space-y-1">
+                <div className="font-semibold text-jf-navy">8. Niveau & Cible</div>
+                <p className="text-slate-600">
+                  {analysisReport.matchingProfile.targetRole} ({analysisReport.matchingProfile.seniorityLevel})
+                </p>
+              </div>
+            </div>
+
+            {analysisReport.matchingProfile.nineCriteriaWeights?.length > 0 && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
+                {analysisReport.matchingProfile.nineCriteriaWeights.map((crit, idx) => (
+                  <div
+                    key={idx}
+                    className="px-3 py-2 rounded-lg border border-jf-border bg-white flex items-start justify-between gap-2"
+                  >
+                    <div>
+                      <div className="font-semibold text-jf-navy">{crit.criterion}</div>
+                      <div className="text-slate-600">{crit.note}</div>
+                    </div>
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-mono shrink-0 ${
+                        crit.status === 'strong'
+                          ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                          : crit.status === 'partial'
+                            ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                            : 'bg-slate-100 text-slate-600'
+                      }`}
+                    >
+                      {crit.status === 'strong' ? 'OK' : crit.status === 'partial' ? 'Partiel' : 'À compléter'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
+      {/* Premium Automatic Job Search & Candidatures Control Center */}
+      <section className="bg-white border border-jf-border rounded-xl p-6 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <Bot className="w-4 h-4 text-jf-blue" />
+              <h2 className="text-base font-semibold text-jf-navy">
+                {lang === 'fr'
+                  ? 'Recherche automatique & candidatures automatiques (Plan Premium)'
+                  : 'Automatic Job Search & Applications (Premium Plan)'}
+              </h2>
+              {autoSettings?.enabled && canUseAutoApply && (
+                <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                  {lang === 'fr' ? 'Actif' : 'Active'}
+                </span>
+              )}
+            </div>
+            <p className="text-xs text-slate-600">
+              {lang === 'fr'
+                ? 'Analyse toutes les offres réellement actives (employeurs directs JOBFOUNDS, ATS intégrés et sources publiques — sans limite artificielle), applique les 9 critères de compatibilité, bloque les doublons et transmet uniquement avec preuve d’envoi réelle.'
+                : 'Scans all live active offers (JOBFOUNDS direct employers, ATS boards, and public feeds — no arbitrary cap), enforces 9-criteria matching, prevents duplicates, and transmits only with real delivery proof.'}
+            </p>
+          </div>
+          {!canUseAutoApply && onUpgradePlan && (
+            <button
+              type="button"
+              onClick={onUpgradePlan}
+              className="px-4 py-2 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap self-start lg:self-center"
+            >
+              <Crown className="w-3.5 h-3.5 text-jf-sky" />
+              <span>
+                {lang === 'fr'
+                  ? 'Débloquer avec Plan Premium (25 $/mois)'
+                  : 'Unlock with Premium ($25/mo)'}
+              </span>
+            </button>
+          )}
+        </div>
+
+        {!canUseAutoApply ? (
+          <div className="p-4 rounded-lg bg-jf-ice border border-jf-border text-xs text-jf-dark flex items-center gap-2.5">
+            <Lock className="w-4 h-4 text-amber-600 shrink-0" />
+            <span>
+              {lang === 'fr'
+                ? 'Votre plan actuel ne donne pas accès aux candidatures automatiques ni au matching avancé. Ce contrôle est appliqué côté serveur. Passez au Plan Premium (25 $/mois) pour activer l’automatisation complète.'
+                : 'Your current plan does not include automatic applications or advanced matching (enforced server-side). Upgrade to Premium ($25/mo) to enable full automation.'}
+            </span>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="p-4 rounded-xl bg-jf-ice/70 border border-jf-border space-y-3 text-xs">
+              <label className="flex items-start gap-2.5 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoDraftConsent}
+                  onChange={(e) => setAutoDraftConsent(e.target.checked)}
+                  className="mt-0.5 accent-jf-blue"
+                />
+                <span className="text-jf-navy leading-relaxed">
+                  <strong>
+                    {lang === 'fr' ? 'Autorisation explicite : ' : 'Explicit consent: '}
+                  </strong>
+                  {lang === 'fr'
+                    ? 'J’autorise JOBFOUNDS à rechercher toutes les offres compatibles avec mon profil et à transmettre mes candidatures sur les canaux directs accessibles (sans jamais inventer de compétences ni envoyer deux fois à la même offre). Les portails employeurs externes nécessitant une saisie manuelle restent honnêtement en statut « En attente d’autorisation ».'
+                    : 'I authorize JOBFOUNDS to search all compatible live offers and transmit my applications on accessible direct channels (without fabricating skills or sending duplicates). External employer portals remain honestly queued as Awaiting Authorization.'}
+                </span>
+              </label>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-jf-border">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoDraftEnabled}
+                    onChange={(e) => setAutoDraftEnabled(e.target.checked)}
+                    className="accent-jf-blue"
+                  />
+                  <span className="font-medium text-jf-navy">
+                    {lang === 'fr' ? 'Automatisation périodique active' : 'Recurring automation enabled'}
+                  </span>
+                </label>
+
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoDraftDirect}
+                    onChange={(e) => setAutoDraftDirect(e.target.checked)}
+                    className="accent-jf-blue"
+                  />
+                  <span className="text-slate-700">
+                    {lang === 'fr' ? 'Employeurs directs JOBFOUNDS' : 'Direct JOBFOUNDS Employers'}
+                  </span>
+                </label>
+
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoDraftEmail}
+                    onChange={(e) => setAutoDraftEmail(e.target.checked)}
+                    className="accent-jf-blue"
+                  />
+                  <span className="text-slate-700">
+                    {lang === 'fr'
+                      ? `E-mail pro vérifié (${autoResendReady ? 'prêt' : 'Resend requis'})`
+                      : `Verified email (${autoResendReady ? 'ready' : 'Resend needed'})`}
+                  </span>
+                </label>
+
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={autoDraftPortals}
+                    onChange={(e) => setAutoDraftPortals(e.target.checked)}
+                    className="accent-jf-blue"
+                  />
+                  <span className="text-slate-700">
+                    {lang === 'fr'
+                      ? 'Préparer les portails externes'
+                      : 'Queue external portals'}
+                  </span>
+                </label>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-jf-border">
+                <label className="flex items-center gap-3">
+                  <span className="font-medium text-jf-navy">
+                    {lang === 'fr' ? 'Seuil minimum de compatibilité :' : 'Minimum match score:'}
+                  </span>
+                  <input
+                    type="range"
+                    min={45}
+                    max={95}
+                    step={5}
+                    value={autoDraftMinScore}
+                    onChange={(e) => setAutoDraftMinScore(Number(e.target.value))}
+                    className="w-32 accent-jf-blue"
+                  />
+                  <span className="font-mono font-semibold text-jf-blue">{autoDraftMinScore}%</span>
+                </label>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveAutoApplySettings()}
+                    disabled={autoSaving || autoLoading}
+                    className="px-3.5 py-2 text-xs font-medium text-jf-navy bg-white border border-jf-border hover:bg-jf-soft rounded-lg disabled:opacity-50"
+                  >
+                    {autoSaving
+                      ? lang === 'fr'
+                        ? 'Enregistrement…'
+                        : 'Saving…'
+                      : lang === 'fr'
+                        ? 'Enregistrer les réglages'
+                        : 'Save Settings'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleRunAutoApplyNow()}
+                    disabled={autoRunning || !autoDraftConsent || !completeness.isMandatoryComplete}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5"
+                  >
+                    {autoRunning ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Play className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {lang === 'fr'
+                        ? 'Lancer la recherche automatique maintenant'
+                        : 'Run Auto-Apply Now'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {autoError && (
+              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                {autoError}
+              </div>
+            )}
+
+            {autoRuns.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-jf-navy">
+                  {lang === 'fr'
+                    ? 'Historique des exécutions automatiques'
+                    : 'Recent Auto-Apply Runs'}
+                </div>
+                <div className="overflow-x-auto border border-jf-border rounded-lg">
+                  <table className="w-full text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-jf-ice border-b border-jf-border text-[11px] text-slate-600">
+                        <th className="py-2 px-3">Date</th>
+                        <th className="py-2 px-3">{lang === 'fr' ? 'Offres analysées' : 'Scanned'}</th>
+                        <th className="py-2 px-3">{lang === 'fr' ? 'Compatibles' : 'Compatible'}</th>
+                        <th className="py-2 px-3">{lang === 'fr' ? 'Transmises (preuve)' : 'Transmitted'}</th>
+                        <th className="py-2 px-3">{lang === 'fr' ? 'Portails en attente' : 'Manual Portals'}</th>
+                        <th className="py-2 px-3">{lang === 'fr' ? 'Doublons évités' : 'Duplicates Blocked'}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-jf-border">
+                      {autoRuns.slice(0, 5).map((run) => (
+                        <tr key={run.id} className="font-mono tabular-nums">
+                          <td className="py-2 px-3 text-slate-600">
+                            {run.createdAt.slice(0, 16).replace('T', ' ')}
+                          </td>
+                          <td className="py-2 px-3 text-jf-navy font-semibold">{run.offersScanned}</td>
+                          <td className="py-2 px-3 text-jf-blue font-semibold">{run.compatibleFound}</td>
+                          <td className="py-2 px-3 text-emerald-700 font-semibold">{run.transmittedCount}</td>
+                          <td className="py-2 px-3 text-amber-700">{run.manualRequiredCount}</td>
+                          <td className="py-2 px-3 text-slate-600">{run.duplicatesPrevented}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </section>
 
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
@@ -346,7 +976,7 @@ export function SmartMatching({
                       .filter(Boolean),
                   })
                 }
-                placeholder="FinTech, IA, Énergie, Cloud…"
+                placeholder="FinTech, Énergie, Santé, Cloud…"
                 className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg"
               />
             </label>
@@ -554,7 +1184,7 @@ export function SmartMatching({
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
                 <span>
-                  {lang === 'fr' ? 'Audit IA 9 critères (1 offre)' : '9-Criteria AI Audit (1 Job)'}
+                  {lang === 'fr' ? 'Analyse 9 critères (1 offre)' : '9-Criteria Breakdown (1 Job)'}
                 </span>
               </button>
             </div>
@@ -562,19 +1192,29 @@ export function SmartMatching({
             {matchMode === 'central' && (
               <button
                 type="button"
-                onClick={() => void handleRunCentralMatching()}
+                onClick={canUseAdvancedMatching ? () => void handleRunCentralMatching() : onUpgradePlan}
                 disabled={centralLoading}
-                className="px-4 py-2 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 rounded-lg inline-flex items-center gap-2"
+                className={`px-4 py-2 text-xs font-semibold rounded-lg inline-flex items-center gap-2 disabled:opacity-50 ${
+                  canUseAdvancedMatching
+                    ? 'text-white bg-jf-blue hover:bg-jf-blue-hover'
+                    : 'text-jf-navy bg-jf-ice border border-jf-border hover:bg-jf-soft'
+                }`}
               >
                 {centralLoading ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
+                ) : canUseAdvancedMatching ? (
                   <Database className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-amber-600" />
                 )}
                 <span>
                   {lang === 'fr'
-                    ? 'Calculer mes correspondances'
-                    : 'Compute Central Matches'}
+                    ? canUseAdvancedMatching
+                      ? 'Calculer mes correspondances'
+                      : 'Matching avancé (Plan Premium)'
+                    : canUseAdvancedMatching
+                      ? 'Compute Central Matches'
+                      : 'Advanced Matching (Premium)'}
                 </span>
               </button>
             )}
@@ -868,17 +1508,29 @@ export function SmartMatching({
                   </select>
                   <button
                     type="button"
-                    onClick={handleRunDeepMatch}
-                    disabled={loading || !selectedJob}
-                    className="px-4 py-2 text-sm font-medium text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 rounded-lg transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
+                    onClick={canUseAdvancedMatching ? handleRunDeepMatch : onUpgradePlan}
+                    disabled={loading || (canUseAdvancedMatching && !selectedJob)}
+                    className={`px-4 py-2 text-sm font-medium rounded-lg transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-50 ${
+                      canUseAdvancedMatching
+                        ? 'text-white bg-jf-blue hover:bg-jf-blue-hover'
+                        : 'text-jf-navy bg-jf-ice border border-jf-border hover:bg-jf-soft'
+                    }`}
                   >
                     {loading ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
+                    ) : canUseAdvancedMatching ? (
                       <SlidersHorizontal className="w-4 h-4" />
+                    ) : (
+                      <Lock className="w-4 h-4 text-amber-600" />
                     )}
                     <span>
-                      {lang === 'fr' ? 'Audit IA (9 critères)' : 'Explain 9-Criteria Fit'}
+                      {lang === 'fr'
+                        ? canUseAdvancedMatching
+                          ? 'Analyser (9 critères)'
+                          : 'Analyse 9 critères (Premium)'
+                        : canUseAdvancedMatching
+                          ? 'Explain 9-Criteria Fit'
+                          : '9-Criteria Fit (Premium)'}
                     </span>
                   </button>
                 </div>
@@ -977,8 +1629,8 @@ export function SmartMatching({
                 <div className="space-y-3">
                   <div className="text-xs text-slate-500">
                     {lang === 'fr'
-                      ? 'Classement indicatif rapide sur les 9 critères officiels — cliquez sur « Audit IA (9 critères) » pour l’évaluation détaillée avec explications.'
-                      : 'Quick indicative ranking across all 9 official criteria — click "Explain 9-Criteria Fit" for a full AI breakdown.'}
+                      ? 'Classement indicatif rapide sur les 9 critères officiels — cliquez sur « Analyser (9 critères) » pour l’évaluation détaillée avec explications.'
+                      : 'Quick indicative ranking across all 9 official criteria — click "Explain 9-Criteria Fit" for a full detailed breakdown.'}
                   </div>
                   {jobs.length === 0 ? (
                     <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-jf-border rounded-lg">

@@ -1268,4 +1268,196 @@ export function closeServerEmployerJob(jobId: string) {
   );
 }
 
+// =============================================================================
+// BILLING & SUBSCRIPTIONS (STRIPE PRODUCTION + SERVER-SIDE ENTITLEMENTS)
+// =============================================================================
+export type BillingPlanId = 'free' | 'candidate_starter' | 'candidate_premium';
+
+export interface BillingEntitlements {
+  effectivePlanId: BillingPlanId;
+  subscriptionStatus: 'free' | 'active' | 'trialing' | 'past_due' | 'canceled' | 'incomplete';
+  isAdmin: boolean;
+  isStripeProductionActive: boolean;
+  isStarterOrAbove: boolean;
+  isPremium: boolean;
+  canSearchAndApply: boolean;
+  canImportAndEditCv: boolean;
+  canUseProCvTemplates: boolean;
+  canGenerateCoverLetters: boolean;
+  canOptimizeCv: boolean;
+  canRunDeepProfileAnalysis: boolean;
+  canUseAdvancedMatching: boolean;
+  canUseAutoApply: boolean;
+  canUseAdvancedTracking: boolean;
+}
+
+export interface BillingPlanItem {
+  id: BillingPlanId;
+  audience: 'candidate' | 'employer' | 'all';
+  configured: boolean;
+  priceMonthlyUsd: number | null;
+  priceLabelFr: string;
+  priceLabelEn: string;
+  nameFr: string;
+  nameEn: string;
+  descriptionFr: string;
+  descriptionEn: string;
+  featuresFr: string[];
+  featuresEn: string[];
+  limitationsFr?: string[];
+  limitationsEn?: string[];
+  recommended?: boolean;
+}
+
+export interface BillingStatusResponse {
+  stripeConfigured: boolean;
+  plans: BillingPlanItem[];
+  entitlements: BillingEntitlements;
+  subscription: {
+    uid: string;
+    email: string;
+    planId: BillingPlanId;
+    status: 'free' | 'active' | 'trialing' | 'past_due' | 'canceled' | 'incomplete';
+    stripeCustomerId: string;
+    stripeSubscriptionId: string;
+    currentPeriodEnd: string | null;
+    updatedAt: string;
+  };
+}
+
+export function fetchBillingStatus() {
+  return requestJson<BillingStatusResponse>('GET', '/api/billing/status');
+}
+
+export function createBillingCheckout(planId: 'candidate_starter' | 'candidate_premium') {
+  return requestJson<{ url: string; sessionId: string }>('POST', '/api/billing/checkout', {
+    planId,
+  });
+}
+
+export function changeBillingPlan(planId: 'candidate_starter' | 'candidate_premium') {
+  return requestJson<{
+    changed: boolean;
+    subscription: BillingStatusResponse['subscription'];
+    entitlements: BillingEntitlements;
+  }>('POST', '/api/billing/change-plan', { planId });
+}
+
+export function syncBillingStatus() {
+  return requestJson<{
+    synced: boolean;
+    subscription: BillingStatusResponse['subscription'] | null;
+    entitlements: BillingEntitlements;
+  }>('POST', '/api/billing/sync', {});
+}
+
+export function openBillingPortal() {
+  return requestJson<{ url: string }>('POST', '/api/billing/portal', {});
+}
+
+// =============================================================================
+// AUTOMATIC PROFILE ANALYSIS & AUTO-APPLY ENGINE
+// =============================================================================
+export interface AutoApplySettingsView {
+  uid: string;
+  enabled: boolean;
+  consentGranted: boolean;
+  consentTimestamp: string;
+  minMatchScore: number;
+  allowDirectPortal: boolean;
+  allowVerifiedEmail: boolean;
+  queueManualPortals: boolean;
+  lastRunAt: string | null;
+  totalSent: number;
+  totalManualQueued: number;
+  totalSkipped: number;
+  updatedAt: string;
+}
+
+export interface AutoApplyRunView {
+  id: string;
+  uid: string;
+  status: string;
+  offersScanned: number;
+  compatibleFound: number;
+  transmittedCount: number;
+  manualRequiredCount: number;
+  skippedCount: number;
+  duplicatesPrevented: number;
+  summary: Array<{
+    companyName: string;
+    roleTitle: string;
+    officialUrl: string;
+    publishedDate?: string;
+    score: number;
+    outcome: 'transmitted' | 'manual_portal_required' | 'duplicate_prevented' | 'skipped';
+    channel: string;
+    reason: string;
+    submissionId?: string;
+    proofId?: string;
+    stage: string;
+  }>;
+  createdAt: string;
+  completedAt: string;
+}
+
+export function analyzeCandidateProfileApi(payload: {
+  profile: CandidateProfile;
+  cv?: CvDocument | null;
+  lang?: Lang;
+  deepAi?: boolean;
+}) {
+  return requestJson<{
+    analysis: import('../types').ProfileAnalysisSummary & {
+      completeness: {
+        completionPercent: number;
+        mandatoryTotal: number;
+        mandatoryFilled: number;
+        optionalTotal: number;
+        optionalFilled: number;
+        isMandatoryComplete: boolean;
+        completionMessageFr: string;
+        completionMessageEn: string;
+        missingMandatoryKeys: string[];
+        missingOptionalKeys: string[];
+      };
+    };
+    entitlements: BillingEntitlements;
+  }>('POST', '/api/profile/analyze', payload);
+}
+
+export function fetchAutoApplyStatusApi() {
+  return requestJson<{
+    entitlements: BillingEntitlements;
+    settings: AutoApplySettingsView;
+    runs: AutoApplyRunView[];
+    resendReady: boolean;
+  }>('GET', '/api/auto-apply/status');
+}
+
+export function saveAutoApplySettingsApi(payload: {
+  enabled?: boolean;
+  consentGranted?: boolean;
+  minMatchScore?: number;
+  allowDirectPortal?: boolean;
+  allowVerifiedEmail?: boolean;
+  queueManualPortals?: boolean;
+}) {
+  return requestJson<{ settings: AutoApplySettingsView }>(
+    'POST',
+    '/api/auto-apply/settings',
+    payload
+  );
+}
+
+export function runAutoApplyNowApi(payload?: {
+  profile?: CandidateProfile;
+  cv?: CvDocument | null;
+  includeLiveFeeds?: boolean;
+}) {
+  return requestJson<{
+    run: AutoApplyRunView;
+    settings: AutoApplySettingsView;
+  }>('POST', '/api/auto-apply/run', payload ?? {});
+}
 

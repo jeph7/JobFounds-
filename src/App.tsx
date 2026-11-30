@@ -51,17 +51,26 @@ import {
 } from './utils/firestoreService';
 import type { ApplicationModalTarget } from './components/ApplicationSubmissionModal';
 import {
+  analyzeCandidateProfileApi,
   AppAuthUser,
   authFetchCurrentSession,
   authLogout,
+  BillingEntitlements,
   deleteServerWorkspace,
+  fetchApplicationSubmissions,
+  fetchBillingStatus,
   fetchServerEmployerJobs,
   fetchServerWorkspace,
   fetchUserNotifications,
   saveServerWorkspace,
   setAppSessionToken,
+  syncBillingStatus,
   syncFirebaseDirectoryProfile,
 } from './utils/api';
+import {
+  evaluateFrontendProfileCompleteness,
+  extractProfileFieldsFromCv,
+} from './utils/profileCompleteness';
 import { MobileBottomNav, Sidebar, TopHeader } from './components/Sidebar';
 import { BrandLogo } from './components/ui';
 import { OfflineIndicator } from './components/PWAInstallButton';
@@ -111,6 +120,11 @@ const CompanyIntelModal = lazy(() =>
 const ApplicationSubmissionModal = lazy(() =>
   import('./components/ApplicationSubmissionModal').then((m) => ({
     default: m.ApplicationSubmissionModal,
+  }))
+);
+const ProfileOnboardingWizard = lazy(() =>
+  import('./components/ProfileOnboardingWizard').then((m) => ({
+    default: m.ProfileOnboardingWizard,
   }))
 );
 
@@ -233,6 +247,9 @@ export default function App() {
     useState<ApplicationModalTarget | null>(null);
   const [serverEmployerJobs, setServerEmployerJobs] = useState<CompanyJobDoc[]>([]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [entitlements, setEntitlements] = useState<BillingEntitlements | null>(null);
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
+  const [detectedFromCvKeys, setDetectedFromCvKeys] = useState<string[]>([]);
 
   const refreshServerEmployerJobs = () => {
     fetchServerEmployerJobs(100)
@@ -774,6 +791,40 @@ export default function App() {
 
   const isVerifiedSignedIn = Boolean(verifiedAccount);
 
+  // Fetch server-verified subscription entitlements whenever the verified account changes
+  // and sync immediately when returning from Stripe Checkout or Customer Portal.
+  useEffect(() => {
+    if (!verifiedAccount?.uid) {
+      setEntitlements(null);
+      return;
+    }
+    let cancelled = false;
+    const params = new URLSearchParams(window.location.search);
+    const returningFromStripe =
+      params.get('billing') === 'success' || params.get('billing') === 'portal';
+
+    const loadBilling = async () => {
+      try {
+        if (returningFromStripe) {
+          const synced = await syncBillingStatus().catch(() => null);
+          if (!cancelled && synced?.entitlements) {
+            setEntitlements(synced.entitlements);
+          }
+        }
+        const status = await fetchBillingStatus();
+        if (!cancelled && status?.entitlements) {
+          setEntitlements(status.entitlements);
+        }
+      } catch {
+        // non-blocking
+      }
+    };
+    void loadBilling();
+    return () => {
+      cancelled = true;
+    };
+  }, [verifiedAccount?.uid, isAdmin]);
+
   const openAuthFlow = (
     mode: AuthModalMode,
     destination?: { tab: WorkspaceTab; subTab?: 'tracker' | 'interview' | 'mobility' }
@@ -967,6 +1018,7 @@ export default function App() {
       type: 'Confirmed Job',
       stage: 'Opportunity Identified',
       dateAdded: new Date().toISOString().slice(0, 10),
+      publishedDate: job.publishedDate || undefined,
       followUpDate: followDate,
       sourceUrl: job.sourceUrl,
       salaryRange: job.salaryRange,
@@ -979,6 +1031,93 @@ export default function App() {
         ? `Ajouté au CRM : ${job.company} — ${job.title}`
         : `Tracked in CRM: ${job.company} — ${job.title}`
     );
+  };
+
+  // Post-CV-Import Mandatory Onboarding Flow: extract CV data, auto-save profile, ask only missing questions
+  const handleCvImported = (importedCv: CvDocument) => {
+    const { mergedProfile, detectedFromCvKeys } = extractProfileFieldsFromCv(
+      importedCv,
+      profileRef.current
+    );
+    handleSaveProfile(mergedProfile);
+    setDetectedFromCvKeys(detectedFromCvKeys);
+    const check = evaluateFrontendProfileCompleteness(mergedProfile);
+    if (check.isMandatoryComplete) {
+      showNotice(
+        lang === 'fr'
+          ? check.completionMessageFr
+          : check.completionMessageEn
+      );
+      analyzeCandidateProfileApi({
+        profile: mergedProfile,
+        cv: importedCv,
+        lang: langRef.current,
+        deepAi: Boolean(entitlements?.isPremium),
+      })
+        .then((res) => {
+          handleSaveProfile({ ...mergedProfile, profileAnalysis: res.analysis });
+        })
+        .catch(() => {});
+    }
+    setOnboardingOpen(true);
+  };
+
+  const handleRefreshApplicationsFromServer = () => {
+    fetchApplicationSubmissions(60)
+      .then((res) => {
+        const subs = res.submissions || [];
+        if (subs.length === 0) return;
+        setApplications((prev) => {
+          const next = [...prev];
+          for (const sub of subs) {
+            const exists = next.find(
+              (a) =>
+                a.submissionId === sub.id ||
+                (a.company.toLowerCase() === sub.companyName.toLowerCase() &&
+                  a.role.toLowerCase() === sub.roleTitle.toLowerCase())
+            );
+            const proofText = sub.transmitted
+              ? `Reçu ${sub.id}${sub.providerMessageId ? ` · Preuve ${sub.providerMessageId}` : ''}`
+              : 'Portail externe en attente de confirmation — aucun envoi fictif';
+            if (!exists) {
+              next.unshift({
+                id: `app_sub_${sub.id}`,
+                role: sub.roleTitle,
+                company: sub.companyName,
+                companyId: sub.companyId || undefined,
+                location: 'International',
+                type: sub.opportunityType === 'hidden_opportunity' ? 'Spontaneous' : 'Confirmed Job',
+                stage: sub.transmitted
+                  ? sub.deliveryStatus === 'transmitted_jobfounds_portal'
+                    ? 'Receipt Confirmed'
+                    : 'Application Sent'
+                  : 'Awaiting Authorization',
+                dateAdded: sub.createdAt.slice(0, 10),
+                sentDate: sub.transmitted ? sub.createdAt.slice(0, 10) : undefined,
+                sourceUrl: sub.officialUrl || undefined,
+                contactName: sub.recipientName || undefined,
+                contactChannel: sub.recipientEmail || sub.channel,
+                cvVersionName: sub.cvVersionName || undefined,
+                approvalStatus: sub.transmitted ? 'approved_by_user' : 'pending_user_approval',
+                submissionId: sub.id,
+                deliveryStatus: sub.deliveryStatus,
+                deliveryChannel: sub.channel,
+                providerMessageId: sub.providerMessageId || undefined,
+                proofSummary: proofText,
+                responseReceived: Boolean(sub.employerReply),
+                responseSummary: sub.employerReply || undefined,
+                responseSource: sub.employerReply ? 'in_app_message' : 'none',
+                notes: sub.subject || '',
+              });
+            }
+          }
+          return next;
+        });
+      })
+      .catch(() => {});
+    fetchUserNotifications()
+      .then((res) => setServerUnreadNotifs(res.unreadCount || 0))
+      .catch(() => {});
   };
 
   const handleTrackSpontaneous = (opp: HiddenOpportunity) => {
@@ -1474,6 +1613,9 @@ export default function App() {
                 onSelectVersion={setActiveCvId}
                 onUpdateVersions={handleUpdateCvVersions}
                 targetJobPrefill={tailorJobPrefill}
+                entitlements={entitlements}
+                onUpgradePlan={() => setActiveTab('account')}
+                onCvImported={handleCvImported}
               />
             )}
 
@@ -1483,6 +1625,8 @@ export default function App() {
                 cvVersions={cvVersions}
                 jobs={mergedJobs}
                 prefillJob={atsJobPrefill}
+                entitlements={entitlements}
+                onUpgradePlan={() => setActiveTab('account')}
               />
             )}
 
@@ -1498,6 +1642,11 @@ export default function App() {
                 onCreateCrmApplication={handleSaveApplication}
                 onOpenApplyModal={(target) => setApplicationModalTarget(target)}
                 onNotify={showNotice}
+                entitlements={entitlements}
+                primaryCv={cvVersions.find((v) => v.id === activeCvId) ?? cvVersions[0] ?? null}
+                onUpgradePlan={() => setActiveTab('account')}
+                onOpenOnboarding={() => setOnboardingOpen(true)}
+                onRefreshApplications={handleRefreshApplicationsFromServer}
               />
             )}
 
@@ -1522,6 +1671,8 @@ export default function App() {
                 openAddFormSignal={0}
                 initialSubTab={careerSubTab}
                 subTabTrigger={careerSubTabSeq}
+                entitlements={entitlements}
+                onUpgradePlan={() => setActiveTab('account')}
               />
             )}
 
@@ -1586,6 +1737,9 @@ export default function App() {
                 onSignIn={handleOpenLoginModal}
                 onSignOut={handleSignOut}
                 onDeleteAllData={handleDeleteAllData}
+                onBillingUpdated={(status) => {
+                  if (status?.entitlements) setEntitlements(status.entitlements);
+                }}
                 exportPayload={{
                   profile,
                   cvVersions,
@@ -1664,7 +1818,34 @@ export default function App() {
               );
             }}
             onSendDirectEmployerMessage={handleSendDirectEmployerMessage}
+            entitlements={entitlements}
+            onUpgradePlan={() => {
+              setApplicationModalTarget(null);
+              setActiveTab('account');
+            }}
             onClose={() => setApplicationModalTarget(null)}
+          />
+        </Suspense>
+      )}
+
+      {onboardingOpen && (
+        <Suspense fallback={null}>
+          <ProfileOnboardingWizard
+            lang={lang}
+            profile={profile}
+            primaryCv={cvVersions.find((v) => v.id === activeCvId) ?? cvVersions[0] ?? null}
+            detectedFromCvKeys={detectedFromCvKeys}
+            onUpdateProfile={handleSaveProfile}
+            onClose={() => setOnboardingOpen(false)}
+            onCompleted={() => {
+              setOnboardingOpen(false);
+              showNotice(
+                lang === 'fr'
+                  ? 'Votre profil professionnel est complet.'
+                  : 'Your professional profile is complete.'
+              );
+              setActiveTab('matching');
+            }}
           />
         </Suspense>
       )}

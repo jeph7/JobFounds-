@@ -6,6 +6,7 @@ import {
   type NeedClassification,
   createApplicationSubmission,
   createNotification,
+  hasUserAppliedToOffer,
   isSourceEnabled,
   recordSourceCall,
 } from './serverEngineDb.ts';
@@ -162,6 +163,20 @@ export interface SubmitRealApplicationResult {
   nextStepUrl?: string;
   mxVerified?: boolean;
   availabilityCheck?: LiveJobAvailabilityResult | null;
+}
+
+export class DuplicateApplicationError extends Error {
+  public readonly statusCode = 409;
+  public readonly code = 'DUPLICATE_APPLICATION';
+  public readonly existingId?: string;
+  public readonly existingStatus?: string;
+
+  constructor(message: string, existingId?: string, existingStatus?: string) {
+    super(message);
+    this.name = 'DuplicateApplicationError';
+    this.existingId = existingId;
+    this.existingStatus = existingStatus;
+  }
 }
 
 const CLOSED_JOB_PATTERNS: RegExp[] = [
@@ -551,6 +566,21 @@ export async function submitRealApplication(
   const coverLetter = clampStr(input.coverLetter, 10_000);
   if (!companyName || !roleTitle) {
     throw new Error('Le nom de l’entreprise et l’intitulé du poste sont requis.');
+  }
+
+  // Strict server-side duplicate prevention: never apply twice to the same company/role or official URL
+  const dupCheck = hasUserAppliedToOffer({
+    userId: input.userId,
+    companyName,
+    roleTitle,
+    officialUrl: input.officialUrl,
+  });
+  if (dupCheck.duplicate) {
+    throw new DuplicateApplicationError(
+      `Vous avez déjà enregistré ou transmis une candidature pour « ${roleTitle} » chez ${companyName}. Les doublons sont automatiquement bloqués.`,
+      dupCheck.existingId,
+      dupCheck.existingStatus
+    );
   }
 
   // CHANNEL 1: Direct verified corporate email via Resend

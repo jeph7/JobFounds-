@@ -40,7 +40,7 @@ interface LandingPageProps {
   onStartRegister: () => void;
 }
 
-type InfoModalKey = 'about' | 'privacy' | 'terms' | 'limits' | 'contact' | null;
+type InfoModalKey = 'about' | 'legal' | 'privacy' | 'terms' | 'limits' | 'contact' | null;
 type OfferFilterPreset = 'all' | 'europe' | 'north_america' | 'remote' | 'direct';
 type TrialStage = 'a_preparer' | 'envoyee' | 'entretien' | 'reponse';
 
@@ -148,6 +148,7 @@ export function LandingPage({
   onChangeLang,
   signedInEmail,
   onNavigate,
+  onSelectPersona,
   onSignIn,
   onStartRegister,
 }: LandingPageProps) {
@@ -901,18 +902,40 @@ export function LandingPage({
         onNavigate('jobs');
       },
     },
-    terms: {
-      title: isFr ? 'Conditions d’utilisation' : 'Terms of Use',
+    legal: {
+      title: isFr ? 'Mentions légales' : 'Legal Notice',
       paragraphs: isFr
         ? [
-            'JOBFOUNDS donne accès à des offres d’emploi internationales et d’employeurs inscrits, ainsi qu’à des outils de préparation et de suivi des candidatures.',
-            'Chaque utilisateur est responsable de l’exactitude des informations transmises dans son CV et ses dossiers. Vérifiez toujours les conditions d’un poste directement auprès de l’employeur.',
-            'JOBFOUNDS ne garantit ni l’obtention d’un emploi, ni une convocation en entretien, ni une réponse des employeurs.',
+            'Éditeur de la plateforme : JOBFOUNDS (jobfounds.com) — Service indépendant d’accompagnement professionnel, de recherche d’emploi internationale, de mise en relation employeurs et de suivi de candidatures.',
+            'Contact officiel & délégué à la protection des données : contact@jobfounds.com.',
+            'Hébergement & infrastructure : serveur applicatif hébergé sur infrastructure sécurisée HTTPS (Hostinger / Google Cloud & Firebase). Les paiements par carte bancaire, lorsqu’ils sont activés, sont traités exclusivement par Stripe (aucune donnée bancaire n’est stockée sur JOBFOUNDS).',
+            'Propriété intellectuelle : l’interface, la marque JOBFOUNDS et les contenus éditoriaux sont protégés. Les marques, logos et annonces d’entreprises tierces demeurent la propriété exclusive de leurs détenteurs respectifs.',
           ]
         : [
-            'JOBFOUNDS provides access to international job openings and registered employers, along with application preparation and tracking tools.',
-            'Users remain responsible for the accuracy of their CVs and submitted applications. Always confirm job terms directly with the employer.',
-            'JOBFOUNDS does not guarantee employment, interviews, or employer responses.',
+            'Platform Publisher: JOBFOUNDS (jobfounds.com) — Independent international career guidance, job search, employer connection, and application-tracking service.',
+            'Official Contact & Data Protection Contact: contact@jobfounds.com.',
+            'Hosting & Infrastructure: Hosted on HTTPS-encrypted cloud infrastructure (Hostinger / Google Cloud & Firebase). Optional card payments are processed exclusively through Stripe; JOBFOUNDS never stores payment card numbers.',
+            'Intellectual Property: The JOBFOUNDS interface, brand, and original editorial content are protected. Third-party company names, logos, and external job listings remain the exclusive property of their respective owners.',
+          ],
+      actionLabel: isFr ? 'Contacter l’équipe' : 'Contact Team',
+      onAction: () => {
+        setInfoModal('contact');
+      },
+    },
+    terms: {
+      title: isFr ? 'Conditions générales d’utilisation (CGU)' : 'Terms of Use',
+      paragraphs: isFr
+        ? [
+            '1. Objet : JOBFOUNDS met à disposition un espace permettant de consulter des offres d’emploi, préparer des dossiers de candidature, suivre ses démarches et, pour les employeurs, publier des postes ouverts.',
+            '2. Responsabilité de l’utilisateur : chaque candidat et chaque employeur garantit l’exactitude, la sincérité et la légalité des informations publiées ou transmises (CV, lettres, offres d’emploi, coordonnées).',
+            '3. Offres tierces & abonnements : les annonces externes renvoient vers les sites officiels des employeurs, qui restent seuls responsables de leur contenu et de leur recrutement. Les formules payantes éventuelles sont sans engagement et résiliables à tout moment depuis le portail de facturation.',
+            '4. Absence de garantie d’embauche : JOBFOUNDS est un outil d’accompagnement et de mise en relation ; il ne garantit ni réponse, ni entretien, ni signature de contrat de travail.',
+          ]
+        : [
+            '1. Scope: JOBFOUNDS provides a workspace to browse job openings, prepare application materials, track submissions, and allow employers to publish open roles.',
+            '2. User Responsibility: Candidates and employers are solely responsible for the accuracy, honesty, and legality of all information they publish or submit (CVs, cover letters, job listings, and contact details).',
+            '3. Third-Party Listings & Subscriptions: External job postings link to official employer sites, which remain solely responsible for hiring terms. Optional paid plans carry no lock-in and can be canceled anytime via the billing portal.',
+            '4. No Employment Guarantee: JOBFOUNDS is a career and recruitment workspace; it never guarantees replies, interviews, or job offers.',
           ],
       actionLabel: isFr ? 'Gérer mon compte' : 'Manage Account',
       onAction: () => {
@@ -921,17 +944,19 @@ export function LandingPage({
       },
     },
     privacy: {
-      title: isFr ? 'Politique de confidentialité' : 'Privacy Policy',
+      title: isFr ? 'Politique de confidentialité & RGPD' : 'Privacy Policy & GDPR',
       paragraphs: isFr
         ? [
-            'Vos données (profil, CV, candidatures suivies) servent uniquement au fonctionnement de votre espace JOBFOUNDS et aux envois que vous validez explicitement.',
-            'La connexion Google et la synchronisation Gmail sont entièrement facultatives et révocables à tout moment.',
-            'Conformément au RGPD, vous pouvez consulter, exporter ou supprimer intégralement vos données depuis votre espace compte.',
+            '1. Finalité des données : les informations que vous enregistrez (profil, CV, candidatures suivies, préférences d’alertes) sont utilisées uniquement pour faire fonctionner votre espace JOBFOUNDS et effectuer les actions que vous validez explicitement.',
+            '2. Base légale & consentement : le traitement repose sur l’exécution du service demandé et votre consentement explicite. La connexion Google et la synchronisation Gmail sont totalement facultatives et révocables à tout moment.',
+            '3. Conservation & sécurité : vos données sont protégées par chiffrement en transit (HTTPS) et contrôle d’accès par compte. Nous ne revendons jamais vos données personnelles à des tiers.',
+            '4. Vos droits (RGPD) : vous disposez d’un droit d’accès, de rectification, de portabilité (export JSON) et de suppression intégrale de votre compte directement depuis la rubrique « Compte & RGPD » ou en écrivant à contact@jobfounds.com.',
           ]
         : [
-            'Your data (profile, resumes, tracked applications) is used strictly to operate your JOBFOUNDS workspace and send submissions you explicitly authorize.',
-            'Google sign-in and Gmail reply synchronization are completely optional and revocable at any time.',
-            'You can export or permanently delete all of your stored data at any time from your account settings.',
+            '1. Purpose of Processing: Information you enter (profile, resumes, tracked applications, alert preferences) is used strictly to run your JOBFOUNDS workspace and perform actions you explicitly confirm.',
+            '2. Legal Basis & Consent: Processing is based on delivering the requested service and your explicit consent. Google sign-in and Gmail reply sync are completely optional and revocable anytime.',
+            '3. Security & Non-Sale Commitment: Data is protected with HTTPS encryption and per-account access controls. We never sell personal data to third parties.',
+            '4. Your Rights (GDPR): You can access, rectify, export (JSON), or permanently delete your account and stored data directly inside Account & Privacy or by emailing contact@jobfounds.com.',
           ],
       actionLabel: isFr ? 'Mes droits & RGPD' : 'Privacy & GDPR',
       onAction: () => {
@@ -1862,6 +1887,50 @@ export function LandingPage({
           </motion.div>
         </section>
 
+        {/* 7B. DIRECT EMPLOYER & RECRUITER ONBOARDING CALLOUT */}
+        <section className="bg-[#F4F8FC] py-16 sm:py-20 border-b border-jf-border">
+          <motion.div
+            {...REVEAL}
+            className="max-w-[1200px] mx-auto px-4 sm:px-6 lg:px-8"
+          >
+            <div className="rounded-3xl bg-white border border-jf-border p-8 sm:p-10 lg:p-12 shadow-[0_20px_50px_-30px_rgba(6,19,47,0.14)] grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+              <div className="lg:col-span-8 space-y-3.5">
+                <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-jf-blue">
+                  <Building2 className="w-4 h-4" />
+                  <span>{isFr ? 'Espace Employeurs & Recruteurs' : 'Employers & Recruiters'}</span>
+                </div>
+                <h2 className="font-display text-2xl sm:text-3xl font-bold text-jf-navy tracking-tight leading-snug">
+                  {isFr
+                    ? 'Vous recrutez ? Publiez vos offres directement sur JOBFOUNDS.'
+                    : 'Hiring right now? Publish your open roles directly on JOBFOUNDS.'}
+                </h2>
+                <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-2xl">
+                  {isFr
+                    ? 'Diffusez vos annonces en quelques minutes, recevez des candidatures structurées et échangez directement avec les candidats depuis votre portail employeur.'
+                    : 'Publish your vacancies in minutes, receive structured applications, and communicate directly with candidates from your dedicated employer portal.'}
+                </p>
+              </div>
+              <div className="lg:col-span-4 flex flex-col sm:flex-row lg:flex-col gap-3 lg:items-end">
+                <button
+                  type="button"
+                  onClick={() => onSelectPersona('recruiter', 'recruiters')}
+                  className="group w-full sm:w-auto lg:w-full inline-flex items-center justify-center gap-2 px-7 py-3.5 text-sm font-semibold text-white bg-jf-navy hover:bg-jf-dark rounded-full transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <span>{isFr ? 'Publier une offre' : 'Post a Job Opening'}</span>
+                  <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectPersona('recruiter', 'recruiters')}
+                  className="w-full sm:w-auto lg:w-full px-6 py-3 text-sm font-semibold text-jf-navy bg-jf-ice hover:bg-jf-soft/60 border border-jf-border rounded-full transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  {isFr ? 'Ouvrir l’espace recruteur' : 'Open Employer Portal'}
+                </button>
+              </div>
+            </div>
+          </motion.div>
+        </section>
+
         {/* 8. FINAL FULL-BLEED DEEP NAVY CTA */}
         <section className="bg-jf-navy text-white py-20 sm:py-28">
           <motion.div
@@ -1943,7 +2012,7 @@ export function LandingPage({
                 <li>
                   <button
                     type="button"
-                    onClick={() => onNavigate('recruiters')}
+                    onClick={() => onSelectPersona('recruiter', 'recruiters')}
                     className="hover:text-jf-blue transition-colors cursor-pointer"
                   >
                     {isFr ? 'Espace employeurs & recruteurs' : 'Employers & Recruiters'}
@@ -1969,10 +2038,19 @@ export function LandingPage({
                 <li>
                   <button
                     type="button"
+                    onClick={() => setInfoModal('legal')}
+                    className="hover:text-jf-blue transition-colors cursor-pointer"
+                  >
+                    {isFr ? 'Mentions légales' : 'Legal Notice'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
                     onClick={() => setInfoModal('terms')}
                     className="hover:text-jf-blue transition-colors cursor-pointer"
                   >
-                    {isFr ? 'Conditions d’utilisation' : 'Terms of Use'}
+                    {isFr ? 'Conditions d’utilisation (CGU)' : 'Terms of Use'}
                   </button>
                 </li>
                 <li>
@@ -1981,7 +2059,7 @@ export function LandingPage({
                     onClick={() => setInfoModal('privacy')}
                     className="hover:text-jf-blue transition-colors cursor-pointer"
                   >
-                    {isFr ? 'Politique de confidentialité' : 'Privacy Policy'}
+                    {isFr ? 'Politique de confidentialité (RGPD)' : 'Privacy Policy (GDPR)'}
                   </button>
                 </li>
                 <li>

@@ -495,8 +495,8 @@ export function GlobalJobSearch({
         setError(
           L(
             lang,
-            'Aucune offre directe retournée pour ces filtres. Essayez une requête plus large ou lancez la Recherche IA.',
-            'No live API feed listings returned for these filters. Try broadening your query or run Live AI Search.'
+            'Aucune offre directe retournée pour ces filtres. Essayez une requête plus large ou lancez la recherche étendue.',
+            'No live listings returned for these filters. Try broadening your query or run Extended Search.'
           )
         );
       }
@@ -592,8 +592,8 @@ export function GlobalJobSearch({
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder={L(
                   lang,
-                  'Poste, compétence ou mot-clé (ex. Product Manager, IA, Finance)',
-                  'Role, skill, or keyword (e.g. Product Manager, AI, Finance)'
+                  'Poste, compétence ou mot-clé (ex. Product Manager, Finance, Ingénierie)',
+                  'Role, skill, or keyword (e.g. Product Manager, Finance, Engineering)'
                 )}
                 className="w-full text-sm text-jf-navy placeholder:text-slate-400 focus:outline-none"
               />
@@ -635,7 +635,7 @@ export function GlobalJobSearch({
                 className="w-full h-full min-h-10 px-4 py-2 text-sm font-medium text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-60 rounded-md transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap"
               >
                 {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-                <span>{L(lang, 'Recherche IA', 'Live AI Search')}</span>
+                <span>{L(lang, 'Recherche étendue', 'Extended Search')}</span>
               </button>
             </div>
           </form>
@@ -671,7 +671,7 @@ export function GlobalJobSearch({
                 ) : (
                   <Rss className="w-3.5 h-3.5 text-jf-sky" />
                 )}
-                <span>{tr.common.liveFeeds} (ATS · Jobicy · Himalayas · Remotive · Arbeitnow · Muse)</span>
+                <span>{tr.common.liveFeeds} (Carrières · Jobicy · Himalayas · Remotive · Arbeitnow · Muse)</span>
               </button>
 
               <button
@@ -975,15 +975,15 @@ export function GlobalJobSearch({
               </p>
               <p className="text-xs text-slate-500">
                 {lang === 'fr'
-                  ? 'Lancez une recherche IA en direct pour explorer les offres mondiales actuelles sur le web.'
-                  : 'Run a live AI search to retrieve current global job openings from the web.'}
+                  ? 'Lancez une recherche étendue en direct pour explorer les offres mondiales actuelles sur le web.'
+                  : 'Run an extended live search to retrieve current global job openings from the web.'}
               </p>
               <button
                 type="button"
                 onClick={() => handleLiveAiSearch()}
                 className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors"
               >
-                {lang === 'fr' ? 'Lancer une recherche IA en direct' : 'Run Live Global AI Search'}
+                {lang === 'fr' ? 'Lancer une recherche étendue' : 'Run Extended Global Search'}
               </button>
             </div>
           ) : (
@@ -1280,7 +1280,7 @@ export function GlobalJobSearch({
                         >
                           <SlidersHorizontal className="w-3.5 h-3.5" />
                           <span>
-                            {lang === 'fr' ? 'Audit IA 9 critères' : '9-Criteria AI Audit'}
+                            {lang === 'fr' ? 'Analyse 9 critères' : '9-Criteria Match'}
                           </span>
                         </button>
                       </div>

@@ -235,7 +235,7 @@ export interface CvEducation {
   year: string;
 }
 
-export type CvTemplateId = 'executive' | 'structured' | 'international';
+export type CvTemplateId = 'standard' | 'executive' | 'structured' | 'international';
 
 export interface CvDocument {
   id: string;
@@ -279,13 +279,56 @@ export interface AtsReport {
   detailedReport: string;
 }
 
+export interface LanguageProficiency {
+  language: string;
+  level: string;
+}
+
+export interface ProfileAnalysisSummary {
+  analyzedAt: string;
+  aiEnriched: boolean;
+  cvAssessment: string;
+  experienceSummary: string;
+  identifiedSkills: string[];
+  educationAndLanguagesSummary: string;
+  compatibleSectors: string[];
+  mobilityAndAuthorizationAssessment: string;
+  preferencesAndMotivationsSummary: string;
+  matchingProfile: {
+    targetRole: string;
+    seniorityLevel: string;
+    coreSkills: string[];
+    languages: string[];
+    preferredCountries: string[];
+    workModes: string[];
+    contractTypes: string[];
+    workAuthorization: string;
+    availability: string;
+    minSalaryAnnualUsd: number;
+    nineCriteriaWeights: Array<{
+      criterion: string;
+      status: 'strong' | 'partial' | 'missing';
+      note: string;
+    }>;
+  };
+  recommendations: string[];
+}
+
 export interface CandidateProfile {
   fullName: string;
   currentTitle: string;
+  targetRole?: string;
   yearsExperience: number;
+  previousExperiencesSummary?: string;
+  responsibilities?: string;
+  educationLevel?: string;
   highestDegree: string;
+  institutions?: string[];
+  certifications?: string[];
+  complementaryTraining?: string;
   skills: string[];
   languages: string[];
+  languageProficiencies?: LanguageProficiency[];
   preferredCountries: string[];
   preferredCities: string[];
   minSalaryAnnualUsd: number;
@@ -293,10 +336,18 @@ export interface CandidateProfile {
   availability: string;
   preferredWorkModes: WorkMode[];
   preferredContracts: ContractType[];
+  contractTypes?: string[];
   originCountry: string;
   workAuthorization?: string;
   relocationReady?: boolean;
   targetSectors?: string[];
+  motivations?: string;
+  careerGoals?: string;
+  interests?: string[];
+  preferredCompanyTypes?: string[];
+  desiredWorkEnvironment?: string;
+  onboardingCompletedAt?: string;
+  profileAnalysis?: ProfileAnalysisSummary | null;
 }
 
 export interface SmartMatchReport {
@@ -314,9 +365,12 @@ export interface SmartMatchReport {
 
 export type ApplicationStage =
   | 'Opportunity Identified'
+  | 'Compatibility Verified'
   | 'Application Prepared'
   | 'Awaiting Authorization'
   | 'Application Sent'
+  | 'Receipt Confirmed'
+  | 'Awaiting Response'
   | 'Message Received'
   | 'Under Review'
   | 'Interview Scheduled'
@@ -340,6 +394,7 @@ export interface TrackedApplication {
   type: 'Confirmed Job' | 'Spontaneous';
   stage: ApplicationStage;
   dateAdded: string;
+  publishedDate?: string;
   sentDate?: string;
   followUpDate?: string;
   interviewDate?: string;
@@ -362,6 +417,7 @@ export interface TrackedApplication {
   deliveryStatus?: ApplicationDeliveryStatus;
   deliveryChannel?: ApplicationSubmissionChannel;
   providerMessageId?: string;
+  proofSummary?: string;
   attachmentNames?: string[];
   notes: string;
 }

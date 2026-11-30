@@ -10,6 +10,7 @@ import {
   FileText,
   Globe,
   Loader2,
+  Lock,
   Mail,
   Paperclip,
   RefreshCw,
@@ -34,6 +35,7 @@ import {
   TrackedApplication,
 } from '../types';
 import {
+  BillingEntitlements,
   checkJobAvailability,
   confirmPortalApplicationSubmission,
   fetchIntelligenceContacts,
@@ -83,6 +85,8 @@ interface ApplicationSubmissionModalProps {
     roleTitle: string;
     messageBody: string;
   }) => Promise<boolean>;
+  entitlements?: BillingEntitlements | null;
+  onUpgradePlan?: () => void;
   onClose: () => void;
 }
 
@@ -149,9 +153,13 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
   onSaveTailoredCv,
   onApplicationRecorded,
   onSendDirectEmployerMessage,
+  entitlements,
+  onUpgradePlan,
   onClose,
 }) => {
   const isHidden = target.opportunityType === 'hidden_opportunity';
+  const canOptimizeCv = entitlements ? entitlements.canOptimizeCv : false;
+  const canGenerateCoverLetter = entitlements ? entitlements.canGenerateCoverLetters : false;
   const [selectedCvId, setSelectedCvId] = useState<string>(cvVersions[0]?.id || '');
   const activeCv = useMemo(
     () => cvVersions.find((c) => c.id === selectedCvId) || cvVersions[0] || null,
@@ -353,6 +361,12 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
       onRequireSignIn?.();
       return;
     }
+    if (!canOptimizeCv) {
+      setSubmitError(
+        'L’optimisation automatique du CV selon le poste est réservée au Plan Premium (25 $/mois).'
+      );
+      return;
+    }
     setTailoringCv(true);
     setTailoredSummaryNote('');
     setSubmitError(null);
@@ -411,6 +425,12 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
   const handleGenerateCoverLetter = async () => {
     if (!signedIn) {
       onRequireSignIn?.();
+      return;
+    }
+    if (!canGenerateCoverLetter) {
+      setSubmitError(
+        'La création automatique de lettres de motivation est réservée au Plan Premium (25 $/mois). Vous pouvez néanmoins rédiger votre message manuellement ci-dessous.'
+      );
       return;
     }
     setGeneratingLetter(true);
@@ -598,6 +618,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
         type: isHidden ? 'Spontaneous' : 'Confirmed Job',
         stage: res.transmitted ? 'Application Sent' : 'Application Prepared',
         dateAdded: today,
+        publishedDate: target.publishedDate || undefined,
         sentDate: res.transmitted ? today : undefined,
         followUpDate: res.transmitted ? followUp : undefined,
         sourceUrl: target.officialUrl,
@@ -617,6 +638,9 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
         deliveryStatus: res.deliveryStatus,
         deliveryChannel: channel,
         providerMessageId: res.submission.providerMessageId || undefined,
+        proofSummary: res.transmitted
+          ? `Reçu ${res.submission.id}${res.submission.providerMessageId ? ` · Provider ${res.submission.providerMessageId}` : ''}`
+          : 'En attente de confirmation portail officiel — aucune transmission fictive',
         attachmentNames: res.submission.attachments.map((a) => a.filename),
         nextAction: res.transmitted
           ? 'Suivre les réponses recruteur et relancer sous 7 jours'
@@ -1146,16 +1170,22 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                   <>
                     <button
                       type="button"
-                      onClick={handleTailorCv}
+                      onClick={canOptimizeCv ? handleTailorCv : onUpgradePlan}
                       disabled={tailoringCv}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-3 py-1.5 text-xs font-semibold text-[#06132F] hover:bg-sky-100 disabled:opacity-50"
+                      className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-semibold disabled:opacity-50 ${
+                        canOptimizeCv
+                          ? 'border-sky-200 bg-sky-50 text-[#06132F] hover:bg-sky-100'
+                          : 'border-slate-200 bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
                     >
                       {tailoringCv ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
+                      ) : canOptimizeCv ? (
                         <Sparkles className="h-3.5 w-3.5 text-[#287BC7]" />
+                      ) : (
+                        <Lock className="h-3.5 w-3.5 text-amber-600" />
                       )}
-                      Adapter mon CV à ce poste
+                      {canOptimizeCv ? 'Adapter mon CV à ce poste' : 'Adapter CV (Plan Premium)'}
                     </button>
                     <button
                       type="button"
@@ -1260,16 +1290,24 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
               </h3>
               <button
                 type="button"
-                onClick={handleGenerateCoverLetter}
+                onClick={canGenerateCoverLetter ? handleGenerateCoverLetter : onUpgradePlan}
                 disabled={generatingLetter}
-                className="inline-flex items-center gap-1.5 rounded-md bg-[#06132F] px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold disabled:opacity-50 ${
+                  canGenerateCoverLetter
+                    ? 'bg-[#06132F] text-white hover:bg-slate-800'
+                    : 'bg-slate-100 text-slate-600 border border-slate-200 hover:bg-slate-200'
+                }`}
               >
                 {generatingLetter ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
+                ) : canGenerateCoverLetter ? (
                   <Sparkles className="h-3.5 w-3.5 text-sky-300" />
+                ) : (
+                  <Lock className="h-3.5 w-3.5 text-amber-600" />
                 )}
-                Générer avec l’IA
+                {canGenerateCoverLetter
+                  ? 'Générer avec l’IA'
+                  : 'Lettre automatique (Plan Premium)'}
               </button>
             </div>
 

@@ -7,10 +7,12 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Crown,
   FileCheck2,
   Globe2,
   Info,
   Loader2,
+  Lock,
   Mail,
   MessageSquareText,
   Paperclip,
@@ -47,6 +49,7 @@ import {
 } from '../types';
 import { L, t } from '../i18n';
 import {
+  BillingEntitlements,
   confirmPortalApplicationSubmission,
   fetchApplicationSubmissions,
   fetchCrmEmailSyncHistory,
@@ -103,17 +106,20 @@ interface CareerHubProps {
   openAddFormSignal: number;
   initialSubTab?: 'tracker' | 'interview' | 'mobility';
   subTabTrigger?: number;
+  entitlements?: BillingEntitlements | null;
+  onUpgradePlan?: () => void;
 }
 
 const CRM_STAGES: ApplicationStage[] = [
   'Opportunity Identified',
+  'Compatibility Verified',
   'Application Prepared',
   'Awaiting Authorization',
   'Application Sent',
+  'Receipt Confirmed',
+  'Awaiting Response',
   'Message Received',
-  'Under Review',
   'Interview Scheduled',
-  'Offer Received',
   'Rejected',
   'Completed',
 ];
@@ -125,10 +131,13 @@ function normalizeCrmStage(stage: ApplicationStage): ApplicationStage {
     case 'Applied':
     case 'Spontaneous Sent':
       return 'Application Sent';
+    case 'Under Review':
+      return 'Awaiting Response';
     case 'Interviewing':
       return 'Interview Scheduled';
     case 'Offer':
-      return 'Offer Received';
+    case 'Offer Received':
+      return 'Message Received';
     case 'Archived':
       return 'Completed';
     default:
@@ -158,8 +167,11 @@ export function CareerHub({
   onOpenApplyModal,
   initialSubTab = 'tracker',
   subTabTrigger = 0,
+  entitlements,
+  onUpgradePlan,
 }: CareerHubProps) {
   const tr = t(lang);
+  const canUseAdvancedTracking = entitlements ? entitlements.canUseAdvancedTracking : false;
   const [subTab, setSubTab] = useState<'tracker' | 'interview' | 'mobility'>(initialSubTab);
 
   useEffect(() => {
@@ -210,33 +222,77 @@ export function CareerHub({
         .then((res) => {
           const loaded = res.submissions || [];
           setSubmissions(loaded);
-          // Sync employer replies on direct JOBFOUNDS submissions back into the candidate's CRM automatically
+          // Sync server submissions (including auto-applied dossiers and employer replies) into CRM
           const stageMap: Record<string, ApplicationStage> = {
-            under_review: 'Under Review',
+            received: 'Receipt Confirmed',
+            under_review: 'Awaiting Response',
             interview_scheduled: 'Interview Scheduled',
-            offer_received: 'Offer Received',
+            offer_received: 'Message Received',
             rejected: 'Rejected',
             message_received: 'Message Received',
           };
           for (const sub of loaded) {
-            if (!sub.employerReply || !sub.employerRepliedAt) continue;
-            const targetStage = stageMap[sub.employerStatus || ''] || 'Message Received';
             const matchApp = applications.find(
               (a) =>
                 a.submissionId === sub.id ||
                 (a.company.toLowerCase() === sub.companyName.toLowerCase() &&
                   a.role.toLowerCase() === sub.roleTitle.toLowerCase())
             );
-            if (
-              matchApp &&
-              (matchApp.responseSummary !== sub.employerReply || matchApp.stage !== targetStage)
+            const targetStage: ApplicationStage =
+              sub.employerReply && sub.employerRepliedAt
+                ? stageMap[sub.employerStatus || ''] || 'Message Received'
+                : sub.transmitted
+                  ? sub.deliveryStatus === 'transmitted_jobfounds_portal'
+                    ? 'Receipt Confirmed'
+                    : 'Application Sent'
+                  : 'Awaiting Authorization';
+            const proofText = sub.transmitted
+              ? `Reçu ${sub.id}${sub.providerMessageId ? ` · Preuve ${sub.providerMessageId}` : ''}`
+              : 'Portail externe en attente de confirmation — aucun envoi fictif';
+
+            if (!matchApp) {
+              onSaveApplication({
+                id: `app_sub_${sub.id}`,
+                role: sub.roleTitle,
+                company: sub.companyName,
+                companyId: sub.companyId || undefined,
+                location: 'International',
+                type: sub.opportunityType === 'hidden_opportunity' ? 'Spontaneous' : 'Confirmed Job',
+                stage: targetStage,
+                dateAdded: sub.createdAt.slice(0, 10),
+                sentDate: sub.transmitted ? sub.createdAt.slice(0, 10) : undefined,
+                sourceUrl: sub.officialUrl || undefined,
+                contactName: sub.recipientName || undefined,
+                contactChannel: sub.recipientEmail || sub.channel,
+                cvVersionName: sub.cvVersionName || undefined,
+                approvalStatus: sub.transmitted ? 'approved_by_user' : 'pending_user_approval',
+                submissionId: sub.id,
+                deliveryStatus: sub.deliveryStatus,
+                deliveryChannel: sub.channel,
+                providerMessageId: sub.providerMessageId || undefined,
+                proofSummary: proofText,
+                responseReceived: Boolean(sub.employerReply),
+                responseSummary: sub.employerReply || undefined,
+                responseSource: sub.employerReply ? 'in_app_message' : 'none',
+                notes: sub.subject || '',
+              });
+            } else if (
+              (sub.employerReply &&
+                (matchApp.responseSummary !== sub.employerReply || matchApp.stage !== targetStage)) ||
+              !matchApp.submissionId ||
+              !matchApp.proofSummary
             ) {
               onSaveApplication({
                 ...matchApp,
-                stage: targetStage,
-                responseReceived: true,
-                responseSummary: sub.employerReply,
-                responseSource: 'in_app_message',
+                submissionId: sub.id,
+                deliveryStatus: sub.deliveryStatus,
+                deliveryChannel: sub.channel,
+                providerMessageId: sub.providerMessageId || matchApp.providerMessageId,
+                proofSummary: proofText,
+                stage: sub.employerReply ? targetStage : matchApp.stage,
+                responseReceived: Boolean(sub.employerReply) || matchApp.responseReceived,
+                responseSummary: sub.employerReply || matchApp.responseSummary,
+                responseSource: sub.employerReply ? 'in_app_message' : matchApp.responseSource,
               });
             }
           }
@@ -441,6 +497,14 @@ export function CareerHub({
   };
 
   const handleSyncGmailReplies = async () => {
+    if (!canUseAdvancedTracking) {
+      setGmailError(
+        lang === 'fr'
+          ? 'La synchronisation automatique des réponses recruteurs via Gmail est réservée au Plan Premium (25 $/mois).'
+          : 'Automatic Gmail recruiter reply sync requires the Premium Plan ($25/month).'
+      );
+      return;
+    }
     const token = getGmailAccessToken();
     if (!token) {
       setGmailConnectedEmail(null);
@@ -748,6 +812,19 @@ export function CareerHub({
                       {lang === 'fr'
                         ? 'Connexion requise (CRM & Gmail)'
                         : 'Sign-In Required (CRM & Gmail)'}
+                    </span>
+                  </button>
+                ) : !canUseAdvancedTracking ? (
+                  <button
+                    type="button"
+                    onClick={onUpgradePlan}
+                    className="px-3.5 py-2 rounded-lg bg-jf-navy hover:bg-jf-dark text-white font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+                  >
+                    <Crown className="w-3.5 h-3.5 text-jf-sky" />
+                    <span>
+                      {lang === 'fr'
+                        ? 'Synchronisation Gmail (Plan Premium — 25 $/mois)'
+                        : 'Gmail Reply Sync (Premium — $25/mo)'}
                     </span>
                   </button>
                 ) : !gmailConnectedEmail ? (
@@ -1065,8 +1142,8 @@ export function CareerHub({
                   <span>
                     {L(
                       lang,
-                      'Pipeline CRM des candidatures (10 statuts)',
-                      'Recruitment CRM Pipeline (10 Statuses)'
+                      'Pipeline CRM des candidatures (11 statuts)',
+                      'Recruitment CRM Pipeline (11 Statuses)'
                     )}
                   </span>
                 </div>
@@ -1288,11 +1365,37 @@ export function CareerHub({
                         <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           <span className="font-medium text-jf-dark">{app.company}</span>
                           <span>· {app.location}</span>
-                          <span className="font-mono">· {lang === 'fr' ? 'Ajouté' : 'Added'} {app.dateAdded}</span>
-                          {app.sentDate && (
-                            <span className="font-mono">· {lang === 'fr' ? 'Envoyé' : 'Sent'} {app.sentDate}</span>
+                          {app.publishedDate && (
+                            <span className="font-mono">
+                              · {lang === 'fr' ? 'Publiée' : 'Published'} {app.publishedDate}
+                            </span>
                           )}
-                          {app.contactName && <span>· RH: {app.contactName}</span>}
+                          <span className="font-mono">
+                            · {lang === 'fr' ? 'Candidature' : 'Applied'} {app.sentDate || app.dateAdded}
+                          </span>
+                          {(app.deliveryChannel || app.contactChannel) && (
+                            <span>
+                              · {lang === 'fr' ? 'Canal' : 'Channel'}:{' '}
+                              {app.deliveryChannel === 'jobfounds_direct'
+                                ? 'Direct JOBFOUNDS'
+                                : app.deliveryChannel === 'resend_email'
+                                  ? 'E-mail pro vérifié'
+                                  : app.deliveryChannel === 'official_portal'
+                                    ? 'Portail officiel'
+                                    : app.contactChannel}
+                            </span>
+                          )}
+                          {sourceHref && (
+                            <a
+                              href={sourceHref}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-jf-blue hover:underline inline-flex items-center gap-0.5 font-medium"
+                            >
+                              <span>· {lang === 'fr' ? 'Offre officielle' : 'Official URL'}</span>
+                              <ArrowUpRight className="w-3 h-3" />
+                            </a>
+                          )}
                           {app.cvVersionName && <span>· CV: {app.cvVersionName}</span>}
                           {app.attachmentNames && app.attachmentNames.length > 0 && (
                             <span className="inline-flex items-center gap-1">
@@ -1300,6 +1403,31 @@ export function CareerHub({
                             </span>
                           )}
                         </div>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          {app.deliveryStatus === 'transmitted_email' ||
+                          app.deliveryStatus === 'transmitted_jobfounds_portal' ||
+                          app.deliveryStatus === 'portal_confirmed_by_user' ? (
+                            <span className="font-mono text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+                              {lang === 'fr' ? 'Preuve d’envoi :' : 'Proof:'}{' '}
+                              {app.proofSummary ||
+                                `${app.submissionId || ''}${app.providerMessageId ? ` · ${app.providerMessageId}` : ''}`}
+                            </span>
+                          ) : (
+                            <span className="text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded">
+                              {lang === 'fr'
+                                ? 'Aucune preuve d’envoi encore enregistrée — non marquée transmise'
+                                : 'No sending proof yet — not marked transmitted'}
+                            </span>
+                          )}
+                        </div>
+                        {app.responseSummary && (
+                          <div className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-md px-2.5 py-1.5">
+                            <span className="font-semibold">
+                              {lang === 'fr' ? 'Réponse recruteur : ' : 'Recruiter reply: '}
+                            </span>
+                            {app.responseSummary}
+                          </div>
+                        )}
                         {app.nextAction && (
                           <div className="text-xs text-jf-blue font-medium">
                             {lang === 'fr' ? 'Prochaine action : ' : 'Next action: '}
@@ -1623,7 +1751,7 @@ export function CareerHub({
                       : 'text-slate-600'
                   }`}
                 >
-                  {lang === 'fr' ? 'Coach vocal en direct (Voix IA)' : 'Live Voice Coach (AI Voice)'}
+                  {lang === 'fr' ? 'Entraînement vocal en direct' : 'Live Voice Practice'}
                 </button>
                 <button
                   type="button"
@@ -1761,7 +1889,7 @@ export function CareerHub({
                       <div className="flex items-center justify-between gap-2 text-xs mb-1">
                         <span className="font-semibold text-slate-800">
                           {msg.speaker === 'interviewer'
-                            ? `${intCompany} — ${lang === 'fr' ? 'Recruteur IA' : 'AI Interviewer'}`
+                            ? `${intCompany} — ${lang === 'fr' ? 'Entretien simulé' : 'Mock Interviewer'}`
                             : profile.fullName}
                         </span>
                         {msg.category && (

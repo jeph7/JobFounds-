@@ -585,7 +585,7 @@ export function CompanyIntelligenceHub({
                   type="text"
                   value={discoverSector}
                   onChange={(e) => setDiscoverSector(e.target.value)}
-                  placeholder="FinTech, IA, Santé, Énergie..."
+                  placeholder="FinTech, Santé, Énergie, Industrie..."
                   className="w-full px-3 py-2 bg-white text-jf-navy rounded-lg"
                 />
               </label>
@@ -671,8 +671,8 @@ export function CompanyIntelligenceHub({
             <label className="space-y-1 lg:col-span-2">
               <span className="text-jf-soft font-medium">
                 {lang === 'fr'
-                  ? 'URL Page Carrières / ATS (Greenhouse, Lever, Ashby, JSON-LD)'
-                  : 'Official Careers / ATS URL'}
+                  ? 'URL Page Carrières officielle (Greenhouse, Lever, Ashby, site web)'
+                  : 'Official Careers Page URL'}
               </span>
               <input
                 type="url"
@@ -698,7 +698,7 @@ export function CompanyIntelligenceHub({
                 type="text"
                 value={newSector}
                 onChange={(e) => setNewSector(e.target.value)}
-                placeholder="FinTech, IA, Énergie…"
+                placeholder="FinTech, Santé, Énergie…"
                 className="w-full px-3 py-2 bg-white text-jf-navy rounded-lg"
               />
             </label>
@@ -767,7 +767,7 @@ export function CompanyIntelligenceHub({
                   {companies
                     .filter((c) => atsFilter === 'ALL' || c.atsProvider === atsFilter)
                     .reduce((sum, c) => sum + (c.activeJobsCount || 0), 0)}{' '}
-                  {lang === 'fr' ? 'offres ATS actives indexées' : 'active ATS jobs indexed'}
+                  {lang === 'fr' ? 'offres actives indexées' : 'active jobs indexed'}
                 </div>
               </div>
               <button
@@ -800,10 +800,10 @@ export function CompanyIntelligenceHub({
               <select
                 value={atsFilter}
                 onChange={(e) => setAtsFilter(e.target.value)}
-                aria-label="ATS filter"
+                aria-label="Careers source filter"
                 className="px-2 py-1.5 text-xs bg-white border border-jf-border rounded-lg text-jf-navy"
               >
-                <option value="ALL">{lang === 'fr' ? 'Tous ATS' : 'All ATS'}</option>
+                <option value="ALL">{lang === 'fr' ? 'Tous portails' : 'All portals'}</option>
                 <option value="greenhouse">Greenhouse</option>
                 <option value="ashby">Ashby</option>
                 <option value="lever">Lever</option>
@@ -911,7 +911,7 @@ export function CompanyIntelligenceHub({
                       {detail.company.verificationStatus}
                     </span>
                     <span className="text-[11px] font-mono uppercase px-2 py-0.5 rounded bg-jf-navy text-jf-sky">
-                      ATS: {detail.company.atsProvider}
+                      {lang === 'fr' ? 'Portail' : 'Portal'}: {detail.company.atsProvider}
                     </span>
                   </div>
                   <div className="text-xs text-slate-600 flex flex-wrap items-center gap-x-3 gap-y-1">

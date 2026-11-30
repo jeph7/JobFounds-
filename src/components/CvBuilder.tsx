@@ -3,10 +3,12 @@ import {
   Check,
   Copy,
   CopyPlus,
+  Crown,
   Download,
   FileText,
   FileUp,
   Loader2,
+  Lock,
   Plus,
   ShieldCheck,
   Sparkles,
@@ -19,7 +21,7 @@ import {
   Lang,
 } from '../types';
 import { t } from '../i18n';
-import { importCvFile, optimizeCv } from '../utils/api';
+import { BillingEntitlements, importCvFile, optimizeCv } from '../utils/api';
 import { exportCvAsPdf, exportCvAsWord } from '../utils/exportCv';
 
 interface CvBuilderProps {
@@ -29,6 +31,9 @@ interface CvBuilderProps {
   onSelectVersion: (id: string) => void;
   onUpdateVersions: (versions: CvDocument[]) => void;
   targetJobPrefill: JobListing | null;
+  entitlements?: BillingEntitlements | null;
+  onUpgradePlan?: () => void;
+  onCvImported?: (cv: CvDocument) => void;
 }
 
 export function CvBuilder({
@@ -38,9 +43,19 @@ export function CvBuilder({
   onSelectVersion,
   onUpdateVersions,
   targetJobPrefill,
+  entitlements,
+  onUpgradePlan,
+  onCvImported,
 }: CvBuilderProps) {
   const tr = t(lang);
   const currentCv = versions.find((v) => v.id === activeVersionId) ?? versions[0];
+  const canUseProTemplates = entitlements ? entitlements.canUseProCvTemplates : false;
+  const canOptimize = entitlements ? entitlements.canOptimizeCv : false;
+  const canCreateCoverLetter = entitlements ? entitlements.canGenerateCoverLetters : false;
+  const effectiveTemplate: CvTemplateId =
+    currentCv && (currentCv.template === 'standard' || canUseProTemplates)
+      ? currentCv.template
+      : 'standard';
 
   const [targetJobText, setTargetJobText] = useState('');
   const [importOpen, setImportOpen] = useState(false);
@@ -67,7 +82,7 @@ export function CvBuilder({
       id: newId,
       versionName: lang === 'fr' ? `Mon CV — ${today}` : `My Resume — ${today}`,
       updatedAt: today,
-      template: 'executive',
+      template: canUseProTemplates ? 'executive' : 'standard',
       fullName: '',
       headline: '',
       email: '',
@@ -118,6 +133,22 @@ export function CvBuilder({
 
   const handleAiAction = async (action: 'correct' | 'optimize' | 'tailor' | 'cover_letter') => {
     if (!currentCv) return;
+    if ((action === 'optimize' || action === 'tailor') && !canOptimize) {
+      setAiError(
+        lang === 'fr'
+          ? 'L’optimisation du CV selon les exigences des recruteurs est réservée au Plan Premium (25 $/mois).'
+          : 'Recruiter-aligned CV optimization requires the Premium Plan ($25/month).'
+      );
+      return;
+    }
+    if (action === 'cover_letter' && !canCreateCoverLetter) {
+      setAiError(
+        lang === 'fr'
+          ? 'La création automatique de lettres de motivation est réservée au Plan Premium (25 $/mois).'
+          : 'Automatic cover letter generation requires the Premium Plan ($25/month).'
+      );
+      return;
+    }
     setAiLoading(action);
     setAiError(null);
     try {
@@ -167,7 +198,7 @@ export function CvBuilder({
             ? `CV Importé — ${new Date().toISOString().slice(0, 10)}`
             : `Imported CV — ${new Date().toISOString().slice(0, 10)}`,
         updatedAt: new Date().toISOString().slice(0, 10),
-        template: 'executive',
+        template: canUseProTemplates ? 'executive' : 'standard',
         fullName: parsed.fullName || currentCv?.fullName || '',
         headline: parsed.headline || '',
         email: parsed.email || '',
@@ -184,6 +215,7 @@ export function CvBuilder({
       onSelectVersion(newId);
       setImportRawText('');
       setImportOpen(false);
+      onCvImported?.(importedDoc);
     } catch (err) {
       setAiError(err instanceof Error ? err.message : 'Unable to parse imported CV.');
     } finally {
@@ -244,7 +276,7 @@ export function CvBuilder({
           id: newId,
           versionName: `${baseLabel} (${ext.toUpperCase()})`,
           updatedAt: new Date().toISOString().slice(0, 10),
-          template: 'executive',
+          template: canUseProTemplates ? 'executive' : 'standard',
           fullName: parsed.fullName || currentCv?.fullName || '',
           headline: parsed.headline || '',
           email: parsed.email || '',
@@ -261,6 +293,7 @@ export function CvBuilder({
         onSelectVersion(newId);
         setImportRawText('');
         setImportOpen(false);
+        onCvImported?.(importedDoc);
       } catch (err) {
         setAiError(
           err instanceof Error
@@ -282,10 +315,11 @@ export function CvBuilder({
     reader.readAsText(file);
   };
 
-  const templates: Array<{ id: CvTemplateId; label: string }> = [
-    { id: 'executive', label: lang === 'fr' ? 'Exécutif' : 'Executive' },
-    { id: 'structured', label: lang === 'fr' ? 'Moderne Structuré' : 'Structured Cobalt' },
-    { id: 'international', label: lang === 'fr' ? 'International Sobre' : 'International Minimal' },
+  const templates: Array<{ id: CvTemplateId; label: string; premiumOnly: boolean }> = [
+    { id: 'standard', label: lang === 'fr' ? 'Standard (Starter)' : 'Standard (Starter)', premiumOnly: false },
+    { id: 'executive', label: lang === 'fr' ? 'Exécutif' : 'Executive', premiumOnly: true },
+    { id: 'structured', label: lang === 'fr' ? 'Moderne Structuré' : 'Structured Cobalt', premiumOnly: true },
+    { id: 'international', label: lang === 'fr' ? 'International Sobre' : 'International Minimal', premiumOnly: true },
   ];
 
   return (
@@ -295,7 +329,7 @@ export function CvBuilder({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
             <h1 className="font-display text-2xl font-semibold text-slate-900">
-              {lang === 'fr' ? 'Générateur & éditeur de CV IA' : 'AI Resume Builder & Tailoring Studio'}
+              {lang === 'fr' ? 'Éditeur & mise en page de CV' : 'Resume Builder & Tailoring Studio'}
             </h1>
             <p className="text-sm text-slate-600">
               {lang === 'fr'
@@ -324,7 +358,7 @@ export function CvBuilder({
               <>
                 <button
                   type="button"
-                  onClick={() => void exportCvAsWord(currentCv, lang)}
+                  onClick={() => void exportCvAsWord({ ...currentCv, template: effectiveTemplate }, lang)}
                   className="px-3.5 py-2 text-xs font-medium text-jf-dark bg-white border border-jf-border hover:bg-jf-ice rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -332,7 +366,7 @@ export function CvBuilder({
                 </button>
                 <button
                   type="button"
-                  onClick={() => exportCvAsPdf(currentCv, lang)}
+                  onClick={() => exportCvAsPdf({ ...currentCv, template: effectiveTemplate }, lang)}
                   className="px-3.5 py-2 text-xs font-medium text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -382,23 +416,61 @@ export function CvBuilder({
             )}
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-            {templates.map((tpl) => (
-              <button
-                key={tpl.id}
-                type="button"
-                onClick={() => updateCurrent((cv) => ({ ...cv, template: tpl.id }))}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                  currentCv.template === tpl.id
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {tpl.label}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            {templates.map((tpl) => {
+              const locked = tpl.premiumOnly && !canUseProTemplates;
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => {
+                    if (locked) {
+                      setAiError(
+                        lang === 'fr'
+                          ? 'Les modèles professionnels de CV JOBFOUNDS sont réservés au Plan Premium (25 $/mois). Le Plan Starter inclut le format Standard.'
+                          : 'Professional JOBFOUNDS CV templates require the Premium Plan ($25/month). The Starter Plan includes the Standard layout.'
+                      );
+                      return;
+                    }
+                    updateCurrent((cv) => ({ ...cv, template: tpl.id }));
+                  }}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap inline-flex items-center gap-1 ${
+                    effectiveTemplate === tpl.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : locked
+                        ? 'text-slate-400 hover:text-slate-600'
+                        : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {locked && <Lock className="w-3 h-3 text-amber-600" />}
+                  <span>{tpl.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
+        )}
+
+        {!canUseProTemplates && (
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-lg bg-jf-ice border border-jf-border text-xs">
+            <div className="flex items-center gap-2 text-jf-navy">
+              <Crown className="w-4 h-4 text-jf-blue shrink-0" />
+              <span>
+                {lang === 'fr'
+                  ? 'Plan Starter actif : vous pouvez importer, modifier et exporter votre CV au format Standard. Passez au Plan Premium (25 $/mois) pour débloquer tous les modèles professionnels, l’optimisation recruteur et les lettres de motivation automatiques.'
+                  : 'Starter Plan active: import, edit, and export your CV in Standard format. Upgrade to Premium ($25/mo) to unlock professional CV templates, recruiter optimization, and automatic cover letters.'}
+              </span>
+            </div>
+            {onUpgradePlan && (
+              <button
+                type="button"
+                onClick={onUpgradePlan}
+                className="px-3 py-1.5 rounded-lg bg-jf-navy hover:bg-jf-dark text-white font-semibold whitespace-nowrap"
+              >
+                {lang === 'fr' ? 'Passer au Plan Premium (25 $/mois)' : 'Upgrade to Premium ($25/mo)'}
+              </button>
+            )}
+          </div>
         )}
 
         {/* Import Panel */}
@@ -413,8 +485,8 @@ export function CvBuilder({
                 </span>
                 <span className="text-[11px] text-slate-500 block">
                   {lang === 'fr'
-                    ? 'Extraction native PDF (multimodale IA) et Word (.docx) sans invention de données.'
-                    : 'Native multimodal PDF and Word (.docx) parsing with strict factual extraction.'}
+                    ? 'Lecture directe de vos fichiers PDF et Word (.docx) sans invention de données.'
+                    : 'Direct PDF and Word (.docx) import with strict factual extraction.'}
                 </span>
               </div>
               <label className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap">
@@ -522,8 +594,8 @@ export function CvBuilder({
             <ShieldCheck className="w-4 h-4 text-jf-blue shrink-0" />
             <span>
               {lang === 'fr'
-                ? 'Garantie d’intégrité : l’IA reformule uniquement vos faits réels et n’invente jamais de diplômes, d’expériences ou de compétences.'
-                : 'Integrity Guardrail: AI refines only your real background and never invents degrees, employers, or skills.'}
+                ? 'Garantie d’intégrité : vos reformulations reposent uniquement sur vos faits réels, sans jamais inventer de diplômes, d’expériences ou de compétences.'
+                : 'Integrity Guardrail: edits refine only your real background and never invent degrees, employers, or skills.'}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -540,36 +612,80 @@ export function CvBuilder({
               type="button"
               onClick={() => handleAiAction('optimize')}
               disabled={!!aiLoading}
-              className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200/80 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap ${
+                canOptimize
+                  ? 'text-slate-700 bg-slate-100 hover:bg-slate-200/80 disabled:opacity-50'
+                  : 'text-slate-500 bg-slate-100/80 border border-slate-200'
+              }`}
             >
               {aiLoading === 'optimize' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
+              ) : canOptimize ? (
                 <Sparkles className="w-3.5 h-3.5 text-blue-700" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-amber-600" />
               )}
-              <span>{lang === 'fr' ? 'Optimiser le CV' : 'Optimize Impact'}</span>
+              <span>
+                {lang === 'fr'
+                  ? canOptimize
+                    ? 'Optimiser le CV'
+                    : 'Optimiser le CV (Premium)'
+                  : canOptimize
+                    ? 'Optimize Impact'
+                    : 'Optimize Impact (Premium)'}
+              </span>
             </button>
             <button
               type="button"
               onClick={() => handleAiAction('tailor')}
-              disabled={!!aiLoading || !targetJobText.trim()}
-              className="px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+              disabled={!!aiLoading || (canOptimize && !targetJobText.trim())}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap ${
+                canOptimize
+                  ? 'text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50'
+                  : 'text-slate-500 bg-slate-100 border border-slate-200'
+              }`}
             >
-              {aiLoading === 'tailor' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{lang === 'fr' ? 'Adapter au poste ciblé' : 'Tailor to Target Job'}</span>
+              {aiLoading === 'tailor' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : !canOptimize ? (
+                <Lock className="w-3.5 h-3.5 text-amber-600" />
+              ) : null}
+              <span>
+                {lang === 'fr'
+                  ? canOptimize
+                    ? 'Adapter au poste ciblé'
+                    : 'Adapter au poste (Premium)'
+                  : canOptimize
+                    ? 'Tailor to Target Job'
+                    : 'Tailor to Job (Premium)'}
+              </span>
             </button>
             <button
               type="button"
               onClick={() => handleAiAction('cover_letter')}
-              disabled={!!aiLoading || !targetJobText.trim()}
-              className="px-3 py-1.5 text-xs font-medium text-blue-800 bg-blue-50 hover:bg-blue-100 disabled:opacity-50 border border-blue-200 rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap"
+              disabled={!!aiLoading || (canCreateCoverLetter && !targetJobText.trim())}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap border ${
+                canCreateCoverLetter
+                  ? 'text-blue-800 bg-blue-50 hover:bg-blue-100 disabled:opacity-50 border-blue-200'
+                  : 'text-slate-500 bg-slate-100 border-slate-200'
+              }`}
             >
               {aiLoading === 'cover_letter' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
+              ) : canCreateCoverLetter ? (
                 <FileText className="w-3.5 h-3.5" />
+              ) : (
+                <Lock className="w-3.5 h-3.5 text-amber-600" />
               )}
-              <span>{lang === 'fr' ? 'Générer lettre de motivation' : 'Generate Cover Letter'}</span>
+              <span>
+                {lang === 'fr'
+                  ? canCreateCoverLetter
+                    ? 'Générer lettre de motivation'
+                    : 'Lettre de motivation (Premium)'
+                  : canCreateCoverLetter
+                    ? 'Generate Cover Letter'
+                    : 'Cover Letter (Premium)'}
+              </span>
             </button>
           </div>
         </div>
@@ -979,16 +1095,16 @@ export function CvBuilder({
         <div className="xl:col-span-6 bg-white border border-slate-200 rounded-xl p-8 sm:p-10 space-y-6">
           <div
             className={`pb-5 border-b ${
-              currentCv.template === 'structured'
+              effectiveTemplate === 'structured'
                 ? 'border-blue-700'
-                : currentCv.template === 'executive'
+                : effectiveTemplate === 'executive'
                   ? 'border-slate-900'
                   : 'border-slate-200'
             }`}
           >
             <h2
               className={`font-display text-2xl font-bold ${
-                currentCv.template === 'structured' ? 'text-blue-800' : 'text-slate-900'
+                effectiveTemplate === 'structured' ? 'text-blue-800' : 'text-slate-900'
               }`}
             >
               {currentCv.fullName}
@@ -1013,7 +1129,7 @@ export function CvBuilder({
             <div className="space-y-1.5">
               <h3
                 className={`text-xs font-bold tracking-wider uppercase ${
-                  currentCv.template === 'structured' ? 'text-blue-700' : 'text-slate-900'
+                  effectiveTemplate === 'structured' ? 'text-blue-700' : 'text-slate-900'
                 }`}
               >
                 {lang === 'fr' ? 'Synthèse' : 'Summary'}
@@ -1025,7 +1141,7 @@ export function CvBuilder({
           <div className="space-y-4">
             <h3
               className={`text-xs font-bold tracking-wider uppercase pb-1 border-b border-slate-200 ${
-                currentCv.template === 'structured' ? 'text-blue-700' : 'text-slate-900'
+                effectiveTemplate === 'structured' ? 'text-blue-700' : 'text-slate-900'
               }`}
             >
               {lang === 'fr' ? 'Expériences professionnelles' : 'Professional Experience'}
@@ -1054,7 +1170,7 @@ export function CvBuilder({
           <div className="space-y-2.5">
             <h3
               className={`text-xs font-bold tracking-wider uppercase pb-1 border-b border-slate-200 ${
-                currentCv.template === 'structured' ? 'text-blue-700' : 'text-slate-900'
+                effectiveTemplate === 'structured' ? 'text-blue-700' : 'text-slate-900'
               }`}
             >
               {lang === 'fr' ? 'Formation' : 'Education'}

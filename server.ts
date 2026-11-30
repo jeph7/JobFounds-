@@ -20,23 +20,39 @@ import {
   sanitizeHttpUrl,
 } from './serverSecurity.ts';
 import { createAuthRouter, verifyAppSessionToken } from './serverAuthEngine.ts';
+import {
+  createBillingRouter,
+  createStripeWebhookHandler,
+  getUserEntitlements,
+  requirePremiumPlan,
+} from './serverBillingEngine.ts';
+import {
+  analyzeCandidateProfile,
+  evaluateProfileCompleteness,
+  runCandidateAutoApplyBatch,
+} from './serverAutoApplyEngine.ts';
 import { detectScamRedFlags } from './serverApplicationEngine.ts';
 import { fetchAggregatedLiveJobFeeds } from './serverJobFeeds.ts';
 import {
   closeEngineDb,
   enqueueBackgroundJob,
   getAccountModerationStatus,
+  getAutoApplySettings,
   getDailyAiUsageSummary,
   getEngineDb,
   getEngineStorageInfo,
+  getProfileAnalysis,
   isEmailInAdminRoles,
   isSourceEnabled,
+  listAutoApplyRuns,
   listCompanies,
   listEngineDbBackups,
   logAiUsage,
   recordSourceCall,
+  upsertAutoApplySettings,
   upsertCompany,
 } from './serverEngineDb.ts';
+import { getResendConfigStatus } from './serverWorkerEngine.ts';
 import { createIntelligenceRouter } from './serverIntelligenceRoutes.ts';
 import {
   getWorkerMode,
@@ -205,7 +221,10 @@ const CV_PARSE_SCHEMA = {
   ],
 };
 
-async function startServer() {
+export function createJobfoundsExpressApp(options: {
+  startWorker?: boolean;
+  seedStarterTargets?: boolean;
+} = {}): express.Express {
   const app = express();
   app.set('trust proxy', 1);
 
@@ -219,6 +238,13 @@ async function startServer() {
     }
     next();
   });
+
+  // Stripe webhook requires the untouched raw request body for HMAC-SHA256 signature verification
+  app.post(
+    '/api/billing/webhook',
+    express.raw({ type: 'application/json', limit: '512kb' }),
+    createStripeWebhookHandler()
+  );
 
   // Isolate 16MB payload limit strictly to CV uploads and application document attachments; keep all other routes capped at 256KB
   app.use('/api/cv/import-file', express.json({ limit: '16mb' }));
@@ -252,7 +278,7 @@ async function startServer() {
 
   // On a fresh production database (e.g. first deploy on Hostinger), register official ATS starter targets
   // and enqueue immediate career scans so live jobs populate automatically without manual CLI setup.
-  if (listCompanies({ limit: 1 }).length === 0) {
+  if (options.seedStarterTargets !== false && listCompanies({ limit: 1 }).length === 0) {
     const starterTargets = [
       { officialName: 'Stripe', officialWebsite: 'https://stripe.com', careersUrl: 'https://boards.greenhouse.io/stripe', country: 'Ireland / United States / Global', location: 'Dublin · San Francisco · Paris · Singapore · Remote', sector: 'FinTech & Payments Infrastructure', estimatedSize: '5000+' },
       { officialName: 'Datadog', officialWebsite: 'https://www.datadoghq.com', careersUrl: 'https://boards.greenhouse.io/datadog', country: 'France / United States / Japan / Australia', location: 'Paris · New York · Tokyo · Sydney · Madrid', sector: 'Cloud Observability & Security SaaS', estimatedSize: '5000+' },
@@ -286,7 +312,9 @@ async function startServer() {
     }
   }
 
-  startBackgroundWorkerLoop();
+  if (options.startWorker !== false) {
+    startBackgroundWorkerLoop();
+  }
 
   // Register JOBFOUNDS email/password session token verifier, dynamic admin checker, universal moderation checker & mount /api/auth/* + /api/admin/* endpoints
   registerAppTokenVerifier(verifyAppSessionToken);
@@ -294,8 +322,30 @@ async function startServer() {
   registerUserModerationChecker(getAccountModerationStatus);
   app.use('/api', createAuthRouter());
 
+  // Mount Stripe billing endpoints (/api/billing/status, /checkout, /portal)
+  app.use('/api/billing', createBillingRouter());
+
   // Mount Global Company Intelligence, Career Monitor, HR Verification, Matching, Notifications & Admin routes
   app.use('/api', createIntelligenceRouter());
+
+  // Dynamic XML sitemap for SEO crawlers (uses APP_URL or jobfounds.com canonical root)
+  app.get('/sitemap.xml', (_req, res) => {
+    const rawBase = (process.env.APP_URL || 'https://jobfounds.com').trim().replace(/\/+$/, '');
+    const safeBase = /^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i.test(rawBase)
+      ? rawBase
+      : 'https://jobfounds.com';
+    const today = new Date().toISOString().slice(0, 10);
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url>
+    <loc>${safeBase}/</loc>
+    <lastmod>${today}</lastmod>
+    <changefreq>daily</changefreq>
+    <priority>1.0</priority>
+  </url>
+</urlset>`;
+    res.type('application/xml; charset=utf-8').send(xml);
+  });
 
   // AI Quota, Source Governance & Cost Usage Middleware
   function guardAiRoute(endpointName: string, usesSearch: boolean) {
@@ -836,9 +886,36 @@ Return ONLY a valid JSON object:
   });
 
   // MODULE 4 — AI CV BUILDER (Grammar, Optimization, Tailoring, Cover Letter, Text Parsing)
-  app.post('/api/cv/optimize', async (req, res) => {
+  app.post('/api/cv/optimize', requireFirebaseAuth, async (req: AuthedRequest, res) => {
     try {
       const { action, cvData, rawText = '', targetJob = '', lang = 'fr' } = req.body ?? {};
+      const entitlements = getUserEntitlements(req.authUser);
+
+      // Server-side Starter vs Premium enforcement:
+      // Starter allows CV import_parse and grammar/text updates (correct), but strictly blocks cover_letter, optimize, and tailor.
+      if (action === 'cover_letter' && !entitlements.canGenerateCoverLetters) {
+        res.status(403).json({
+          error:
+            'La création automatique de lettres de motivation est réservée au Plan Premium (25 $ / mois). Votre Plan Starter ne donne pas accès aux lettres de motivation.',
+          code: 'PREMIUM_REQUIRED',
+          requiredPlan: 'candidate_premium',
+          currentPlan: entitlements.effectivePlanId,
+          feature: 'cover_letter',
+        });
+        return;
+      }
+      if ((action === 'optimize' || action === 'tailor') && !entitlements.canOptimizeCv) {
+        res.status(403).json({
+          error:
+            'L’optimisation et l’adaptation avancée du CV selon les exigences recruteurs sont réservées au Plan Premium (25 $ / mois).',
+          code: 'PREMIUM_REQUIRED',
+          requiredPlan: 'candidate_premium',
+          currentPlan: entitlements.effectivePlanId,
+          feature: action,
+        });
+        return;
+      }
+
       const ai = getAiClient();
       const outputLang = getOutputLanguage(lang);
 
@@ -928,10 +1005,14 @@ Return ONLY a valid JSON object:
     }
   });
 
-  // MODULE 5 — ATS RESUME ANALYZER
-  app.post('/api/ats/analyze', async (req, res) => {
-    try {
-      const { cvText = '', jobDescription = '', lang = 'fr' } = req.body ?? {};
+  // MODULE 5 — ATS RESUME ANALYZER (Premium only, enforced server-side)
+  app.post(
+    '/api/ats/analyze',
+    requireFirebaseAuth,
+    requirePremiumPlan('analyse approfondie du CV et audit ATS'),
+    async (req: AuthedRequest, res) => {
+      try {
+        const { cvText = '', jobDescription = '', lang = 'fr' } = req.body ?? {};
       if (!cvText.trim() || !jobDescription.trim()) {
         res.status(400).json({ error: 'Both CV content and job description are required.' });
         return;
@@ -1018,10 +1099,14 @@ ${jobDescription}`,
     }
   });
 
-  // MODULE 6 — SMART JOB MATCHING (Explainable 9-dimension analysis aligned with Central Engine)
-  app.post('/api/match/evaluate', async (req, res) => {
-    try {
-      const { profile, job, lang = 'fr' } = req.body ?? {};
+  // MODULE 6 — SMART JOB MATCHING (Explainable 9-dimension analysis — Premium only, enforced server-side)
+  app.post(
+    '/api/match/evaluate',
+    requireFirebaseAuth,
+    requirePremiumPlan('matching avancé sur 9 critères'),
+    async (req: AuthedRequest, res) => {
+      try {
+        const { profile, job, lang = 'fr' } = req.body ?? {};
       if (!profile || !job) {
         res.status(400).json({ error: 'Candidate profile and job details are required.' });
         return;
@@ -1399,9 +1484,21 @@ Return ONLY a valid JSON object in ${outputLang}:
   });
 
   // CAREER ASSIST — Spontaneous Outreach, Interview Prep, Global Salary & Visa Intelligence
-  app.post('/api/career/assist', async (req, res) => {
+  app.post('/api/career/assist', requireFirebaseAuth, async (req: AuthedRequest, res) => {
     try {
       const { mode, payload = {}, lang = 'fr' } = req.body ?? {};
+      const entitlements = getUserEntitlements(req.authUser);
+      if (mode === 'outreach' && !entitlements.canGenerateCoverLetters) {
+        res.status(403).json({
+          error:
+            'La création de lettres de motivation et messages d’approche personnalisés est réservée au Plan Premium (25 $ / mois).',
+          code: 'PREMIUM_REQUIRED',
+          requiredPlan: 'candidate_premium',
+          currentPlan: entitlements.effectivePlanId,
+          feature: 'outreach',
+        });
+        return;
+      }
       const ai = getAiClient();
       const outputLang = getOutputLanguage(lang);
 
@@ -1520,6 +1617,129 @@ Return ONLY a valid JSON object in ${outputLang}:
     }
   });
 
+  // ===========================================================================
+  // AUTOMATIC PROFESSIONAL PROFILE ANALYSIS & COMPLETENESS (8 Dimensions + 9 Criteria)
+  // ===========================================================================
+  app.post('/api/profile/analyze', requireFirebaseAuth, aiLimiter, async (req: AuthedRequest, res) => {
+    try {
+      const { profile = {}, cv = null, lang = 'fr', deepAi = false } = req.body ?? {};
+      const entitlements = getUserEntitlements(req.authUser);
+
+      // If client explicitly requests deep AI profile audit without Premium, enforce 403 server-side
+      if (deepAi === true && !entitlements.canRunDeepProfileAnalysis) {
+        res.status(403).json({
+          error:
+            'L’analyse approfondie IA du profil professionnel est réservée au Plan Premium (25 $ / mois).',
+          code: 'PREMIUM_REQUIRED',
+          requiredPlan: 'candidate_premium',
+          currentPlan: entitlements.effectivePlanId,
+          feature: 'deep_profile_analysis',
+        });
+        return;
+      }
+
+      const analysis = await analyzeCandidateProfile({
+        uid: req.authUser!.uid,
+        profile,
+        cv,
+        lang: typeof lang === 'string' ? lang : 'fr',
+        allowDeepAi: entitlements.canRunDeepProfileAnalysis,
+      });
+
+      res.json({ analysis, entitlements });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.get('/api/profile/analysis', requireFirebaseAuth, (req: AuthedRequest, res) => {
+    const saved = getProfileAnalysis(req.authUser!.uid);
+    res.json({
+      saved,
+      entitlements: getUserEntitlements(req.authUser),
+    });
+  });
+
+  app.post('/api/profile/completeness', requireFirebaseAuth, (req: AuthedRequest, res) => {
+    const completeness = evaluateProfileCompleteness(req.body?.profile || {});
+    res.json({ completeness });
+  });
+
+  // ===========================================================================
+  // AUTOMATIC JOB SEARCH & CANDIDATURE ENGINE (Premium + Explicit Consent)
+  // ===========================================================================
+  app.get('/api/auto-apply/status', requireFirebaseAuth, (req: AuthedRequest, res) => {
+    const entitlements = getUserEntitlements(req.authUser);
+    const settings = getAutoApplySettings(req.authUser!.uid);
+    const runs = listAutoApplyRuns(req.authUser!.uid, 10);
+    res.json({
+      entitlements,
+      settings,
+      runs,
+      resendReady: getResendConfigStatus().ready,
+    });
+  });
+
+  app.post(
+    '/api/auto-apply/settings',
+    requireFirebaseAuth,
+    requirePremiumPlan('configuration des candidatures automatiques'),
+    (req: AuthedRequest, res) => {
+      const body = req.body ?? {};
+      const consentGranted =
+        typeof body.consentGranted === 'boolean' ? body.consentGranted : undefined;
+      const enabled = typeof body.enabled === 'boolean' ? body.enabled : undefined;
+      if (enabled === true && consentGranted === false) {
+        res.status(400).json({
+          error: 'Votre consentement explicite est obligatoire pour activer les candidatures automatiques.',
+        });
+        return;
+      }
+      const updated = upsertAutoApplySettings({
+        uid: req.authUser!.uid,
+        enabled,
+        consentGranted,
+        minMatchScore:
+          typeof body.minMatchScore === 'number' ? body.minMatchScore : undefined,
+        allowDirectPortal:
+          typeof body.allowDirectPortal === 'boolean' ? body.allowDirectPortal : undefined,
+        allowVerifiedEmail:
+          typeof body.allowVerifiedEmail === 'boolean' ? body.allowVerifiedEmail : undefined,
+        queueManualPortals:
+          typeof body.queueManualPortals === 'boolean' ? body.queueManualPortals : undefined,
+      });
+      res.json({ settings: updated });
+    }
+  );
+
+  app.post(
+    '/api/auto-apply/run',
+    requireFirebaseAuth,
+    requirePremiumPlan('lancement des candidatures automatiques'),
+    aiLimiter,
+    async (req: AuthedRequest, res) => {
+      try {
+        const result = await runCandidateAutoApplyBatch({
+          authUser: req.authUser!,
+          profileOverride:
+            req.body?.profile && typeof req.body.profile === 'object' ? req.body.profile : undefined,
+          cvOverride: req.body?.cv && typeof req.body.cv === 'object' ? req.body.cv : undefined,
+          includeLiveFeeds: req.body?.includeLiveFeeds !== false,
+        });
+        res.json(result);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Erreur lors de la recherche automatique.';
+        const status = msg.startsWith('PREMIUM_REQUIRED')
+          ? 403
+          : msg.startsWith('CONSENT_REQUIRED') || msg.startsWith('PROFILE_INCOMPLETE')
+            ? 400
+            : 500;
+        res.status(status).json({ error: msg });
+      }
+    }
+  );
+
   // OPENSTREETMAP / NOMINATIM FREE GEOCODING & REVERSE GEOCODING (Rate-limited + Cached + Fallback)
   app.get('/api/geo/search', feedsLimiter, async (req, res) => {
     try {
@@ -1575,6 +1795,11 @@ Return ONLY a valid JSON object in ${outputLang}:
     }
   });
 
+  return app;
+}
+
+async function startServer() {
+  const app = createJobfoundsExpressApp({ startWorker: true, seedStarterTargets: true });
   const httpServer = http.createServer(app);
   attachLiveVoiceBridge(httpServer, getAiClient);
 
@@ -1729,7 +1954,9 @@ export class ErrorOverlay extends HTMLElement {}
   process.once('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start JOBFOUNDS server:', err);
-  process.exit(1);
-});
+if (process.env.JOBFOUNDS_SKIP_AUTOSTART !== '1') {
+  startServer().catch((err) => {
+    console.error('Failed to start JOBFOUNDS server:', err);
+    process.exit(1);
+  });
+}

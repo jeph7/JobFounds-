@@ -47,10 +47,12 @@ import {
   writeAuditLog,
 } from './serverEngineDb.ts';
 import {
+  DuplicateApplicationError,
   checkLiveJobAvailability,
   submitRealApplication,
   verifyResendDomainStatus,
 } from './serverApplicationEngine.ts';
+import { requirePremiumPlan } from './serverBillingEngine.ts';
 import { monitorCompanyCareerPage } from './serverCareerMonitor.ts';
 import {
   computeCandidateIntelligenceMatches,
@@ -679,7 +681,12 @@ export function createIntelligenceRouter() {
   // ---------------------------------------------------------------------------
   // 3. Central Explainable Matching (Published Jobs + Non-Published Needs)
   // ---------------------------------------------------------------------------
-  router.post('/intelligence/match', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
+  router.post(
+    '/intelligence/match',
+    requireFirebaseAuth,
+    requirePremiumPlan('matching avancé avec les offres d’emploi'),
+    standardLimiter,
+    (req: AuthedRequest, res) => {
     const parsed = MatchRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid profile matching payload.', details: parsed.error.flatten() });
@@ -1099,6 +1106,7 @@ export function createIntelligenceRouter() {
   router.post(
     '/crm/gmail-sync',
     requireFirebaseAuth,
+    requirePremiumPlan('suivi avancé des candidatures et synchronisation des réponses recruteurs'),
     scanLimiter,
     async (req: AuthedRequest, res) => {
       const gmailToken = String(req.headers['x-gmail-access-token'] || '').trim();
@@ -1269,6 +1277,15 @@ export function createIntelligenceRouter() {
 
         res.json(result);
       } catch (err) {
+        if (err instanceof DuplicateApplicationError) {
+          res.status(409).json({
+            error: err.message,
+            code: err.code,
+            existingId: err.existingId,
+            existingStatus: err.existingStatus,
+          });
+          return;
+        }
         res.status(400).json({
           error:
             err instanceof Error

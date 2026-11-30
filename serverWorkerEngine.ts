@@ -14,12 +14,14 @@ import {
   createNotification,
   enqueueBackgroundJob,
   failBackgroundJob,
+  getBillingSubscription,
   getCompanyById,
   getDailyAiUsageSummary,
   isSourceEnabled,
   listActiveCandidateSubscriptions,
   listAllActiveCareerJobs,
   listCompanies,
+  listEnabledAutoApplyUsers,
   listHrContacts,
   listSignals,
   logAiUsage,
@@ -1089,6 +1091,25 @@ async function executeJob(job: BackgroundJobRecord): Promise<Record<string, any>
     case 'dispatch_notifications': {
       return await dispatchNotificationsForAllSubscribers();
     }
+    case 'run_candidate_auto_apply': {
+      const uid = String(job.payload.uid || '').trim();
+      const email = String(job.payload.email || '').trim();
+      if (!uid) throw new Error('Missing candidate uid for auto-apply background job.');
+      const { runCandidateAutoApplyBatch } = await import('./serverAutoApplyEngine.ts');
+      const res = await runCandidateAutoApplyBatch({
+        authUser: { uid, email, emailVerified: true },
+        includeLiveFeeds: job.payload.includeLiveFeeds !== false,
+      });
+      return {
+        uid,
+        runId: res.run.id,
+        offersScanned: res.run.offersScanned,
+        compatibleFound: res.run.compatibleFound,
+        transmittedCount: res.run.transmittedCount,
+        manualRequiredCount: res.run.manualRequiredCount,
+        duplicatesPrevented: res.run.duplicatesPrevented,
+      };
+    }
     default:
       throw new Error(`Unsupported background job type: ${job.jobType}`);
   }
@@ -1263,6 +1284,26 @@ export async function runCronBatch(options?: {
           jobType: 'monitor_career_page',
           dedupKey: `recurring_career_${c.id}`,
           payload: { companyId: c.id },
+          createdBy: options?.trigger || 'hostinger_cron',
+        });
+        if (!deduplicated) scheduledRecurring++;
+      }
+    }
+
+    // 2B. Schedule recurring auto-apply sweeps for active Premium candidates with explicit consent
+    const autoApplyUsers = listEnabledAutoApplyUsers(40);
+    for (const aa of autoApplyUsers) {
+      const sub = getBillingSubscription(aa.uid);
+      if (!sub || sub.planId !== 'candidate_premium' || (sub.status !== 'active' && sub.status !== 'trialing')) {
+        continue;
+      }
+      const lastRunMs = aa.lastRunAt ? Date.parse(aa.lastRunAt) : 0;
+      if (!lastRunMs || nowMs - lastRunMs >= 60 * 60_000) {
+        const hourKey = new Date(nowMs).toISOString().slice(0, 13);
+        const { deduplicated } = enqueueBackgroundJob({
+          jobType: 'run_candidate_auto_apply',
+          dedupKey: `auto_apply_${aa.uid}_${hourKey}`,
+          payload: { uid: aa.uid, email: sub.email || '' },
           createdBy: options?.trigger || 'hostinger_cron',
         });
         if (!deduplicated) scheduledRecurring++;

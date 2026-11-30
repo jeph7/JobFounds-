@@ -78,7 +78,15 @@ export function RecruiterHub({
   onRequireSignIn,
   onNotify,
 }: RecruiterHubProps) {
-  const [subTab, setSubTab] = useState<'directory' | 'portal' | 'inbox' | 'messages'>('directory');
+  const [subTab, setSubTab] = useState<'directory' | 'portal' | 'inbox' | 'messages'>(
+    accountRole === 'recruiter' ? 'portal' : 'directory'
+  );
+
+  useEffect(() => {
+    if (accountRole === 'recruiter') {
+      setSubTab((prev) => (prev === 'directory' ? 'portal' : prev));
+    }
+  }, [accountRole]);
 
   // 1. Verified HR / Recruiter Finder
   const [finderCompany, setFinderCompany] = useState('');

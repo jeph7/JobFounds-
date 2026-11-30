@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { FileCheck2, Loader2 } from 'lucide-react';
+import { Crown, FileCheck2, Loader2, Lock } from 'lucide-react';
 import { AtsReport, CvDocument, JobListing, Lang } from '../types';
-import { analyzeAtsResume } from '../utils/api';
+import { analyzeAtsResume, BillingEntitlements } from '../utils/api';
 import { serializeCvToPlainText } from '../utils/exportCv';
 import { JfProgressBar } from './ui';
 
@@ -10,9 +10,19 @@ interface AtsAnalyzerProps {
   cvVersions: CvDocument[];
   jobs: JobListing[];
   prefillJob: JobListing | null;
+  entitlements?: BillingEntitlements | null;
+  onUpgradePlan?: () => void;
 }
 
-export function AtsAnalyzer({ lang, cvVersions, jobs, prefillJob }: AtsAnalyzerProps) {
+export function AtsAnalyzer({
+  lang,
+  cvVersions,
+  jobs,
+  prefillJob,
+  entitlements,
+  onUpgradePlan,
+}: AtsAnalyzerProps) {
+  const canAnalyze = entitlements ? entitlements.canRunDeepProfileAnalysis : false;
   const [selectedCvId, setSelectedCvId] = useState(cvVersions[0]?.id ?? '');
   const [cvText, setCvText] = useState(
     cvVersions[0] ? serializeCvToPlainText(cvVersions[0]) : ''
@@ -70,7 +80,7 @@ export function AtsAnalyzer({ lang, cvVersions, jobs, prefillJob }: AtsAnalyzerP
       <section className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
         <div className="space-y-1">
           <h1 className="font-display text-2xl font-semibold text-slate-900">
-            {lang === 'fr' ? 'Analyseur de CV ATS (Applicant Tracking System)' : 'ATS Resume Analyzer'}
+            {lang === 'fr' ? 'Relecture & compatibilité de CV' : 'CV Review & Compatibility Check'}
           </h1>
           <p className="text-sm text-slate-600">
             {lang === 'fr'
@@ -78,6 +88,35 @@ export function AtsAnalyzer({ lang, cvVersions, jobs, prefillJob }: AtsAnalyzerP
               : 'Audit keyword coverage, skill alignment, document structure, and missing data against any real job posting.'}
           </p>
         </div>
+
+        {!canAnalyze && (
+          <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-jf-ice border border-jf-border text-xs">
+            <div className="flex items-start gap-2.5 text-jf-navy">
+              <Crown className="w-4 h-4 text-jf-blue shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <p className="font-semibold">
+                  {lang === 'fr'
+                    ? 'Fonctionnalité réservée au Plan Premium (25 $/mois)'
+                    : 'Premium Plan Feature ($25/month)'}
+                </p>
+                <p className="text-slate-600">
+                  {lang === 'fr'
+                    ? 'L’analyse approfondie du CV et de compatibilité ATS est contrôlée côté serveur et incluse dans le Plan Premium.'
+                    : 'Deep CV & ATS compatibility analysis is server-enforced and included in the Premium Plan.'}
+                </p>
+              </div>
+            </div>
+            {onUpgradePlan && (
+              <button
+                type="button"
+                onClick={onUpgradePlan}
+                className="px-3.5 py-2 rounded-lg bg-jf-navy hover:bg-jf-dark text-white font-semibold whitespace-nowrap"
+              >
+                {lang === 'fr' ? 'Passer au Plan Premium' : 'Upgrade to Premium'}
+              </button>
+            )}
+          </div>
+        )}
 
         <form onSubmit={handleAnalyze} className="space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
@@ -143,11 +182,25 @@ export function AtsAnalyzer({ lang, cvVersions, jobs, prefillJob }: AtsAnalyzerP
           <div className="flex justify-end">
             <button
               type="submit"
-              disabled={loading || !cvText.trim() || !jobDescription.trim()}
+              disabled={loading || !cvText.trim() || !jobDescription.trim() || !canAnalyze}
               className="px-5 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg transition-colors inline-flex items-center gap-2 whitespace-nowrap"
             >
-              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileCheck2 className="w-4 h-4" />}
-              <span>{lang === 'fr' ? 'Analyser la compatibilité ATS' : 'Run ATS Audit'}</span>
+              {loading ? (
+                <Loader2 className="w-4 h-4 animate-spin" />
+              ) : canAnalyze ? (
+                <FileCheck2 className="w-4 h-4" />
+              ) : (
+                <Lock className="w-4 h-4" />
+              )}
+              <span>
+                {lang === 'fr'
+                  ? canAnalyze
+                    ? 'Analyser la compatibilité du CV'
+                    : 'Analyse approfondie (Plan Premium)'
+                  : canAnalyze
+                    ? 'Run CV Review'
+                    : 'Deep CV Review (Premium)'}
+              </span>
             </button>
           </div>
         </form>
@@ -176,7 +229,7 @@ export function AtsAnalyzer({ lang, cvVersions, jobs, prefillJob }: AtsAnalyzerP
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-6 pb-6 border-b border-slate-200">
             {[
               {
-                label: lang === 'fr' ? 'Score ATS global' : 'Overall ATS Score',
+                label: lang === 'fr' ? 'Score global' : 'Overall Score',
                 val: report.overallScore,
                 primary: true,
               },
@@ -256,7 +309,7 @@ export function AtsAnalyzer({ lang, cvVersions, jobs, prefillJob }: AtsAnalyzerP
           {/* Structure Audit Table */}
           <div className="space-y-3">
             <h3 className="text-sm font-semibold text-slate-900">
-              {lang === 'fr' ? 'Évaluation de la structure ATS' : 'ATS Structure Evaluation'}
+              {lang === 'fr' ? 'Évaluation de la structure du CV' : 'Resume Structure Evaluation'}
             </h3>
             <div className="overflow-x-auto border border-slate-200 rounded-lg">
               <table className="w-full text-left border-collapse text-sm">

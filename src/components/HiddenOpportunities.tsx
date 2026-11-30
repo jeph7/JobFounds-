@@ -315,7 +315,7 @@ export function HiddenOpportunities({
             type="text"
             value={sector}
             onChange={(e) => setSector(e.target.value)}
-            placeholder={lang === 'fr' ? 'Secteur (IA, Énergie, FinTech…)' : 'Sector (AI, Energy, FinTech…)'}
+            placeholder={lang === 'fr' ? 'Secteur (Énergie, FinTech, Santé…)' : 'Sector (Energy, FinTech, Health…)'}
             className="px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
           />
           <input
@@ -447,8 +447,8 @@ export function HiddenOpportunities({
             </p>
             <p className="text-xs text-slate-500">
               {lang === 'fr'
-                ? 'Modifiez le filtre ou lancez un scan IA en direct pour explorer de nouveaux marchés.'
-                : 'Adjust the filter or run a live AI scan to discover fresh corporate expansion signals.'}
+                ? 'Modifiez le filtre ou lancez une nouvelle recherche en direct pour explorer de nouveaux marchés.'
+                : 'Adjust the filter or run a live scan to discover fresh corporate expansion signals.'}
             </p>
           </div>
         ) : (

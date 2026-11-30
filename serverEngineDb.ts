@@ -48,7 +48,8 @@ export type BackgroundJobType =
   | 'scan_company_signals'
   | 'discover_hr_contacts'
   | 'evaluate_candidate_matches'
-  | 'dispatch_notifications';
+  | 'dispatch_notifications'
+  | 'run_candidate_auto_apply';
 
 export interface CompanyRecord {
   id: string;
@@ -785,6 +786,60 @@ export function getEngineDb(): DatabaseSync {
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_account_directory_uid ON account_directory(uid);
+
+    CREATE TABLE IF NOT EXISTS billing_subscriptions (
+      uid TEXT PRIMARY KEY,
+      email TEXT NOT NULL DEFAULT '',
+      plan_id TEXT NOT NULL DEFAULT 'free',
+      status TEXT NOT NULL DEFAULT 'free',
+      stripe_customer_id TEXT NOT NULL DEFAULT '',
+      stripe_subscription_id TEXT NOT NULL DEFAULT '',
+      current_period_end TEXT,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_billing_customer_id ON billing_subscriptions(stripe_customer_id);
+    CREATE INDEX IF NOT EXISTS idx_billing_sub_id ON billing_subscriptions(stripe_subscription_id);
+
+    CREATE TABLE IF NOT EXISTS auto_apply_settings (
+      uid TEXT PRIMARY KEY,
+      enabled INTEGER NOT NULL DEFAULT 0,
+      consent_granted INTEGER NOT NULL DEFAULT 0,
+      consent_timestamp TEXT DEFAULT '',
+      min_match_score INTEGER NOT NULL DEFAULT 68,
+      allow_direct_portal INTEGER NOT NULL DEFAULT 1,
+      allow_verified_email INTEGER NOT NULL DEFAULT 1,
+      queue_manual_portals INTEGER NOT NULL DEFAULT 1,
+      last_run_at TEXT,
+      total_sent INTEGER NOT NULL DEFAULT 0,
+      total_manual_queued INTEGER NOT NULL DEFAULT 0,
+      total_skipped INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS auto_apply_runs (
+      id TEXT PRIMARY KEY,
+      uid TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'completed',
+      offers_scanned INTEGER NOT NULL DEFAULT 0,
+      compatible_found INTEGER NOT NULL DEFAULT 0,
+      transmitted_count INTEGER NOT NULL DEFAULT 0,
+      manual_required_count INTEGER NOT NULL DEFAULT 0,
+      skipped_count INTEGER NOT NULL DEFAULT 0,
+      duplicates_prevented INTEGER NOT NULL DEFAULT 0,
+      summary_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL,
+      completed_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_auto_apply_runs_uid ON auto_apply_runs(uid, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS profile_analyses (
+      uid TEXT PRIMARY KEY,
+      profile_hash TEXT NOT NULL DEFAULT '',
+      analysis_json TEXT NOT NULL DEFAULT '{}',
+      completion_percent INTEGER NOT NULL DEFAULT 0,
+      mandatory_complete INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL
+    );
   `);
 
   // Safe idempotent migration for account_directory if created with earlier draft columns
@@ -4196,6 +4251,560 @@ export function closeEmployerJobByOwner(params: {
   );
   return true;
 }
+
+// =============================================================================
+// BILLING SUBSCRIPTIONS (STRIPE SYNCED, PARAMETERIZED SQLITE STORAGE)
+// =============================================================================
+
+export type BillingPlanId = 'free' | 'candidate_starter' | 'candidate_premium';
+export type BillingSubscriptionStatus =
+  | 'free'
+  | 'active'
+  | 'trialing'
+  | 'past_due'
+  | 'canceled'
+  | 'incomplete';
+
+export interface BillingSubscriptionRecord {
+  uid: string;
+  email: string;
+  planId: BillingPlanId;
+  status: BillingSubscriptionStatus;
+  stripeCustomerId: string;
+  stripeSubscriptionId: string;
+  currentPeriodEnd: string | null;
+  updatedAt: string;
+}
+
+export function normalizeBillingPlanId(raw: unknown): BillingPlanId {
+  const s = String(raw || 'free').trim().toLowerCase();
+  if (s === 'candidate_starter') return 'candidate_starter';
+  if (s === 'candidate_premium' || s === 'candidate_pro') return 'candidate_premium';
+  return 'free';
+}
+
+function mapBillingRow(row: Record<string, any>): BillingSubscriptionRecord {
+  const planId = normalizeBillingPlanId(row.plan_id);
+  const statusRaw = String(row.status || 'free');
+  const status: BillingSubscriptionStatus =
+    statusRaw === 'active' ||
+    statusRaw === 'trialing' ||
+    statusRaw === 'past_due' ||
+    statusRaw === 'canceled' ||
+    statusRaw === 'incomplete'
+      ? statusRaw
+      : 'free';
+
+  return {
+    uid: String(row.uid || ''),
+    email: String(row.email || ''),
+    planId,
+    status,
+    stripeCustomerId: String(row.stripe_customer_id || ''),
+    stripeSubscriptionId: String(row.stripe_subscription_id || ''),
+    currentPeriodEnd: row.current_period_end ? String(row.current_period_end) : null,
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+export function getBillingSubscription(uid: string): BillingSubscriptionRecord | null {
+  const cleanUid = clampStr(uid, 128);
+  if (!cleanUid) return null;
+  const db = getEngineDb();
+  const row = db
+    .prepare('SELECT * FROM billing_subscriptions WHERE uid = ? LIMIT 1')
+    .get(cleanUid) as Record<string, any> | undefined;
+  return row ? mapBillingRow(row) : null;
+}
+
+export function getBillingSubscriptionByCustomerId(
+  stripeCustomerId: string
+): BillingSubscriptionRecord | null {
+  const cleanId = clampStr(stripeCustomerId, 128);
+  if (!cleanId) return null;
+  const db = getEngineDb();
+  const row = db
+    .prepare('SELECT * FROM billing_subscriptions WHERE stripe_customer_id = ? LIMIT 1')
+    .get(cleanId) as Record<string, any> | undefined;
+  return row ? mapBillingRow(row) : null;
+}
+
+export function getBillingSubscriptionBySubscriptionId(
+  stripeSubscriptionId: string
+): BillingSubscriptionRecord | null {
+  const cleanId = clampStr(stripeSubscriptionId, 128);
+  if (!cleanId) return null;
+  const db = getEngineDb();
+  const row = db
+    .prepare('SELECT * FROM billing_subscriptions WHERE stripe_subscription_id = ? LIMIT 1')
+    .get(cleanId) as Record<string, any> | undefined;
+  return row ? mapBillingRow(row) : null;
+}
+
+export function upsertBillingSubscription(input: {
+  uid: string;
+  email?: string;
+  planId: BillingPlanId;
+  status: BillingSubscriptionStatus;
+  stripeCustomerId?: string;
+  stripeSubscriptionId?: string;
+  currentPeriodEnd?: string | null;
+}): BillingSubscriptionRecord {
+  const db = getEngineDb();
+  const cleanUid = clampStr(input.uid, 128);
+  const now = new Date().toISOString();
+  const existing = getBillingSubscription(cleanUid);
+
+  const normalizedPlan = normalizeBillingPlanId(input.planId);
+  const email = clampStr(input.email ?? existing?.email ?? '', 180).toLowerCase();
+  const stripeCustomerId = clampStr(
+    input.stripeCustomerId ?? existing?.stripeCustomerId ?? '',
+    128
+  );
+  const stripeSubscriptionId = clampStr(
+    input.stripeSubscriptionId ?? existing?.stripeSubscriptionId ?? '',
+    128
+  );
+  const currentPeriodEnd =
+    input.currentPeriodEnd !== undefined
+      ? input.currentPeriodEnd
+        ? clampStr(input.currentPeriodEnd, 40)
+        : null
+      : existing?.currentPeriodEnd ?? null;
+
+  db.prepare(
+    `INSERT INTO billing_subscriptions (
+      uid, email, plan_id, status, stripe_customer_id, stripe_subscription_id, current_period_end, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(uid) DO UPDATE SET
+      email = excluded.email,
+      plan_id = excluded.plan_id,
+      status = excluded.status,
+      stripe_customer_id = excluded.stripe_customer_id,
+      stripe_subscription_id = excluded.stripe_subscription_id,
+      current_period_end = excluded.current_period_end,
+      updated_at = excluded.updated_at`
+  ).run(
+    cleanUid,
+    email,
+    normalizedPlan,
+    input.status,
+    stripeCustomerId,
+    stripeSubscriptionId,
+    currentPeriodEnd,
+    now
+  );
+
+  return getBillingSubscription(cleanUid)!;
+}
+
+// =============================================================================
+// DUPLICATE APPLICATION GUARD, AUTO-APPLY SETTINGS/RUNS & PROFILE ANALYSES
+// =============================================================================
+
+export function hasUserAppliedToOffer(params: {
+  userId: string;
+  companyName: string;
+  roleTitle: string;
+  officialUrl?: string;
+}): { duplicate: boolean; existingId?: string; existingStatus?: string; createdAt?: string } {
+  const db = getEngineDb();
+  const uid = clampStr(params.userId, 128);
+  const companyNorm = clampStr(params.companyName, 180).toLowerCase().trim();
+  const roleNorm = clampStr(params.roleTitle, 180).toLowerCase().trim();
+  const urlNorm = clampStr(params.officialUrl || '', 1200).trim().toLowerCase();
+  if (!uid) return { duplicate: false };
+
+  if (urlNorm) {
+    const byUrl = db
+      .prepare(
+        `SELECT id, delivery_status, created_at FROM application_submissions
+         WHERE user_id = ? AND LOWER(TRIM(official_url)) = ? AND delivery_status != 'failed'
+         LIMIT 1`
+      )
+      .get(uid, urlNorm) as { id: string; delivery_status: string; created_at: string } | undefined;
+    if (byUrl) {
+      return {
+        duplicate: true,
+        existingId: byUrl.id,
+        existingStatus: byUrl.delivery_status,
+        createdAt: byUrl.created_at,
+      };
+    }
+  }
+
+  if (companyNorm && roleNorm) {
+    const byName = db
+      .prepare(
+        `SELECT id, delivery_status, created_at FROM application_submissions
+         WHERE user_id = ?
+           AND LOWER(TRIM(company_name)) = ?
+           AND LOWER(TRIM(role_title)) = ?
+           AND delivery_status != 'failed'
+         LIMIT 1`
+      )
+      .get(uid, companyNorm, roleNorm) as
+      | { id: string; delivery_status: string; created_at: string }
+      | undefined;
+    if (byName) {
+      return {
+        duplicate: true,
+        existingId: byName.id,
+        existingStatus: byName.delivery_status,
+        createdAt: byName.created_at,
+      };
+    }
+  }
+
+  return { duplicate: false };
+}
+
+export interface AutoApplySettingsRecord {
+  uid: string;
+  enabled: boolean;
+  consentGranted: boolean;
+  consentTimestamp: string;
+  minMatchScore: number;
+  allowDirectPortal: boolean;
+  allowVerifiedEmail: boolean;
+  queueManualPortals: boolean;
+  lastRunAt: string | null;
+  totalSent: number;
+  totalManualQueued: number;
+  totalSkipped: number;
+  updatedAt: string;
+}
+
+function mapAutoApplySettingsRow(row: Record<string, any>): AutoApplySettingsRecord {
+  return {
+    uid: String(row.uid || ''),
+    enabled: Boolean(row.enabled),
+    consentGranted: Boolean(row.consent_granted),
+    consentTimestamp: String(row.consent_timestamp || ''),
+    minMatchScore: Math.max(40, Math.min(95, Number(row.min_match_score || 68))),
+    allowDirectPortal: Boolean(row.allow_direct_portal ?? 1),
+    allowVerifiedEmail: Boolean(row.allow_verified_email ?? 1),
+    queueManualPortals: Boolean(row.queue_manual_portals ?? 1),
+    lastRunAt: row.last_run_at ? String(row.last_run_at) : null,
+    totalSent: Number(row.total_sent || 0),
+    totalManualQueued: Number(row.total_manual_queued || 0),
+    totalSkipped: Number(row.total_skipped || 0),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+export function getAutoApplySettings(uid: string): AutoApplySettingsRecord {
+  const cleanUid = clampStr(uid, 128);
+  const db = getEngineDb();
+  const row = db
+    .prepare('SELECT * FROM auto_apply_settings WHERE uid = ? LIMIT 1')
+    .get(cleanUid) as Record<string, any> | undefined;
+  if (row) return mapAutoApplySettingsRow(row);
+  return {
+    uid: cleanUid,
+    enabled: false,
+    consentGranted: false,
+    consentTimestamp: '',
+    minMatchScore: 68,
+    allowDirectPortal: true,
+    allowVerifiedEmail: true,
+    queueManualPortals: true,
+    lastRunAt: null,
+    totalSent: 0,
+    totalManualQueued: 0,
+    totalSkipped: 0,
+    updatedAt: '',
+  };
+}
+
+export function upsertAutoApplySettings(input: {
+  uid: string;
+  enabled?: boolean;
+  consentGranted?: boolean;
+  consentTimestamp?: string;
+  minMatchScore?: number;
+  allowDirectPortal?: boolean;
+  allowVerifiedEmail?: boolean;
+  queueManualPortals?: boolean;
+  lastRunAt?: string | null;
+  addSent?: number;
+  addManualQueued?: number;
+  addSkipped?: number;
+}): AutoApplySettingsRecord {
+  const db = getEngineDb();
+  const cleanUid = clampStr(input.uid, 128);
+  const existing = getAutoApplySettings(cleanUid);
+  const now = new Date().toISOString();
+
+  const consentGranted =
+    input.consentGranted !== undefined ? Boolean(input.consentGranted) : existing.consentGranted;
+  // Cannot enable auto-apply without explicit candidate consent
+  const enabled = consentGranted
+    ? input.enabled !== undefined
+      ? Boolean(input.enabled)
+      : existing.enabled
+    : false;
+  const consentTimestamp =
+    consentGranted && !existing.consentTimestamp
+      ? input.consentTimestamp || now
+      : consentGranted
+        ? input.consentTimestamp || existing.consentTimestamp
+        : '';
+  const minMatchScore = Math.max(
+    45,
+    Math.min(95, Math.round(input.minMatchScore ?? existing.minMatchScore ?? 68))
+  );
+  const allowDirectPortal =
+    input.allowDirectPortal !== undefined
+      ? Boolean(input.allowDirectPortal)
+      : existing.allowDirectPortal;
+  const allowVerifiedEmail =
+    input.allowVerifiedEmail !== undefined
+      ? Boolean(input.allowVerifiedEmail)
+      : existing.allowVerifiedEmail;
+  const queueManualPortals =
+    input.queueManualPortals !== undefined
+      ? Boolean(input.queueManualPortals)
+      : existing.queueManualPortals;
+  const lastRunAt = input.lastRunAt !== undefined ? input.lastRunAt : existing.lastRunAt;
+  const totalSent = existing.totalSent + Math.max(0, Number(input.addSent || 0));
+  const totalManualQueued =
+    existing.totalManualQueued + Math.max(0, Number(input.addManualQueued || 0));
+  const totalSkipped = existing.totalSkipped + Math.max(0, Number(input.addSkipped || 0));
+
+  db.prepare(
+    `INSERT INTO auto_apply_settings (
+      uid, enabled, consent_granted, consent_timestamp, min_match_score,
+      allow_direct_portal, allow_verified_email, queue_manual_portals,
+      last_run_at, total_sent, total_manual_queued, total_skipped, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(uid) DO UPDATE SET
+      enabled = excluded.enabled,
+      consent_granted = excluded.consent_granted,
+      consent_timestamp = excluded.consent_timestamp,
+      min_match_score = excluded.min_match_score,
+      allow_direct_portal = excluded.allow_direct_portal,
+      allow_verified_email = excluded.allow_verified_email,
+      queue_manual_portals = excluded.queue_manual_portals,
+      last_run_at = excluded.last_run_at,
+      total_sent = excluded.total_sent,
+      total_manual_queued = excluded.total_manual_queued,
+      total_skipped = excluded.total_skipped,
+      updated_at = excluded.updated_at`
+  ).run(
+    cleanUid,
+    enabled ? 1 : 0,
+    consentGranted ? 1 : 0,
+    consentTimestamp,
+    minMatchScore,
+    allowDirectPortal ? 1 : 0,
+    allowVerifiedEmail ? 1 : 0,
+    queueManualPortals ? 1 : 0,
+    lastRunAt,
+    totalSent,
+    totalManualQueued,
+    totalSkipped,
+    now
+  );
+
+  return getAutoApplySettings(cleanUid);
+}
+
+export function listEnabledAutoApplyUsers(limit = 50): AutoApplySettingsRecord[] {
+  const db = getEngineDb();
+  const safeLimit = Math.min(200, Math.max(1, Math.floor(limit || 50)));
+  const rows = db
+    .prepare(
+      `SELECT * FROM auto_apply_settings
+       WHERE enabled = 1 AND consent_granted = 1
+       ORDER BY COALESCE(last_run_at, '') ASC
+       LIMIT ?`
+    )
+    .all(safeLimit) as Array<Record<string, any>>;
+  return rows.map(mapAutoApplySettingsRow);
+}
+
+export interface AutoApplyRunRecord {
+  id: string;
+  uid: string;
+  status: string;
+  offersScanned: number;
+  compatibleFound: number;
+  transmittedCount: number;
+  manualRequiredCount: number;
+  skippedCount: number;
+  duplicatesPrevented: number;
+  summary: Array<{
+    companyName: string;
+    roleTitle: string;
+    officialUrl: string;
+    publishedDate?: string;
+    score: number;
+    outcome: 'transmitted' | 'manual_portal_required' | 'duplicate_prevented' | 'skipped';
+    channel: string;
+    reason: string;
+    submissionId?: string;
+    proofId?: string;
+    stage: string;
+  }>;
+  createdAt: string;
+  completedAt: string;
+}
+
+export function createAutoApplyRun(input: {
+  uid: string;
+  status?: string;
+  offersScanned: number;
+  compatibleFound: number;
+  transmittedCount: number;
+  manualRequiredCount: number;
+  skippedCount: number;
+  duplicatesPrevented: number;
+  summary: AutoApplyRunRecord['summary'];
+}): AutoApplyRunRecord {
+  const db = getEngineDb();
+  const id = `aarun_${crypto.randomBytes(8).toString('hex')}`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO auto_apply_runs (
+      id, uid, status, offers_scanned, compatible_found, transmitted_count,
+      manual_required_count, skipped_count, duplicates_prevented, summary_json,
+      created_at, completed_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    clampStr(input.uid, 128),
+    clampStr(input.status || 'completed', 40),
+    Math.max(0, Math.floor(input.offersScanned)),
+    Math.max(0, Math.floor(input.compatibleFound)),
+    Math.max(0, Math.floor(input.transmittedCount)),
+    Math.max(0, Math.floor(input.manualRequiredCount)),
+    Math.max(0, Math.floor(input.skippedCount)),
+    Math.max(0, Math.floor(input.duplicatesPrevented)),
+    JSON.stringify((input.summary || []).slice(0, 150)),
+    now,
+    now
+  );
+  return {
+    id,
+    uid: clampStr(input.uid, 128),
+    status: clampStr(input.status || 'completed', 40),
+    offersScanned: Math.max(0, Math.floor(input.offersScanned)),
+    compatibleFound: Math.max(0, Math.floor(input.compatibleFound)),
+    transmittedCount: Math.max(0, Math.floor(input.transmittedCount)),
+    manualRequiredCount: Math.max(0, Math.floor(input.manualRequiredCount)),
+    skippedCount: Math.max(0, Math.floor(input.skippedCount)),
+    duplicatesPrevented: Math.max(0, Math.floor(input.duplicatesPrevented)),
+    summary: (input.summary || []).slice(0, 150),
+    createdAt: now,
+    completedAt: now,
+  };
+}
+
+export function listAutoApplyRuns(uid: string, limit = 10): AutoApplyRunRecord[] {
+  const db = getEngineDb();
+  const cleanUid = clampStr(uid, 128);
+  const safeLimit = Math.min(50, Math.max(1, Math.floor(limit || 10)));
+  const rows = db
+    .prepare('SELECT * FROM auto_apply_runs WHERE uid = ? ORDER BY created_at DESC LIMIT ?')
+    .all(cleanUid, safeLimit) as Array<Record<string, any>>;
+  return rows.map((r) => {
+    let summary: AutoApplyRunRecord['summary'] = [];
+    try {
+      const parsed = JSON.parse(String(r.summary_json || '[]'));
+      if (Array.isArray(parsed)) summary = parsed;
+    } catch {
+      summary = [];
+    }
+    return {
+      id: String(r.id || ''),
+      uid: String(r.uid || ''),
+      status: String(r.status || 'completed'),
+      offersScanned: Number(r.offers_scanned || 0),
+      compatibleFound: Number(r.compatible_found || 0),
+      transmittedCount: Number(r.transmitted_count || 0),
+      manualRequiredCount: Number(r.manual_required_count || 0),
+      skippedCount: Number(r.skipped_count || 0),
+      duplicatesPrevented: Number(r.duplicates_prevented || 0),
+      summary,
+      createdAt: String(r.created_at || ''),
+      completedAt: String(r.completed_at || ''),
+    };
+  });
+}
+
+export interface StoredProfileAnalysis {
+  uid: string;
+  profileHash: string;
+  analysis: Record<string, any>;
+  completionPercent: number;
+  mandatoryComplete: boolean;
+  updatedAt: string;
+}
+
+export function upsertProfileAnalysis(input: {
+  uid: string;
+  profileHash: string;
+  analysis: Record<string, any>;
+  completionPercent: number;
+  mandatoryComplete: boolean;
+}): StoredProfileAnalysis {
+  const db = getEngineDb();
+  const cleanUid = clampStr(input.uid, 128);
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO profile_analyses (
+      uid, profile_hash, analysis_json, completion_percent, mandatory_complete, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(uid) DO UPDATE SET
+      profile_hash = excluded.profile_hash,
+      analysis_json = excluded.analysis_json,
+      completion_percent = excluded.completion_percent,
+      mandatory_complete = excluded.mandatory_complete,
+      updated_at = excluded.updated_at`
+  ).run(
+    cleanUid,
+    clampStr(input.profileHash, 64),
+    JSON.stringify(input.analysis || {}),
+    Math.max(0, Math.min(100, Math.round(input.completionPercent))),
+    input.mandatoryComplete ? 1 : 0,
+    now
+  );
+  return {
+    uid: cleanUid,
+    profileHash: clampStr(input.profileHash, 64),
+    analysis: input.analysis || {},
+    completionPercent: Math.max(0, Math.min(100, Math.round(input.completionPercent))),
+    mandatoryComplete: Boolean(input.mandatoryComplete),
+    updatedAt: now,
+  };
+}
+
+export function getProfileAnalysis(uid: string): StoredProfileAnalysis | null {
+  const db = getEngineDb();
+  const cleanUid = clampStr(uid, 128);
+  if (!cleanUid) return null;
+  const row = db
+    .prepare('SELECT * FROM profile_analyses WHERE uid = ? LIMIT 1')
+    .get(cleanUid) as Record<string, any> | undefined;
+  if (!row) return null;
+  let analysis: Record<string, any> = {};
+  try {
+    analysis = JSON.parse(String(row.analysis_json || '{}'));
+  } catch {
+    analysis = {};
+  }
+  return {
+    uid: String(row.uid || ''),
+    profileHash: String(row.profile_hash || ''),
+    analysis,
+    completionPercent: Number(row.completion_percent || 0),
+    mandatoryComplete: Boolean(row.mandatory_complete),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+
 
 
 

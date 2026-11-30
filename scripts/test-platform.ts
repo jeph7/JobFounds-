@@ -1,7 +1,18 @@
 import 'dotenv/config';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import http from 'node:http';
 import express from 'express';
+import {
+  createBillingRouter,
+  getBillingCatalog,
+  getUserEntitlements,
+  verifyStripeWebhookSignature,
+} from '../serverBillingEngine.ts';
+import {
+  analyzeCandidateProfile,
+  evaluateProfileCompleteness,
+} from '../serverAutoApplyEngine.ts';
 import {
   attachFirebaseAuth,
   BOOTSTRAP_ADMIN_EMAIL,
@@ -44,6 +55,7 @@ import {
   respondToEmployerApplication,
   revokeAdminRoleByEmail,
   setSourceEnabled,
+  upsertBillingSubscription,
   upsertCandidateSubscription,
   upsertCompany,
   upsertHrContact,
@@ -2134,24 +2146,29 @@ async function runTests() {
       ] as const;
       assert.deepEqual(Object.keys(baseline.breakdown).sort(), [...canonicalKeys].sort());
 
-      const portalSub = await submitRealApplication({
-        userId: testUid,
-        candidateEmail: 'candidate-real@example.com',
-        candidateName: 'Candidate RealName',
-        companyId: primaryCompanyId,
-        companyName: 'Linear TestCorp',
-        roleTitle: 'Senior Backend Engineer',
-        opportunityType: 'published_job',
-        channel: 'official_portal',
-        officialUrl: 'https://jobs.ashbyhq.com/linear',
-        subject: 'Candidature Senior Backend Engineer',
-        coverLetter: 'Bonjour, voici ma candidature officielle vérifiée.',
-        explicitAuthorization: true,
-      });
-      assert.equal(portalSub.transmitted, false, 'official_portal must NEVER mark transmitted=true');
-      assert.equal(portalSub.deliveryStatus, 'awaiting_portal_confirmation');
-      assert.equal(portalSub.submission.candidateName, 'Candidate RealName');
-      assert.equal(portalSub.submission.candidateEmail, 'candidate-real@example.com');
+      const identityTestUid = `test_identity_${Date.now()}`;
+      try {
+        const portalSub = await submitRealApplication({
+          userId: identityTestUid,
+          candidateEmail: 'candidate-real@example.com',
+          candidateName: 'Candidate RealName',
+          companyId: primaryCompanyId,
+          companyName: 'Linear TestCorp',
+          roleTitle: 'Senior Backend Engineer',
+          opportunityType: 'published_job',
+          channel: 'official_portal',
+          officialUrl: 'https://jobs.ashbyhq.com/linear',
+          subject: 'Candidature Senior Backend Engineer',
+          coverLetter: 'Bonjour, voici ma candidature officielle vérifiée.',
+          explicitAuthorization: true,
+        });
+        assert.equal(portalSub.transmitted, false, 'official_portal must NEVER mark transmitted=true');
+        assert.equal(portalSub.deliveryStatus, 'awaiting_portal_confirmation');
+        assert.equal(portalSub.submission.candidateName, 'Candidate RealName');
+        assert.equal(portalSub.submission.candidateEmail, 'candidate-real@example.com');
+      } finally {
+        getEngineDb().prepare('DELETE FROM application_submissions WHERE user_id = ?').run(identityTestUid);
+      }
     });
 
     // 29. Universal Employer Job Publishing (Email/Password + Google) & Owner Scoping
@@ -2276,6 +2293,750 @@ async function runTests() {
         deleteAuthUserByUid(empReg.uid);
         deleteAuthUserByUid(otherReg.uid);
       }
+    });
+
+    // 30. Stripe Billing Engine (Starter $10 / Premium $25 catalog, HMAC-SHA256 verification, auth gates) & SEO Sitemap/Robots
+    await check('Billing catalog (Starter $10 / Premium $25), Stripe HMAC-SHA256 verification, auth gates & SEO', async () => {
+      const catalog = getBillingCatalog();
+      assert.equal(catalog.length, 2);
+      const starterPlan = catalog.find((p) => p.id === 'candidate_starter');
+      const premiumPlan = catalog.find((p) => p.id === 'candidate_premium');
+      assert.ok(starterPlan && starterPlan.priceMonthlyUsd === 10, 'Plan Starter must be 10 $/mois');
+      assert.ok(Array.isArray(starterPlan.limitationsFr) && starterPlan.limitationsFr.length >= 3);
+      assert.ok(premiumPlan && premiumPlan.priceMonthlyUsd === 25, 'Plan Premium must be 25 $/mois');
+
+      // Verify Stripe HMAC-SHA256 signature check (valid, tampered, and expired timestamps)
+      const secret = 'whsec_test_verification_key';
+      const payload = Buffer.from(JSON.stringify({ id: 'evt_test_1', type: 'checkout.session.completed' }), 'utf8');
+      const nowSec = Math.floor(Date.now() / 1000);
+      const validSig = crypto
+        .createHmac('sha256', secret)
+        .update(`${nowSec}.${payload.toString('utf8')}`, 'utf8')
+        .digest('hex');
+      assert.equal(verifyStripeWebhookSignature(payload, `t=${nowSec},v1=${validSig}`, secret), true);
+      assert.equal(verifyStripeWebhookSignature(payload, `t=${nowSec},v1=${'0'.repeat(64)}`, secret), false);
+      const staleSec = nowSec - 600;
+      const staleSig = crypto
+        .createHmac('sha256', secret)
+        .update(`${staleSec}.${payload.toString('utf8')}`, 'utf8')
+        .digest('hex');
+      assert.equal(verifyStripeWebhookSignature(payload, `t=${staleSec},v1=${staleSig}`, secret), false);
+
+      // Live HTTP checks on dev server
+      const statusRes = await fetch('http://127.0.0.1:3000/api/billing/status');
+      assert.equal(statusRes.status, 200);
+      const statusData = (await statusRes.json()) as {
+        plans?: unknown[];
+        subscription?: { planId?: string };
+        entitlements?: { isPremium?: boolean };
+      };
+      assert.ok(Array.isArray(statusData.plans) && statusData.plans.length === 2);
+      assert.equal(statusData.subscription?.planId, 'free');
+      assert.equal(statusData.entitlements?.isPremium, false);
+
+      // Checkout, Change Plan, Sync & Portal MUST reject unauthenticated requests (401)
+      for (const path of ['/api/billing/checkout', '/api/billing/change-plan', '/api/billing/sync', '/api/billing/portal']) {
+        const res = await fetch(`http://127.0.0.1:3000${path}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ planId: 'candidate_premium' }),
+        });
+        assert.equal(res.status, 401, `Expected 401 on unauthenticated POST ${path}`);
+      }
+
+      // Webhook MUST reject unsigned/invalid payloads (400 or 503 if secret not configured)
+      const badWebhook = await fetch('http://127.0.0.1:3000/api/billing/webhook', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'stripe-signature': 't=1,v1=deadbeef' },
+        body: JSON.stringify({ type: 'checkout.session.completed' }),
+      });
+      assert.ok(badWebhook.status === 400 || badWebhook.status === 503);
+
+      // SEO endpoints: /sitemap.xml and /robots.txt
+      const sitemapRes = await fetch('http://127.0.0.1:3000/sitemap.xml');
+      assert.equal(sitemapRes.status, 200);
+      const sitemapXml = await sitemapRes.text();
+      assert.ok(sitemapXml.includes('<urlset') && sitemapXml.includes('<loc>'));
+
+      const robotsRes = await fetch('http://127.0.0.1:3000/robots.txt');
+      assert.equal(robotsRes.status, 200);
+      const robotsTxt = await robotsRes.text();
+      assert.ok(robotsTxt.includes('User-agent: *') && robotsTxt.includes('Disallow: /api/'));
+    });
+
+    // 31. Server-Side Subscription Access Control (Starter $10 Blocked on Premium APIs, Premium $25 Allowed)
+    await check('Server-side entitlement control blocks Starter ($10) with HTTP 403 PREMIUM_REQUIRED and unlocks on Premium ($25)', async () => {
+      const starterEmail = `starter_e2e_${Date.now()}@jobfounds-test.local`;
+      const creds = createPasswordCredentials('StarterPass!2026');
+      const starterUser = createAuthUserRecord({
+        email: starterEmail,
+        passwordHash: creds.passwordHash,
+        passwordSalt: creds.passwordSalt,
+        fullName: 'Claire Starter',
+      });
+      process.env.JOBFOUNDS_SKIP_AUTOSTART = '1';
+      const { createJobfoundsExpressApp } = await import('../server.ts');
+      const liveApp = createJobfoundsExpressApp({ startWorker: false, seedStarterTargets: false });
+      const liveSrv = await new Promise<http.Server>((resolve) => {
+        const s = liveApp.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const liveBaseUrl = `http://127.0.0.1:${(liveSrv.address() as { port: number }).port}`;
+
+      markAuthUserEmailVerified(starterUser.uid);
+      const loginRes = await fetch(`${liveBaseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: starterEmail, password: 'StarterPass!2026' }),
+      });
+      assert.equal(loginRes.status, 200, 'Live login for Starter test user must succeed');
+      const loginPayload = (await loginRes.json()) as { token?: string };
+      assert.ok(loginPayload.token, 'Live login must return a session token');
+      const token = loginPayload.token;
+
+      try {
+        // Assign active Starter ($10/mo) subscription in SQLite
+        upsertBillingSubscription({
+          uid: starterUser.uid,
+          email: starterEmail,
+          planId: 'candidate_starter',
+          status: 'active',
+          stripeCustomerId: `cus_starter_${Date.now()}`,
+          stripeSubscriptionId: `sub_starter_${Date.now()}`,
+          currentPeriodEnd: new Date(Date.now() + 30 * 86400_000).toISOString(),
+        });
+
+        const starterEnt = getUserEntitlements({
+          uid: starterUser.uid,
+          email: starterEmail,
+          emailVerified: true,
+        });
+        assert.equal(starterEnt.effectivePlanId, 'candidate_starter');
+        assert.equal(starterEnt.isStarterOrAbove, true);
+        assert.equal(starterEnt.isPremium, false);
+        assert.equal(starterEnt.canUseProCvTemplates, false);
+        assert.equal(starterEnt.canGenerateCoverLetters, false);
+        assert.equal(starterEnt.canOptimizeCv, false);
+        assert.equal(starterEnt.canUseAutoApply, false);
+
+        const authHeaders = {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        };
+
+        // Starter MUST be blocked (HTTP 403 PREMIUM_REQUIRED) on ALL Premium endpoints
+        const blockedRequests: Array<{ path: string; body: Record<string, unknown> }> = [
+          { path: '/api/cv/optimize', body: { action: 'cover_letter', cvData: { fullName: 'Claire' }, targetJob: 'Dev' } },
+          { path: '/api/cv/optimize', body: { action: 'optimize', cvData: { fullName: 'Claire' } } },
+          { path: '/api/cv/optimize', body: { action: 'tailor', cvData: { fullName: 'Claire' }, targetJob: 'Dev' } },
+          { path: '/api/ats/analyze', body: { cvText: 'CV test', jobDescription: 'Job test' } },
+          { path: '/api/match/evaluate', body: { profile: { currentTitle: 'Dev' }, job: { title: 'Dev' } } },
+          { path: '/api/intelligence/match', body: { profile: { currentTitle: 'Dev', skills: ['TypeScript'] } } },
+          { path: '/api/crm/gmail-sync', body: { applications: [] } },
+          { path: '/api/career/assist', body: { mode: 'outreach', profile: {}, opportunity: {} } },
+          { path: '/api/auto-apply/settings', body: { enabled: true, consentGranted: true } },
+          { path: '/api/auto-apply/run', body: { includeLiveFeeds: false } },
+          { path: '/api/profile/analyze', body: { profile: { currentTitle: 'Dev' }, deepAi: true } },
+        ];
+
+        for (const reqDef of blockedRequests) {
+          const res = await fetch(`${liveBaseUrl}${reqDef.path}`, {
+            method: 'POST',
+            headers: authHeaders,
+            body: JSON.stringify(reqDef.body),
+          });
+          assert.equal(
+            res.status,
+            403,
+            `Starter user MUST receive 403 on POST ${reqDef.path} (${JSON.stringify(reqDef.body).slice(0, 60)})`
+          );
+          const payload = (await res.json()) as { code?: string; requiredPlan?: string };
+          assert.equal(payload.code, 'PREMIUM_REQUIRED');
+          assert.equal(payload.requiredPlan, 'candidate_premium');
+        }
+
+        // Starter MUST be allowed on profile completeness, standard profile analysis, and billing status
+        const statusRes = await fetch(`${liveBaseUrl}/api/billing/status`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        assert.equal(statusRes.status, 200);
+        const statusJson = (await statusRes.json()) as { entitlements: { effectivePlanId: string; isPremium: boolean } };
+        assert.equal(statusJson.entitlements.effectivePlanId, 'candidate_starter');
+        assert.equal(statusJson.entitlements.isPremium, false);
+
+        const stdAnalysisRes = await fetch(`${liveBaseUrl}/api/profile/analyze`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({
+            profile: { currentTitle: 'Product Manager', skills: ['SQL', 'Roadmapping'], languages: ['Français'] },
+            deepAi: false,
+          }),
+        });
+        assert.equal(stdAnalysisRes.status, 200);
+
+        // Upgrade same candidate to active Premium ($25/mo) -> server immediately unlocks Premium routes
+        upsertBillingSubscription({
+          uid: starterUser.uid,
+          email: starterEmail,
+          planId: 'candidate_premium',
+          status: 'active',
+          stripeCustomerId: `cus_starter_${Date.now()}`,
+          stripeSubscriptionId: `sub_starter_${Date.now()}`,
+          currentPeriodEnd: new Date(Date.now() + 30 * 86400_000).toISOString(),
+        });
+
+        const premAutoSettingsRes = await fetch(`${liveBaseUrl}/api/auto-apply/settings`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ enabled: true, consentGranted: true, minMatchScore: 60 }),
+        });
+        assert.equal(premAutoSettingsRes.status, 200, 'Premium user must be allowed to configure auto-apply');
+
+        const premMatchRes = await fetch(`${liveBaseUrl}/api/intelligence/match`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: JSON.stringify({ profile: { currentTitle: 'Product Manager', skills: ['SQL'] } }),
+        });
+        assert.equal(premMatchRes.status, 200, 'Premium user must be allowed on /api/intelligence/match');
+      } finally {
+        await new Promise<void>((resolve) => liveSrv.close(() => resolve()));
+        const db = getEngineDb();
+        db.prepare('DELETE FROM billing_subscriptions WHERE uid = ?').run(starterUser.uid);
+        db.prepare('DELETE FROM auto_apply_settings WHERE uid = ?').run(starterUser.uid);
+        db.prepare('DELETE FROM profile_analyses WHERE uid = ?').run(starterUser.uid);
+        deleteAuthUserByUid(starterUser.uid);
+      }
+    });
+
+    // 32. Stripe Webhook Production Lifecycle (checkout -> upgrade -> payment_failed -> payment_succeeded -> deleted)
+    await check('Stripe webhook lifecycle updates entitlements accurately with HMAC-SHA256 verification', async () => {
+      const prevWebhookSecret = process.env.STRIPE_WEBHOOK_SECRET;
+      const prevPriceStarter = process.env.STRIPE_PRICE_CANDIDATE_STARTER;
+      const prevPricePremium = process.env.STRIPE_PRICE_CANDIDATE_PREMIUM;
+
+      const testSecret = 'whsec_e2e_lifecycle_test_secret';
+      const testStarterPrice = 'price_test_starter_10usd';
+      const testPremiumPrice = 'price_test_premium_25usd';
+      process.env.STRIPE_WEBHOOK_SECRET = testSecret;
+      process.env.STRIPE_PRICE_CANDIDATE_STARTER = testStarterPrice;
+      process.env.STRIPE_PRICE_CANDIDATE_PREMIUM = testPremiumPrice;
+
+      const whUid = `uid_wh_${Date.now()}`;
+      const whEmail = `wh_${Date.now()}@jobfounds-test.local`;
+      const cusId = `cus_wh_${Date.now()}`;
+      const subId = `sub_wh_${Date.now()}`;
+
+      process.env.JOBFOUNDS_SKIP_AUTOSTART = '1';
+      const { createJobfoundsExpressApp } = await import('../server.ts');
+      const app = createJobfoundsExpressApp({ startWorker: false, seedStarterTargets: false });
+      const srv = await new Promise<http.Server>((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const baseUrl = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+
+      const sendSignedEvent = async (eventObj: Record<string, unknown>) => {
+        const raw = JSON.stringify(eventObj);
+        const ts = Math.floor(Date.now() / 1000);
+        const sig = crypto.createHmac('sha256', testSecret).update(`${ts}.${raw}`, 'utf8').digest('hex');
+        return fetch(`${baseUrl}/api/billing/webhook`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'stripe-signature': `t=${ts},v1=${sig}`,
+          },
+          body: raw,
+        });
+      };
+
+      try {
+        // 1. Tampered signature rejected with 400
+        const badRes = await fetch(`${baseUrl}/api/billing/webhook`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'stripe-signature': 't=12345,v1=invalid' },
+          body: JSON.stringify({ type: 'checkout.session.completed' }),
+        });
+        assert.equal(badRes.status, 400);
+
+        // 2. checkout.session.completed (Starter $10/mo)
+        const ev1 = await sendSignedEvent({
+          id: 'evt_1',
+          type: 'checkout.session.completed',
+          data: {
+            object: {
+              payment_status: 'paid',
+              client_reference_id: whUid,
+              customer: cusId,
+              subscription: subId,
+              customer_email: whEmail,
+              metadata: { uid: whUid, planId: 'candidate_starter' },
+            },
+          },
+        });
+        assert.equal(ev1.status, 200);
+        let ent = getUserEntitlements({ uid: whUid, email: whEmail, emailVerified: true });
+        assert.equal(ent.effectivePlanId, 'candidate_starter');
+        assert.equal(ent.isStarterOrAbove, true);
+        assert.equal(ent.isPremium, false);
+
+        // 3. customer.subscription.updated -> upgraded to Premium ($25/mo)
+        const ev2 = await sendSignedEvent({
+          id: 'evt_2',
+          type: 'customer.subscription.updated',
+          data: {
+            object: {
+              id: subId,
+              customer: cusId,
+              status: 'active',
+              current_period_end: Math.floor(Date.now() / 1000) + 30 * 86400,
+              metadata: { uid: whUid, planId: 'candidate_premium' },
+              items: { data: [{ price: { id: testPremiumPrice } }] },
+            },
+          },
+        });
+        assert.equal(ev2.status, 200);
+        ent = getUserEntitlements({ uid: whUid, email: whEmail, emailVerified: true });
+        assert.equal(ent.effectivePlanId, 'candidate_premium');
+        assert.equal(ent.isPremium, true);
+        assert.equal(ent.canUseAutoApply, true);
+
+        // 4. invoice.payment_failed -> revokes Premium access immediately (past_due)
+        const ev3 = await sendSignedEvent({
+          id: 'evt_3',
+          type: 'invoice.payment_failed',
+          data: {
+            object: {
+              customer: cusId,
+              subscription: subId,
+            },
+          },
+        });
+        assert.equal(ev3.status, 200);
+        ent = getUserEntitlements({ uid: whUid, email: whEmail, emailVerified: true });
+        assert.equal(ent.subscriptionStatus, 'past_due');
+        assert.equal(ent.isPremium, false);
+
+        // 5. invoice.payment_succeeded -> restores Premium access
+        const ev4 = await sendSignedEvent({
+          id: 'evt_4',
+          type: 'invoice.payment_succeeded',
+          data: {
+            object: {
+              customer: cusId,
+              subscription: subId,
+              lines: { data: [{ period: { end: Math.floor(Date.now() / 1000) + 30 * 86400 } }] },
+            },
+          },
+        });
+        assert.equal(ev4.status, 200);
+        ent = getUserEntitlements({ uid: whUid, email: whEmail, emailVerified: true });
+        assert.equal(ent.subscriptionStatus, 'active');
+        assert.equal(ent.isPremium, true);
+
+        // 6. customer.subscription.deleted -> cancels and falls back to free
+        const ev5 = await sendSignedEvent({
+          id: 'evt_5',
+          type: 'customer.subscription.deleted',
+          data: {
+            object: {
+              id: subId,
+              customer: cusId,
+              status: 'canceled',
+            },
+          },
+        });
+        assert.equal(ev5.status, 200);
+        ent = getUserEntitlements({ uid: whUid, email: whEmail, emailVerified: true });
+        assert.equal(ent.subscriptionStatus, 'canceled');
+        assert.equal(ent.effectivePlanId, 'free');
+        assert.equal(ent.isPremium, false);
+      } finally {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+        const db = getEngineDb();
+        db.prepare('DELETE FROM billing_subscriptions WHERE uid = ?').run(whUid);
+        db.prepare('DELETE FROM audit_logs WHERE actor_uid = ? OR target_id = ?').run(whUid, whUid);
+        if (prevWebhookSecret === undefined) delete process.env.STRIPE_WEBHOOK_SECRET;
+        else process.env.STRIPE_WEBHOOK_SECRET = prevWebhookSecret;
+        if (prevPriceStarter === undefined) delete process.env.STRIPE_PRICE_CANDIDATE_STARTER;
+        else process.env.STRIPE_PRICE_CANDIDATE_STARTER = prevPriceStarter;
+        if (prevPricePremium === undefined) delete process.env.STRIPE_PRICE_CANDIDATE_PREMIUM;
+        else process.env.STRIPE_PRICE_CANDIDATE_PREMIUM = prevPricePremium;
+      }
+    });
+
+    // 33. Full E2E Candidate Journey: Registration -> CV & Profile Complete -> 8-Axis Analysis -> Direct Employer Job -> Auto-Apply + Duplicate Prevention -> Employer Reception & Reply -> Candidate CRM Sync
+    await check('Full E2E candidate journey (onboarding complete -> 8-axis analysis -> auto-apply -> duplicate guard -> employer reply -> CRM sync)', async () => {
+      const ts = Date.now();
+      const candEmail = `cand_journey_${ts}@jobfounds-test.local`;
+      const empEmail = `emp_journey_${ts}@jobfounds-test.local`;
+      const candCreds = createPasswordCredentials('CandJourney!2026');
+      const empCreds = createPasswordCredentials('EmpJourney!2026');
+
+      const candUser = createAuthUserRecord({
+        email: candEmail,
+        passwordHash: candCreds.passwordHash,
+        passwordSalt: candCreds.passwordSalt,
+        fullName: 'Nadia Laurent',
+      });
+      const empUser = createAuthUserRecord({
+        email: empEmail,
+        passwordHash: empCreds.passwordHash,
+        passwordSalt: empCreds.passwordSalt,
+        fullName: 'Marc Recruteur',
+      });
+      process.env.JOBFOUNDS_SKIP_AUTOSTART = '1';
+      const { createJobfoundsExpressApp } = await import('../server.ts');
+      const liveApp = createJobfoundsExpressApp({ startWorker: false, seedStarterTargets: false });
+      const liveSrv = await new Promise<http.Server>((resolve) => {
+        const s = liveApp.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const liveBaseUrl = `http://127.0.0.1:${(liveSrv.address() as { port: number }).port}`;
+
+      markAuthUserEmailVerified(candUser.uid);
+      markAuthUserEmailVerified(empUser.uid);
+
+      const candLoginRes = await fetch(`${liveBaseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: candEmail, password: 'CandJourney!2026' }),
+      });
+      assert.equal(candLoginRes.status, 200, 'Candidate live login must succeed');
+      const candToken = ((await candLoginRes.json()) as { token: string }).token;
+
+      const empLoginRes = await fetch(`${liveBaseUrl}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: empEmail, password: 'EmpJourney!2026' }),
+      });
+      assert.equal(empLoginRes.status, 200, 'Employer live login must succeed');
+      const empToken = ((await empLoginRes.json()) as { token: string }).token;
+
+      const candHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${candToken}` };
+      const empHeaders = { 'Content-Type': 'application/json', Authorization: `Bearer ${empToken}` };
+
+      let empJobId = '';
+      try {
+        // 1. Candidate profile completeness check (Mandatory complete + optional empty still allowed)
+        const completeProfile = {
+          fullName: 'Nadia Laurent',
+          currentTitle: 'Ingénieure Full-Stack TypeScript & Node.js',
+          targetRole: 'Ingénieure Full-Stack Senior',
+          targetSectors: ['Technologie', 'SaaS'],
+          yearsExperience: 6,
+          skills: ['TypeScript', 'Node.js', 'React', 'SQL', 'API REST'],
+          highestDegree: 'Master Informatique',
+          educationLevel: 'Master / Bac+5',
+          languages: ['Français', 'Anglais'],
+          languageProficiencies: [
+            { language: 'Français', level: 'Natif / Bilingue' },
+            { language: 'Anglais', level: 'Courant (C1-C2)' },
+          ],
+          preferredCountries: ['France', 'Canada'],
+          preferredWorkModes: ['Remote', 'Hybrid'],
+          contractTypes: ['Full-time'],
+          availability: 'Immédiate',
+          originCountry: 'France',
+          workAuthorization: 'Citoyenne UE / Autorisation complète',
+          relocationReady: true,
+          minSalaryAnnualUsd: 70000,
+          onboardingCompletedAt: new Date().toISOString(),
+        };
+
+        const compRes = await fetch(`${liveBaseUrl}/api/profile/completeness`, {
+          method: 'POST',
+          headers: candHeaders,
+          body: JSON.stringify({ profile: completeProfile }),
+        });
+        assert.equal(compRes.status, 200);
+        const compData = (await compRes.json()) as {
+          completeness: { isMandatoryComplete: boolean; completionMessageFr: string; optionalTotal: number };
+        };
+        assert.equal(compData.completeness.isMandatoryComplete, true);
+        assert.equal(
+          compData.completeness.completionMessageFr,
+          'Votre profil professionnel est complet.'
+        );
+        assert.ok(compData.completeness.optionalTotal > 0);
+
+        // Save candidate workspace with CV
+        const importedCv = {
+          id: `cv_e2e_${ts}`,
+          versionName: 'CV Nadia Laurent 2026',
+          updatedAt: new Date().toISOString().slice(0, 10),
+          template: 'standard',
+          fullName: 'Nadia Laurent',
+          headline: 'Ingénieure Full-Stack TypeScript & Node.js',
+          email: candEmail,
+          phone: '+33 6 12 34 56 78',
+          location: 'Paris, France',
+          linkedin: '',
+          summary: '6 ans en architecture TypeScript, React et Node.js.',
+          experiences: [
+            {
+              id: 'exp1',
+              role: 'Senior Full-Stack Engineer',
+              company: 'Atelier Cloud',
+              location: 'Paris',
+              period: '2021 - 2026',
+              highlights: ['Conception d’APIs Node.js haute disponibilité'],
+            },
+          ],
+          education: [{ id: 'edu1', degree: 'Master Informatique', institution: 'Université Paris-Saclay', year: '2020' }],
+          skills: ['TypeScript', 'Node.js', 'React', 'SQL'],
+          languages: ['Français', 'Anglais'],
+        };
+
+        const wsRes = await fetch(`${liveBaseUrl}/api/account/workspace`, {
+          method: 'PUT',
+          headers: candHeaders,
+          body: JSON.stringify({
+            profile: completeProfile,
+            cvs: [importedCv],
+            applications: [],
+            watchlist: [],
+            accountRole: 'candidate',
+            lang: 'fr',
+          }),
+        });
+        assert.equal(wsRes.status, 200);
+
+        // 2. Automatic 8-dimension profile analysis
+        const analysisRes = await fetch(`${liveBaseUrl}/api/profile/analyze`, {
+          method: 'POST',
+          headers: candHeaders,
+          body: JSON.stringify({ profile: completeProfile, cv: importedCv, lang: 'fr', deepAi: false }),
+        });
+        assert.equal(analysisRes.status, 200);
+        const analysisJson = (await analysisRes.json()) as {
+          analysis: {
+            cvAssessment: string;
+            identifiedSkills: string[];
+            compatibleSectors: string[];
+            matchingProfile: { nineCriteriaWeights: unknown[] };
+          };
+        };
+        assert.ok(analysisJson.analysis.cvAssessment.length > 10);
+        assert.ok(analysisJson.analysis.identifiedSkills.includes('TypeScript'));
+        assert.equal(analysisJson.analysis.matchingProfile.nineCriteriaWeights.length, 9);
+
+        // 3. Employer publishes a real direct JOBFOUNDS offer matching Nadia's exact profile
+        const empPubRes = await fetch(`${liveBaseUrl}/api/employer/jobs`, {
+          method: 'POST',
+          headers: empHeaders,
+          body: JSON.stringify({
+            companyName: `NovaCloud E2E ${ts}`,
+            companyWebsite: 'https://novacloud.example.com',
+            title: 'Ingénieure Full-Stack TypeScript & Node.js',
+            country: 'France',
+            city: 'Paris',
+            workMode: 'Remote',
+            contractType: 'Full-time',
+            salaryRange: '75 000 - 90 000 USD',
+            skills: ['TypeScript', 'Node.js', 'React', 'SQL'],
+            languages: ['Français', 'Anglais'],
+            description: 'Nous recrutons un profil expérimenté en TypeScript, Node.js, React et SQL.',
+            visaSponsorship: 'Available',
+          }),
+        });
+        assert.equal(empPubRes.status, 201);
+        const empPubData = (await empPubRes.json()) as { job: { id: string } };
+        empJobId = empPubData.job.id;
+
+        // 4. Activate Premium subscription + explicit consent -> run Auto-Apply
+        upsertBillingSubscription({
+          uid: candUser.uid,
+          email: candEmail,
+          planId: 'candidate_premium',
+          status: 'active',
+          stripeCustomerId: `cus_journey_${ts}`,
+          stripeSubscriptionId: `sub_journey_${ts}`,
+          currentPeriodEnd: new Date(Date.now() + 30 * 86400_000).toISOString(),
+        });
+
+        const settingsRes = await fetch(`${liveBaseUrl}/api/auto-apply/settings`, {
+          method: 'POST',
+          headers: candHeaders,
+          body: JSON.stringify({
+            enabled: true,
+            consentGranted: true,
+            minMatchScore: 55,
+            allowDirectPortal: true,
+            allowVerifiedEmail: false,
+            queueManualPortals: false,
+          }),
+        });
+        assert.equal(settingsRes.status, 200);
+
+        const run1Res = await fetch(`${liveBaseUrl}/api/auto-apply/run`, {
+          method: 'POST',
+          headers: candHeaders,
+          body: JSON.stringify({
+            profile: completeProfile,
+            cv: importedCv,
+            includeLiveFeeds: false,
+          }),
+        });
+        assert.equal(run1Res.status, 200);
+        const run1Data = (await run1Res.json()) as {
+          run: {
+            offersScanned: number;
+            compatibleFound: number;
+            transmittedCount: number;
+            duplicatesPrevented: number;
+            summary: Array<{ companyName: string; outcome: string; submissionId?: string }>;
+          };
+        };
+        assert.ok(run1Data.run.offersScanned >= 1);
+        assert.ok(run1Data.run.transmittedCount >= 1, 'Expected direct employer offer to be transmitted with proof');
+        const directItem = run1Data.run.summary.find((s) => s.companyName === `NovaCloud E2E ${ts}`);
+        assert.ok(directItem && directItem.outcome === 'transmitted' && directItem.submissionId);
+
+        // 5. Duplicate prevention: second auto-apply run MUST block re-applying to the same offer
+        const run2Res = await fetch(`${liveBaseUrl}/api/auto-apply/run`, {
+          method: 'POST',
+          headers: candHeaders,
+          body: JSON.stringify({
+            profile: completeProfile,
+            cv: importedCv,
+            includeLiveFeeds: false,
+          }),
+        });
+        assert.equal(run2Res.status, 200);
+        const run2Data = (await run2Res.json()) as {
+          run: { transmittedCount: number; duplicatesPrevented: number };
+        };
+        assert.ok(run2Data.run.duplicatesPrevented >= 1, 'Duplicate application must be prevented on re-run');
+
+        // Also verify manual duplicate submission returns HTTP 409 DUPLICATE_APPLICATION
+        const dupManualRes = await fetch(`${liveBaseUrl}/api/applications/submit`, {
+          method: 'POST',
+          headers: candHeaders,
+          body: JSON.stringify({
+            recruiterId: empUser.uid,
+            companyName: `NovaCloud E2E ${ts}`,
+            roleTitle: 'Ingénieure Full-Stack TypeScript & Node.js',
+            opportunityType: 'published_job',
+            channel: 'jobfounds_direct',
+            subject: 'Doublon test',
+            coverLetter: 'Tentative de doublon qui doit être bloquée par le serveur.',
+            explicitAuthorization: true,
+          }),
+        });
+        assert.equal(dupManualRes.status, 409, 'Manual duplicate application must be rejected with HTTP 409');
+
+        // 6. Employer receives application in /api/employer/applications and replies
+        const empAppsRes = await fetch(`${liveBaseUrl}/api/employer/applications`, {
+          headers: { Authorization: `Bearer ${empToken}` },
+        });
+        assert.equal(empAppsRes.status, 200);
+        const empAppsData = (await empAppsRes.json()) as {
+          applications: Array<{ id: string; companyName: string; candidateName: string }>;
+        };
+        const receivedSub = empAppsData.applications.find((a) => a.id === directItem.submissionId);
+        assert.ok(receivedSub, 'Employer must receive the auto-applied dossier in their inbox');
+
+        const replyRes = await fetch(
+          `${liveBaseUrl}/api/employer/applications/${encodeURIComponent(receivedSub.id)}/respond`,
+          {
+            method: 'POST',
+            headers: empHeaders,
+            body: JSON.stringify({
+              status: 'interview_scheduled',
+              replyMessage: 'Bonjour Nadia, votre profil correspond parfaitement. Entretien proposé mardi à 10h.',
+            }),
+          }
+        );
+        assert.equal(replyRes.status, 200);
+
+        // 7. Candidate sees employer reply + proof in /api/applications/submissions and notification
+        const candSubsRes = await fetch(`${liveBaseUrl}/api/applications/submissions`, {
+          headers: { Authorization: `Bearer ${candToken}` },
+        });
+        assert.equal(candSubsRes.status, 200);
+        const candSubsData = (await candSubsRes.json()) as {
+          submissions: Array<{ id: string; transmitted: boolean; employerStatus: string; employerReply: string }>;
+        };
+        const syncedSub = candSubsData.submissions.find((s) => s.id === receivedSub.id);
+        assert.ok(syncedSub);
+        assert.equal(syncedSub.transmitted, true);
+        assert.equal(syncedSub.employerStatus, 'interview_scheduled');
+        assert.ok(syncedSub.employerReply.includes('Entretien proposé'));
+
+        const candNotifsRes = await fetch(`${liveBaseUrl}/api/notifications`, {
+          headers: { Authorization: `Bearer ${candToken}` },
+        });
+        assert.equal(candNotifsRes.status, 200);
+        const candNotifsData = (await candNotifsRes.json()) as {
+          notifications: Array<{ title: string; body: string }>;
+        };
+        assert.ok(
+          candNotifsData.notifications.some((n) => n.title.includes(`NovaCloud E2E ${ts}`) || n.body.includes('Entretien')),
+          'Candidate must receive notification for auto-apply / employer reply'
+        );
+      } finally {
+        await new Promise<void>((resolve) => liveSrv.close(() => resolve()));
+        const db = getEngineDb();
+        if (empJobId) {
+          db.prepare('DELETE FROM employer_jobs WHERE id = ?').run(empJobId);
+        }
+        db.prepare('DELETE FROM application_submissions WHERE user_id = ? OR recruiter_id = ?').run(candUser.uid, empUser.uid);
+        db.prepare('DELETE FROM auto_apply_runs WHERE uid = ?').run(candUser.uid);
+        db.prepare('DELETE FROM auto_apply_settings WHERE uid = ?').run(candUser.uid);
+        db.prepare('DELETE FROM profile_analyses WHERE uid = ?').run(candUser.uid);
+        db.prepare('DELETE FROM billing_subscriptions WHERE uid = ?').run(candUser.uid);
+        db.prepare('DELETE FROM notifications WHERE uid IN (?, ?)').run(candUser.uid, empUser.uid);
+        db.prepare('DELETE FROM user_workspace_data WHERE uid IN (?, ?)').run(candUser.uid, empUser.uid);
+        db.prepare('DELETE FROM audit_logs WHERE actor_uid IN (?, ?)').run(candUser.uid, empUser.uid);
+        deleteAuthUserByUid(candUser.uid);
+        deleteAuthUserByUid(empUser.uid);
+      }
+    });
+
+    // 34. Background Automation Worker executes run_candidate_auto_apply cleanly
+    await check('Background worker processes run_candidate_auto_apply job cleanly', async () => {
+      const workerUid = `uid_worker_aa_${Date.now()}`;
+      const { job } = enqueueBackgroundJob({
+        jobType: 'run_candidate_auto_apply',
+        dedupKey: `test_auto_apply:${workerUid}`,
+        payload: {
+          uid: workerUid,
+          email: `${workerUid}@jobfounds-test.local`,
+          includeLiveFeeds: false,
+        },
+        createdBy: 'test_suite',
+      });
+      testJobIds.push(job.id);
+
+      // Process queued job; since workerUid is not Premium, worker handles it gracefully without crashing
+      const tick = await runWorkerTick(5);
+      assert.equal(typeof tick.processed, 'number');
+      const row = getEngineDb()
+        .prepare('SELECT status FROM background_jobs WHERE id = ?')
+        .get(job.id) as { status?: string } | undefined;
+      assert.ok(row && ['completed', 'failed', 'queued'].includes(row.status || ''));
+
+      // Direct unit sanity check on evaluateProfileCompleteness & analyzeCandidateProfile
+      const checkMissing = evaluateProfileCompleteness({ currentTitle: 'Analyst' });
+      assert.equal(checkMissing.isMandatoryComplete, false);
+      assert.ok(checkMissing.missingMandatoryKeys.length > 0);
+      const analysis = await analyzeCandidateProfile({
+        uid: workerUid,
+        profile: {
+          currentTitle: 'Data Analyst',
+          targetRole: 'Senior Data Analyst',
+          targetSectors: ['Finance'],
+          yearsExperience: 4,
+          skills: ['SQL', 'Python'],
+          highestDegree: 'Master Finance',
+          languages: ['Français', 'English'],
+          preferredCountries: ['France'],
+          preferredWorkModes: ['Hybrid'],
+          contractTypes: ['Full-time'],
+          availability: '1 mois',
+        },
+        lang: 'fr',
+        allowDeepAi: false,
+      });
+      assert.equal(analysis.matchingProfile.nineCriteriaWeights.length, 9);
+      getEngineDb().prepare('DELETE FROM profile_analyses WHERE uid = ?').run(workerUid);
     });
 
     // Clean recruiter test notifications

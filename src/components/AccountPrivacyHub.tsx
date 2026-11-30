@@ -1,12 +1,18 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  Check,
   Cloud,
+  CreditCard,
   Download,
+  ExternalLink,
   Globe,
+  Loader2,
   LogIn,
   LogOut,
+  RefreshCw,
   Shield,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   AccountRole,
@@ -17,6 +23,15 @@ import {
   WatchlistItem,
 } from '../types';
 import { L, SUPPORTED_LANGUAGES, t } from '../i18n';
+import {
+  type BillingStatusResponse,
+  changeBillingPlan,
+  createBillingCheckout,
+  fetchBillingStatus,
+  openBillingPortal,
+  syncBillingStatus,
+} from '../utils/api';
+import { safeExternalUrl } from '../utils/safeUrl';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AccountPrivacyHubProps {
@@ -35,6 +50,7 @@ interface AccountPrivacyHubProps {
   onSignIn: () => void;
   onSignOut: () => void;
   onDeleteAllData: () => Promise<void>;
+  onBillingUpdated?: (status: BillingStatusResponse) => void;
   exportPayload: {
     profile: CandidateProfile;
     cvVersions: CvDocument[];
@@ -59,6 +75,7 @@ export function AccountPrivacyHub({
   onSignIn,
   onSignOut,
   onDeleteAllData,
+  onBillingUpdated,
   exportPayload,
 }: AccountPrivacyHubProps) {
   const tr = t(lang);
@@ -66,6 +83,125 @@ export function AccountPrivacyHub({
   const [compWebDraft, setCompWebDraft] = useState(companyWebsite);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [billing, setBilling] = useState<BillingStatusResponse | null>(null);
+  const [billingLoading, setBillingLoading] = useState(true);
+  const [billingActionId, setBillingActionId] = useState<string | null>(null);
+  const [billingMsg, setBillingMsg] = useState<string | null>(null);
+
+  const reloadBilling = async () => {
+    const res = await fetchBillingStatus();
+    setBilling(res);
+    onBillingUpdated?.(res);
+    return res;
+  };
+
+  useEffect(() => {
+    let active = true;
+    setBillingLoading(true);
+    fetchBillingStatus()
+      .then((res) => {
+        if (active) {
+          setBilling(res);
+          onBillingUpdated?.(res);
+        }
+      })
+      .catch(() => {
+        if (active) setBilling(null);
+      })
+      .finally(() => {
+        if (active) setBillingLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.uid]);
+
+  const handleStartCheckout = async (planId: 'candidate_starter' | 'candidate_premium') => {
+    if (!user) {
+      onSignIn();
+      return;
+    }
+    setBillingActionId(planId);
+    setBillingMsg(null);
+    try {
+      // If candidate already has an active Stripe subscription, switch plan directly with proration
+      const sub = billing?.subscription;
+      const canSwitchDirectly =
+        (planId === 'candidate_starter' || planId === 'candidate_premium') &&
+        sub?.stripeSubscriptionId &&
+        (sub.status === 'active' || sub.status === 'trialing') &&
+        (sub.planId === 'candidate_starter' || sub.planId === 'candidate_premium') &&
+        sub.planId !== planId;
+
+      if (canSwitchDirectly) {
+        await changeBillingPlan(planId);
+        await reloadBilling();
+        setBillingMsg(
+          L(
+            lang,
+            'Votre changement d’abonnement a bien été appliqué via Stripe.',
+            'Your subscription plan change has been applied via Stripe.'
+          )
+        );
+        return;
+      }
+
+      const res = await createBillingCheckout(planId);
+      const safeUrl = safeExternalUrl(res.url);
+      if (safeUrl) {
+        window.location.assign(safeUrl);
+      }
+    } catch (err) {
+      setBillingMsg(
+        err instanceof Error
+          ? err.message
+          : L(lang, 'Paiement indisponible pour le moment.', 'Checkout unavailable right now.')
+      );
+    } finally {
+      setBillingActionId(null);
+    }
+  };
+
+  const handleSyncSubscription = async () => {
+    if (!user) return;
+    setBillingActionId('sync');
+    setBillingMsg(null);
+    try {
+      await syncBillingStatus();
+      await reloadBilling();
+      setBillingMsg(
+        L(lang, 'Statut d’abonnement synchronisé avec Stripe.', 'Subscription status synced with Stripe.')
+      );
+    } catch (err) {
+      setBillingMsg(
+        err instanceof Error
+          ? err.message
+          : L(lang, 'Synchronisation impossible pour le moment.', 'Sync unavailable right now.')
+      );
+    } finally {
+      setBillingActionId(null);
+    }
+  };
+
+  const handleOpenPortal = async () => {
+    setBillingActionId('portal');
+    setBillingMsg(null);
+    try {
+      const res = await openBillingPortal();
+      const safeUrl = safeExternalUrl(res.url);
+      if (safeUrl) {
+        window.location.assign(safeUrl);
+      }
+    } catch (err) {
+      setBillingMsg(
+        err instanceof Error
+          ? err.message
+          : L(lang, 'Portail indisponible pour le moment.', 'Billing portal unavailable right now.')
+      );
+    } finally {
+      setBillingActionId(null);
+    }
+  };
 
   const handleExportGdprJson = () => {
     const blob = new Blob(
@@ -320,8 +456,8 @@ export function AccountPrivacyHub({
               <span className="space-y-0.5">
                 <span className="text-sm font-medium text-slate-900 block">
                   {lang === 'fr'
-                    ? 'Consentement au traitement IA de mes candidatures (RGPD)'
-                    : 'Consent to AI career processing (GDPR)'}
+                    ? 'Consentement au traitement de mes candidatures (RGPD)'
+                    : 'Consent to application data processing (GDPR)'}
                 </span>
                 <span className="text-xs text-slate-500 block leading-relaxed">
                   {lang === 'fr'
@@ -382,6 +518,200 @@ export function AccountPrivacyHub({
               </div>
             )}
           </div>
+        </section>
+
+        {/* Subscriptions & Stripe Billing */}
+        <section className="lg:col-span-2 bg-white border border-jf-border rounded-xl p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
+            <div className="inline-flex items-center gap-2 text-sm font-semibold text-jf-navy">
+              <CreditCard className="w-4 h-4 text-jf-blue" />
+              <span>{L(lang, 'Abonnements & Facturation Stripe', 'Subscriptions & Stripe Billing')}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {user && billing?.subscription?.stripeSubscriptionId && (
+                <button
+                  type="button"
+                  disabled={billingActionId === 'sync'}
+                  onClick={handleSyncSubscription}
+                  className="px-3 py-1.5 text-xs font-medium text-jf-navy bg-white hover:bg-jf-ice border border-jf-border rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${billingActionId === 'sync' ? 'animate-spin' : ''}`} />
+                  <span>{L(lang, 'Actualiser le statut', 'Sync Status')}</span>
+                </button>
+              )}
+              {billing?.subscription && billing.subscription.stripeCustomerId && (
+                <button
+                  type="button"
+                  disabled={billingActionId === 'portal'}
+                  onClick={handleOpenPortal}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-jf-navy bg-jf-ice hover:bg-jf-soft border border-jf-border rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {billingActionId === 'portal' ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  )}
+                  <span>{L(lang, 'Gérer / Annuler via Stripe', 'Manage / Cancel via Stripe')}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {billingMsg && (
+            <div className="p-3 rounded-lg bg-jf-ice border border-jf-border text-xs text-jf-navy">
+              {billingMsg}
+            </div>
+          )}
+
+          {billing?.subscription && billing.subscription.status !== 'free' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-lg bg-jf-ice/60 border border-jf-border text-xs text-jf-navy">
+              <div>
+                <span className="font-semibold">
+                  {L(lang, 'Abonnement actuel :', 'Current subscription:')}
+                </span>{' '}
+                <span>
+                  {billing.subscription.planId === 'candidate_premium'
+                    ? 'Plan Premium (25 $ / mois)'
+                    : billing.subscription.planId === 'candidate_starter'
+                      ? 'Plan Starter (10 $ / mois)'
+                      : 'Gratuit'}
+                </span>{' '}
+                ·{' '}
+                <span className="font-semibold uppercase text-jf-blue">
+                  {billing.subscription.status}
+                </span>
+              </div>
+              {billing.subscription.currentPeriodEnd && (
+                <span className="text-slate-600">
+                  {L(lang, 'Renouvellement / échéance :', 'Renewal / period end:')}{' '}
+                  {billing.subscription.currentPeriodEnd.slice(0, 10)}
+                </span>
+              )}
+            </div>
+          )}
+
+          {billingLoading ? (
+            <div className="flex items-center gap-2 text-xs text-slate-500 py-4">
+              <Loader2 className="w-4 h-4 animate-spin text-jf-blue" />
+              <span>{L(lang, 'Chargement des formules…', 'Loading plans…')}</span>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {!billing?.stripeConfigured && (
+                <p className="text-xs text-slate-600 bg-jf-ice/70 border border-jf-border rounded-lg px-4 py-3 leading-relaxed">
+                  {L(
+                    lang,
+                    'Pour activer les paiements Stripe en production, renseignez STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_CANDIDATE_STARTER et STRIPE_PRICE_CANDIDATE_PREMIUM dans les variables serveur.',
+                    'To activate live Stripe payments, set STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_CANDIDATE_STARTER, and STRIPE_PRICE_CANDIDATE_PREMIUM on the server.'
+                  )}
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {(billing?.plans || []).map((plan) => {
+                  const isActiveSub =
+                    billing?.subscription?.status === 'active' ||
+                    billing?.subscription?.status === 'trialing';
+                  const isCurrent =
+                    billing?.subscription?.planId === plan.id && isActiveSub;
+                  const isPaid =
+                    plan.id === 'candidate_starter' || plan.id === 'candidate_premium';
+                  const isFr = lang === 'fr';
+                  const isSwitch =
+                    isActiveSub &&
+                    (billing?.subscription?.planId === 'candidate_starter' ||
+                      billing?.subscription?.planId === 'candidate_premium') &&
+                    (plan.id === 'candidate_starter' || plan.id === 'candidate_premium') &&
+                    billing?.subscription?.planId !== plan.id;
+
+                  return (
+                    <div
+                      key={plan.id}
+                      className={`rounded-xl border p-5 flex flex-col justify-between gap-4 ${
+                        isCurrent || plan.recommended
+                          ? 'border-jf-blue bg-jf-ice/30'
+                          : 'border-jf-border bg-white'
+                      }`}
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="font-display text-base font-bold text-jf-navy">
+                            {isFr ? plan.nameFr : plan.nameEn}
+                          </h3>
+                          {isCurrent ? (
+                            <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-sm">
+                              {L(lang, 'Actif', 'Active')}
+                            </span>
+                          ) : plan.recommended ? (
+                            <span className="text-[11px] font-semibold text-white bg-jf-blue px-2 py-0.5 rounded-sm">
+                              {L(lang, 'Complet', 'Full Access')}
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="text-sm font-bold text-jf-blue">
+                          {isFr ? plan.priceLabelFr : plan.priceLabelEn}
+                        </p>
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          {isFr ? plan.descriptionFr : plan.descriptionEn}
+                        </p>
+                        <ul className="space-y-1.5 pt-2 text-xs text-jf-dark">
+                          {(isFr ? plan.featuresFr : plan.featuresEn).map((feat) => (
+                            <li key={feat} className="flex items-start gap-2">
+                              <Check className="w-3.5 h-3.5 text-jf-blue shrink-0 mt-0.5" />
+                              <span>{feat}</span>
+                            </li>
+                          ))}
+                        </ul>
+                        {((isFr ? plan.limitationsFr : plan.limitationsEn) || []).length > 0 && (
+                          <ul className="space-y-1.5 pt-2 border-t border-slate-100 text-xs text-slate-500">
+                            {((isFr ? plan.limitationsFr : plan.limitationsEn) || []).map((lim) => (
+                              <li key={lim} className="flex items-start gap-2">
+                                <X className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                                <span>{lim}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+
+                      {isPaid && (
+                        <button
+                          type="button"
+                          disabled={
+                            isCurrent ||
+                            !plan.configured ||
+                            billingActionId === plan.id
+                          }
+                          onClick={() =>
+                            handleStartCheckout(
+                              plan.id as 'candidate_starter' | 'candidate_premium'
+                            )
+                          }
+                          className={`w-full px-4 py-2 text-xs font-semibold rounded-lg text-white disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer ${
+                            plan.recommended
+                              ? 'bg-jf-blue hover:bg-jf-blue-hover'
+                              : 'bg-jf-navy hover:bg-jf-dark'
+                          }`}
+                        >
+                          {billingActionId === plan.id
+                            ? L(lang, 'Traitement Stripe…', 'Processing Stripe…')
+                            : isCurrent
+                              ? L(lang, 'Formule active', 'Current plan')
+                              : !plan.configured
+                                ? L(lang, 'Paiement bientôt disponible', 'Checkout coming soon')
+                                : isSwitch
+                                  ? plan.id === 'candidate_premium'
+                                    ? L(lang, 'Passer au Plan Premium', 'Upgrade to Premium')
+                                    : L(lang, 'Passer au Plan Starter', 'Switch to Starter')
+                                  : L(lang, 'Souscrire avec Stripe', 'Subscribe with Stripe')}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
       </div>
     </div>
