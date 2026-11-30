@@ -14,6 +14,7 @@ import {
   getAuthUserByUid,
   getLatestActiveVerificationCode,
   getLatestVerificationCodeAny,
+  getOrCreatePersistentSecret,
   getPlatformUserDossierForAdmin,
   getUserWorkspaceData,
   grantAdminRoleByEmail,
@@ -54,9 +55,16 @@ import {
 registerAdminEmailChecker(isEmailInAdminRoles);
 registerUserModerationChecker(getAccountModerationStatus);
 
-// Session signing key from environment or ephemeral in-memory 256-bit key (never hardcoded)
-const SESSION_SECRET =
-  (process.env.AUTH_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+// Session signing key: prefers process.env.AUTH_SESSION_SECRET, falls back to persistent SQLite-stored 256-bit key so restarts never log users out.
+let cachedSessionSecret: string | null = null;
+function getSessionSecret(): string {
+  const envSecret = (process.env.AUTH_SESSION_SECRET || '').trim();
+  if (envSecret.length >= 16) return envSecret;
+  if (!cachedSessionSecret) {
+    cachedSessionSecret = getOrCreatePersistentSecret('auth_session_secret');
+  }
+  return cachedSessionSecret;
+}
 
 const CODE_TTL_MS = 15 * 60 * 1000; // 15 minutes
 const RESEND_COOLDOWN_MS = 60 * 1000; // 60 seconds
@@ -190,7 +198,7 @@ export function issueAppSessionToken(user: AuthUserRecord): string {
   const headerB64 = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JF-SESSION' }));
   const payloadB64 = base64UrlEncode(JSON.stringify(payload));
   const signingInput = `${headerB64}.${payloadB64}`;
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(signingInput).digest();
+  const sig = crypto.createHmac('sha256', getSessionSecret()).update(signingInput).digest();
   return `${signingInput}.${base64UrlEncode(sig)}`;
 }
 
@@ -211,7 +219,7 @@ export function verifyAppSessionToken(token: string): VerifiedAuthUser | null {
     if (header.alg !== 'HS256' || header.typ !== 'JF-SESSION') return null;
 
     const signingInput = `${headerB64}.${payloadB64}`;
-    const expectedSig = crypto.createHmac('sha256', SESSION_SECRET).update(signingInput).digest();
+    const expectedSig = crypto.createHmac('sha256', getSessionSecret()).update(signingInput).digest();
     const providedSig = base64UrlDecode(sigB64);
     if (expectedSig.length !== providedSig.length) return null;
     if (!crypto.timingSafeEqual(expectedSig, providedSig)) return null;
@@ -388,6 +396,84 @@ export async function sendVerificationCodeEmail(params: {
       sent: false,
       reason: `Erreur réseau lors de l’envoi du code (${msg}).`,
     };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * Sends a clean transactional welcome email after account email verification (non-blocking, Resend optional).
+ */
+export async function sendWelcomeEmailIfConfigured(params: {
+  to: string;
+  fullName: string;
+  accountRole: 'candidate' | 'recruiter';
+}): Promise<{ sent: boolean; reason: string }> {
+  const apiKey = (process.env.RESEND_API_KEY || '').trim();
+  const fromEmail = getResendFromEmail();
+  if (!apiKey || !fromEmail || !params.to) {
+    return { sent: false, reason: 'Resend not configured' };
+  }
+  const safeName = escapeHtml(params.fullName || 'Membre JOBFOUNDS');
+  const appUrl = (process.env.APP_URL || 'https://jobfounds.com').trim();
+  const safeAppUrl = /^https?:\/\//i.test(appUrl) ? escapeHtml(appUrl) : 'https://jobfounds.com';
+  const roleCopy =
+    params.accountRole === 'recruiter'
+      ? 'Votre espace Recruteur est actif : vous pouvez publier vos offres gratuitement et recevoir les candidatures directement sur JOBFOUNDS.'
+      : 'Votre espace Candidat est actif : importez votre CV, complétez votre profil professionnel et lancez vos recherches internationales.';
+
+  const subject = 'Bienvenue sur JOBFOUNDS — Votre compte est vérifié';
+  const html = `<!doctype html>
+<html lang="fr">
+  <body style="margin:0;padding:24px;background-color:#F4F8FC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#06132F;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #D9E6F2;border-radius:14px;overflow:hidden;">
+      <tr>
+        <td style="background:#06132F;padding:20px 28px;color:#FFFFFF;">
+          <div style="font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#A9D8F5;font-weight:700;">JOBFOUNDS</div>
+          <div style="font-size:19px;font-weight:700;margin-top:6px;">Bienvenue sur JOBFOUNDS</div>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:28px;font-size:14px;line-height:1.65;color:#1E293B;">
+          <p style="margin:0 0 14px;">Bonjour <strong>${safeName}</strong>,</p>
+          <p style="margin:0 0 18px;">${roleCopy}</p>
+          <p style="margin:0 0 22px;">
+            <a href="${safeAppUrl}" style="display:inline-block;padding:11px 20px;background:#0F2C59;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:600;font-size:13px;">Accéder à mon espace JOBFOUNDS</a>
+          </p>
+          <p style="margin:0;font-size:12px;color:#64748B;">Besoin d’aide ? Contactez notre équipe à contact@jobfounds.com.</p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+  const text = `Bonjour ${params.fullName || 'Membre JOBFOUNDS'},\n\n${roleCopy}\n\nAccéder à JOBFOUNDS : ${appUrl}\nSupport : contact@jobfounds.com`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [params.to],
+        subject,
+        html,
+        text,
+      }),
+    });
+    if (!res.ok) {
+      recordSourceCall('resend_email', false, `Welcome email HTTP ${res.status}`);
+      return { sent: false, reason: `HTTP ${res.status}` };
+    }
+    recordSourceCall('resend_email', true);
+    return { sent: true, reason: 'Delivered' };
+  } catch (err) {
+    return { sent: false, reason: err instanceof Error ? err.message : String(err) };
   } finally {
     clearTimeout(timer);
   }
@@ -811,6 +897,11 @@ export function createAuthRouter(): express.Router {
 
       const freshToken = issueAppSessionToken(result.user);
       setSessionCookie(req, res, freshToken);
+      void sendWelcomeEmailIfConfigured({
+        to: result.user.email,
+        fullName: result.user.fullName,
+        accountRole: result.user.accountRole,
+      }).catch(() => {});
       res.status(200).json({
         verified: true,
         user: toPublicUser(result.user),

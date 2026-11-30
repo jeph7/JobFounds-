@@ -49,6 +49,7 @@ export function CvBuilder({
 }: CvBuilderProps) {
   const tr = t(lang);
   const currentCv = versions.find((v) => v.id === activeVersionId) ?? versions[0];
+  const canImportAndEditCv = entitlements ? entitlements.canImportAndEditCv : true;
   const canUseProTemplates = entitlements ? entitlements.canUseProCvTemplates : false;
   const canOptimize = entitlements ? entitlements.canOptimizeCv : false;
   const canCreateCoverLetter = entitlements ? entitlements.canGenerateCoverLetters : false;
@@ -451,7 +452,27 @@ export function CvBuilder({
         </div>
         )}
 
-        {!canUseProTemplates && (
+        {!canImportAndEditCv ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-lg bg-amber-50 border border-amber-200 text-xs">
+            <div className="flex items-center gap-2 text-amber-950">
+              <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                {lang === 'fr'
+                  ? 'Compte gratuit : activez le Plan Starter (10 $/mois) pour importer et actualiser votre CV, ou le Plan Premium (25 $/mois) pour débloquer tous les modèles pro, l’optimisation recruteur et les lettres de motivation automatiques.'
+                  : 'Free account: activate the Starter Plan ($10/mo) to import and update your CV, or Premium ($25/mo) for all pro templates, recruiter optimization, and automatic cover letters.'}
+              </span>
+            </div>
+            {onUpgradePlan && (
+              <button
+                type="button"
+                onClick={onUpgradePlan}
+                className="px-3 py-1.5 rounded-lg bg-jf-navy hover:bg-jf-dark text-white font-semibold whitespace-nowrap"
+              >
+                {lang === 'fr' ? 'Choisir mon abonnement' : 'Choose Subscription'}
+              </button>
+            )}
+          </div>
+        ) : !canUseProTemplates && (
           <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-lg bg-jf-ice border border-jf-border text-xs">
             <div className="flex items-center gap-2 text-jf-navy">
               <Crown className="w-4 h-4 text-jf-blue shrink-0" />

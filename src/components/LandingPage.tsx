@@ -40,7 +40,7 @@ interface LandingPageProps {
   onStartRegister: () => void;
 }
 
-type InfoModalKey = 'about' | 'legal' | 'privacy' | 'terms' | 'limits' | 'contact' | null;
+type InfoModalKey = 'about' | 'legal' | 'privacy' | 'terms' | 'cgv' | 'limits' | 'contact' | null;
 type OfferFilterPreset = 'all' | 'europe' | 'north_america' | 'remote' | 'direct';
 type TrialStage = 'a_preparer' | 'envoyee' | 'entretien' | 'reponse';
 
@@ -943,6 +943,29 @@ export function LandingPage({
         onNavigate('account');
       },
     },
+    cgv: {
+      title: isFr
+        ? 'Conditions générales de vente (CGV) & Résiliation'
+        : 'Terms of Sale & Cancellation Policy',
+      paragraphs: isFr
+        ? [
+            '1. Formules candidats & tarifs : JOBFOUNDS propose deux abonnements mensuels candidats sans engagement de durée : Plan Starter à 10 $ USD / mois et Plan Premium à 25 $ USD / mois. L’accès employeur / recruteur pour publier des offres directes est gratuit.',
+            '2. Paiement sécurisé & renouvellement : les paiements sont traités exclusivement par Stripe Checkout (carte bancaire). L’abonnement est activé uniquement après confirmation réelle du paiement par Stripe et se renouvelle automatiquement chaque mois à date anniversaire.',
+            '3. Changement de formule & résiliation : vous pouvez passer du Plan Starter au Plan Premium (ou inversement) avec prorata automatique Stripe, ou résilier à tout moment en un clic depuis « Mon compte → Abonnement → Gérer sur Stripe ». La résiliation prend effet à la fin de la période mensuelle déjà réglée.',
+            '4. Remboursements & assistance : en cas d’erreur de facturation ou de prélèvement en double, contactez contact@jobfounds.com sous 14 jours avec votre reçu Stripe. Les accès numériques déjà consommés sur la période en cours ne sont pas remboursés au prorata sauf obligation légale applicable.',
+          ]
+        : [
+            '1. Candidate Plans & Pricing: JOBFOUNDS offers two monthly no-lock-in candidate subscriptions: Starter Plan at $10 USD / month and Premium Plan at $25 USD / month. Employer job posting remains free.',
+            '2. Secure Payment & Renewal: Payments are processed exclusively by Stripe Checkout. Subscriptions activate only upon confirmed Stripe payment and renew monthly automatically.',
+            '3. Plan Switching & Cancellation: You may upgrade or downgrade between Starter and Premium with automatic Stripe proration, or cancel anytime from Account → Subscription → Manage on Stripe. Access remains active until the end of the paid billing cycle.',
+            '4. Refunds & Support: For billing errors or duplicate charges, contact contact@jobfounds.com within 14 days with your Stripe receipt. Consumed digital subscription periods are non-refundable unless required by local law.',
+          ],
+      actionLabel: isFr ? 'Voir mon abonnement' : 'Manage Subscription',
+      onAction: () => {
+        setInfoModal(null);
+        onNavigate('account');
+      },
+    },
     privacy: {
       title: isFr ? 'Politique de confidentialité & RGPD' : 'Privacy Policy & GDPR',
       paragraphs: isFr
@@ -1025,6 +1048,13 @@ export function LandingPage({
                 {item.label}
               </button>
             ))}
+            <button
+              type="button"
+              onClick={() => scrollToSection('tarifs')}
+              className="hover:text-jf-blue transition-colors whitespace-nowrap shrink-0 py-1 border-b-2 border-transparent hover:border-jf-sky cursor-pointer"
+            >
+              {isFr ? 'Tarifs' : 'Pricing'}
+            </button>
           </nav>
 
           <div className="hidden lg:flex items-center gap-4 shrink-0">
@@ -1081,6 +1111,16 @@ export function LandingPage({
                   {item.label}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileNavOpen(false);
+                  scrollToSection('tarifs');
+                }}
+                className="text-left px-3 py-2.5 text-sm font-semibold text-jf-navy hover:bg-jf-ice rounded-lg"
+              >
+                {isFr ? 'Tarifs' : 'Pricing'}
+              </button>
             </nav>
 
             <div className="pt-3 border-t border-jf-border flex flex-col gap-2.5">
@@ -1931,6 +1971,198 @@ export function LandingPage({
           </motion.div>
         </section>
 
+        {/* 7B. PUBLIC TRANSPARENT PRICING (STARTER $10 / PREMIUM $25) */}
+        <section id="tarifs" className="bg-jf-ice border-t border-jf-border py-20 sm:py-24">
+          <motion.div
+            {...REVEAL}
+            className="max-w-[1120px] mx-auto px-4 sm:px-6 lg:px-8 space-y-12"
+          >
+            <div className="max-w-2xl mx-auto text-center space-y-3">
+              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-jf-blue">
+                {isFr ? 'TARIFS TRANSPARENTS · SANS ENGAGEMENT' : 'TRANSPARENT PRICING · CANCEL ANYTIME'}
+              </p>
+              <h2 className="font-display text-3xl sm:text-4xl font-extrabold text-jf-navy tracking-tight">
+                {isFr
+                  ? 'Deux formules claires pour votre recherche d’emploi'
+                  : 'Two clear plans for your job search'}
+              </h2>
+              <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
+                {isFr
+                  ? 'La consultation des offres publiques est ouverte. Choisissez Starter ou Premium selon le niveau d’accompagnement souhaité. Les employeurs publient leurs postes gratuitement.'
+                  : 'Public job browsing is open. Choose Starter or Premium based on your needs. Employers publish job openings for free.'}
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
+              {/* PLAN STARTER — 10 $ / mois */}
+              <div className="bg-white border border-jf-border rounded-2xl p-7 sm:p-8 flex flex-col justify-between space-y-6">
+                <div className="space-y-5">
+                  <div className="flex items-baseline justify-between gap-4 border-b border-jf-border pb-5">
+                    <div>
+                      <h3 className="font-display text-xl font-bold text-jf-navy">
+                        {isFr ? 'Plan Starter' : 'Starter Plan'}
+                      </h3>
+                      <p className="text-xs text-slate-500 mt-1">
+                        {isFr ? 'L’essentiel pour chercher et postuler' : 'Essentials to search and apply'}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span className="font-display text-3xl font-extrabold text-jf-navy tabular-nums">
+                        10 $
+                      </span>
+                      <span className="text-xs text-slate-500 block">
+                        {isFr ? 'USD / mois' : 'USD / month'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <ul className="space-y-2.5 text-sm text-slate-700">
+                    {(isFr
+                      ? [
+                          'Rechercher et consulter les offres d’emploi réelles',
+                          'Envoyer des candidatures aux offres disponibles',
+                          'Importer son CV (PDF, Word .docx ou texte)',
+                          'Modifier et actualiser son CV au format Standard',
+                          'Compléter son profil professionnel complet',
+                          'Recevoir des notifications sur ses candidatures',
+                        ]
+                      : [
+                          'Search and browse verified live job offers',
+                          'Submit applications to available openings',
+                          'Import your CV (PDF, Word .docx, or text)',
+                          'Edit and update your CV in Standard format',
+                          'Complete your full professional profile',
+                          'Receive notifications about your applications',
+                        ]
+                    ).map((feat) => (
+                      <li key={feat} className="flex items-start gap-2.5">
+                        <Check className="w-4 h-4 text-jf-blue shrink-0 mt-0.5" />
+                        <span>{feat}</span>
+                      </li>
+                    ))}
+                  </ul>
+
+                  <div className="pt-3 border-t border-slate-100 space-y-1.5 text-xs text-slate-500">
+                    <p className="font-semibold text-slate-600">
+                      {isFr ? 'Non inclus dans Starter :' : 'Not included in Starter:'}
+                    </p>
+                    <p>
+                      {isFr
+                        ? 'Modèles de CV professionnels JOBFOUNDS, création automatique de lettres de motivation, optimisation recruteur, matching avancé et candidatures automatiques.'
+                        : 'JOBFOUNDS pro CV templates, automatic cover letters, recruiter CV optimization, advanced matching, and automatic applications.'}
+                    </p>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => (signedInEmail ? onNavigate('account') : onStartRegister())}
+                  className="w-full py-3 px-5 rounded-xl border border-jf-navy text-jf-navy hover:bg-jf-ice font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {isFr ? 'Choisir le Plan Starter (10 $/mois)' : 'Choose Starter Plan ($10/mo)'}
+                </button>
+              </div>
+
+              {/* PLAN PREMIUM — 25 $ / mois */}
+              <div className="bg-jf-navy text-white border border-jf-navy rounded-2xl p-7 sm:p-8 flex flex-col justify-between space-y-6 shadow-xl">
+                <div className="space-y-5">
+                  <div className="flex items-baseline justify-between gap-4 border-b border-white/15 pb-5">
+                    <div>
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-jf-sky mb-1">
+                        {isFr ? 'ACCÈS COMPLET CANDIDAT' : 'FULL CANDIDATE ACCESS'}
+                      </div>
+                      <h3 className="font-display text-xl font-bold text-white">
+                        {isFr ? 'Plan Premium' : 'Premium Plan'}
+                      </h3>
+                      <p className="text-xs text-jf-soft/80 mt-1">
+                        {isFr
+                          ? 'Toutes les fonctionnalités candidates JOBFOUNDS'
+                          : 'Every JOBFOUNDS candidate capability'}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <span className="font-display text-3xl font-extrabold text-white tabular-nums">
+                        25 $
+                      </span>
+                      <span className="text-xs text-jf-soft/80 block">
+                        {isFr ? 'USD / mois' : 'USD / month'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <ul className="space-y-2.5 text-sm text-white/90">
+                    {(isFr
+                      ? [
+                          'Toutes les fonctionnalités du Plan Starter incluses',
+                          'Accès à tous les modèles professionnels de CV JOBFOUNDS',
+                          'Création automatique de lettres de motivation adaptées aux offres',
+                          'Optimisation du CV selon les exigences des recruteurs & audit ATS',
+                          'Analyse approfondie du profil et matching avancé sur 9 critères',
+                          'Candidatures automatiques selon vos préférences (consentement explicite requis)',
+                          'Suivi avancé des candidatures (11 statuts) & détection des réponses recruteurs',
+                        ]
+                      : [
+                          'All Starter Plan features included',
+                          'Access to all JOBFOUNDS professional CV templates',
+                          'Automatic cover letters tailored to each opening',
+                          'Recruiter-aligned CV optimization & ATS audit',
+                          'Deep profile analysis & 9-criteria smart matching',
+                          'Automatic applications by preferences (explicit consent required)',
+                          '11-status CRM tracking & recruiter reply detection',
+                        ]
+                    ).map((feat) => (
+                      <li key={feat} className="flex items-start gap-2.5">
+                        <Check className="w-4 h-4 text-jf-sky shrink-0 mt-0.5" />
+                        <span>{feat}</span>
+                      </li>
+                    ))}
+                  </ul>
+
+                  <p className="pt-3 border-t border-white/15 text-xs text-jf-soft/80 leading-relaxed">
+                    {isFr
+                      ? 'Transparence automatisation : JOBFOUNDS transmet automatiquement avec preuve réelle sur les offres directes et canaux RH ouverts. Lorsque le portail d’un employeur exige une validation manuelle (formulaire protégé / captcha), le dossier complet (CV + lettre) est préparé en 1 clic pour votre finalisation.'
+                      : 'Automation transparency: JOBFOUNDS submits directly with proof on open channels and direct employer postings. When an external employer portal requires manual completion, your tailored dossier is prepared in 1 click for your final submission.'}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => (signedInEmail ? onNavigate('account') : onStartRegister())}
+                  className="w-full py-3 px-5 rounded-xl bg-jf-blue hover:bg-jf-blue-hover text-white font-semibold text-sm transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  {isFr ? 'Choisir le Plan Premium (25 $/mois)' : 'Choose Premium Plan ($25/mo)'}
+                </button>
+              </div>
+            </div>
+
+            <div className="text-center text-xs text-slate-500">
+              {isFr ? (
+                <>
+                  Paiement sécurisé par Stripe · Résiliation en 1 clic à tout moment ·{' '}
+                  <button
+                    type="button"
+                    onClick={() => setInfoModal('cgv')}
+                    className="text-jf-blue hover:underline font-medium cursor-pointer"
+                  >
+                    Consulter les Conditions Générales de Vente (CGV)
+                  </button>
+                </>
+              ) : (
+                <>
+                  Secured by Stripe · Cancel anytime in 1 click ·{' '}
+                  <button
+                    type="button"
+                    onClick={() => setInfoModal('cgv')}
+                    className="text-jf-blue hover:underline font-medium cursor-pointer"
+                  >
+                    Read Terms of Sale & Cancellation Policy
+                  </button>
+                </>
+              )}
+            </div>
+          </motion.div>
+        </section>
+
         {/* 8. FINAL FULL-BLEED DEEP NAVY CTA */}
         <section className="bg-jf-navy text-white py-20 sm:py-28">
           <motion.div
@@ -2051,6 +2283,15 @@ export function LandingPage({
                     className="hover:text-jf-blue transition-colors cursor-pointer"
                   >
                     {isFr ? 'Conditions d’utilisation (CGU)' : 'Terms of Use'}
+                  </button>
+                </li>
+                <li>
+                  <button
+                    type="button"
+                    onClick={() => setInfoModal('cgv')}
+                    className="hover:text-jf-blue transition-colors cursor-pointer"
+                  >
+                    {isFr ? 'Conditions de vente & Résiliation (CGV)' : 'Terms of Sale & Cancellation'}
                   </button>
                 </li>
                 <li>

@@ -1137,6 +1137,349 @@ async function fetchHimalayasJobs(): Promise<NormalizedFeedJob[]> {
   });
 }
 
+async function fetchReliefWebJobs(
+  queryText: string,
+  countryTokens: string[]
+): Promise<NormalizedFeedJob[]> {
+  if (!isSourceEnabled('reliefweb_api')) return [];
+  const appName = (process.env.RELIEFWEB_APPNAME || '').trim();
+  if (!appName) return []; // ReliefWeb API v2 requires an approved appname (https://apidoc.reliefweb.int/#appname)
+
+  const params = new URLSearchParams({
+    appname: appName,
+    limit: '35',
+    preset: 'latest',
+  });
+  for (const field of [
+    'title',
+    'url',
+    'date.created',
+    'date.closing',
+    'country.name',
+    'city.name',
+    'source.name',
+    'career_categories.name',
+    'theme.name',
+    'type.name',
+    'experience.name',
+    'body',
+  ]) {
+    params.append('fields[include][]', field);
+  }
+  const searchBits: string[] = [];
+  if (queryText && queryText.length >= 2) searchBits.push(queryText);
+  if (countryTokens.length > 0 && countryTokens[0] !== 'worldwide') {
+    searchBits.push(countryTokens[0]);
+  }
+  if (searchBits.length > 0) {
+    params.set('query[value]', searchBits.join(' ').slice(0, 100));
+  }
+
+  const data = await fetchJsonWithTimeout(`https://api.reliefweb.int/v2/jobs?${params.toString()}`, 5000);
+  if (!Array.isArray(data?.data)) {
+    recordSourceCall('reliefweb_api', false, 'Empty or unauthorized ReliefWeb v2 response');
+    return [];
+  }
+  recordSourceCall('reliefweb_api', true);
+  return data.data.slice(0, 35).map((item: any, idx: number) => {
+    const f = item?.fields || {};
+    const countries: string[] = Array.isArray(f.country)
+      ? f.country.map((c: any) => String(c?.name || '').trim()).filter(Boolean)
+      : [];
+    const cities: string[] = Array.isArray(f.city)
+      ? f.city.map((c: any) => String(c?.name || '').trim()).filter(Boolean)
+      : [];
+    const orgs: string[] = Array.isArray(f.source)
+      ? f.source.map((s: any) => String(s?.name || '').trim()).filter(Boolean)
+      : [];
+    const themes: string[] = [
+      ...(Array.isArray(f.career_categories)
+        ? f.career_categories.map((c: any) => String(c?.name || '').trim())
+        : []),
+      ...(Array.isArray(f.theme) ? f.theme.map((t: any) => String(t?.name || '').trim()) : []),
+    ].filter(Boolean);
+    const rawType = Array.isArray(f.type)
+      ? f.type.map((t: any) => String(t?.name || '').toLowerCase()).join(' ')
+      : '';
+    const contractType: NormalizedFeedJob['contractType'] = rawType.includes('consult')
+      ? 'Contract'
+      : rawType.includes('intern')
+        ? 'Internship'
+        : rawType.includes('volunteer')
+          ? 'Part-time'
+          : 'Full-time';
+    const countryStr = countries.length > 0 ? countries.slice(0, 3).join(', ') : 'International';
+    const cityStr = cities[0] || (countries[0] ? countries[0] : 'International');
+    const expStr = Array.isArray(f.experience) && f.experience[0]?.name
+      ? String(f.experience[0].name)
+      : 'Mid-level';
+    const bodyPlain = stripHtml(String(f.body || '')).slice(0, 600);
+    const isFrench = /haiti|haïti|senegal|sénégal|france|belgium|cameroon|ivory|côte|mali|niger|congo|burkina|benin|togo|chad|madagascar|morocco|tunisia/i.test(
+      `${countryStr} ${String(f.title || '')}`
+    );
+
+    return {
+      id: `feed_reliefweb_${item.id || idx}`,
+      title: clampStr(f.title, 160) || 'International Role',
+      company: clampStr(orgs[0], 120) || 'International Organization',
+      country: countryStr,
+      city: cityStr,
+      workMode: /remote|home-based|télétravail/i.test(`${f.title || ''} ${cityStr}`) ? 'Remote' : 'On-site',
+      contractType,
+      experienceLevel: expStr,
+      degreeRequired: 'Bachelor / Master (see official listing)',
+      salaryRange: 'According to organization scale',
+      languages: isFrench ? ['French', 'English'] : ['English'],
+      skills: themes.length > 0 ? Array.from(new Set(themes)).slice(0, 6) : ['International Operations'],
+      publishedDate: String(f.date?.created || new Date().toISOString()).slice(0, 10),
+      applicationDeadline: typeof f.date?.closing === 'string' ? f.date.closing.slice(0, 10) : undefined,
+      sourceName: 'ReliefWeb (UN OCHA) Live Feed',
+      sourceUrl: sanitizeHttpUrl(f.url),
+      verificationStatus: 'Verified',
+      verificationSummary:
+        'Official verified international posting from UN OCHA ReliefWeb covering NGOs, health, logistics, finance, administration, and engineering worldwide.',
+      description: bodyPlain || 'View official role requirements and application instructions on ReliefWeb.',
+      recruiterHint: `Human Resources · ${orgs[0] || 'International Organization'}`,
+      visaSponsorship: 'Check official listing',
+    };
+  });
+}
+
+async function fetchWorkingNomadsJobs(queryText: string): Promise<NormalizedFeedJob[]> {
+  if (!isSourceEnabled('workingnomads_api')) return [];
+  const data = await fetchJsonWithTimeout('https://www.workingnomads.com/api/exposed_jobs/', 5000);
+  if (!Array.isArray(data)) {
+    recordSourceCall('workingnomads_api', false, 'Empty or unreachable response');
+    return [];
+  }
+  recordSourceCall('workingnomads_api', true);
+  const qLower = queryText.toLowerCase();
+  const filtered = qLower
+    ? data.filter((j: any) =>
+        `${j?.title || ''} ${j?.company_name || ''} ${j?.category_name || ''} ${j?.tags || ''} ${j?.location || ''}`
+          .toLowerCase()
+          .includes(qLower)
+      )
+    : data;
+  const list = filtered.length > 0 ? filtered : data;
+
+  return list.slice(0, 35).map((j: any, idx: number) => {
+    const rawTags = String(j?.tags || '')
+      .split(',')
+      .map((t: string) => t.trim())
+      .filter(Boolean);
+    const cat = String(j?.category_name || '').trim();
+    const skills = Array.from(new Set([...(cat ? [cat] : []), ...rawTags])).slice(0, 6);
+    const loc = clampStr(j?.location, 120) || 'Worldwide';
+    const desc = stripHtml(String(j?.description || '')).slice(0, 600);
+    const companyName = clampStr(j?.company_name, 120) || 'Hiring Company';
+    return {
+      id: `feed_wn_${idx}_${String(j?.url || '').slice(-10).replace(/\W/g, '')}`,
+      title: clampStr(j?.title, 160) || 'International Remote Role',
+      company: companyName,
+      country: loc,
+      city: /worldwide|anywhere/i.test(loc) ? 'Remote (Worldwide)' : loc.split(',')[0].trim() || 'Remote',
+      workMode: 'Remote',
+      contractType: 'Full-time',
+      experienceLevel: /senior|lead|staff|principal|manager|director/i.test(String(j?.title || ''))
+        ? 'Senior (5+ yrs)'
+        : /junior|entry|intern/i.test(String(j?.title || ''))
+          ? 'Junior'
+          : 'Mid-level',
+      degreeRequired: 'Relevant experience / Bachelor',
+      salaryRange: 'Competitive (see listing)',
+      languages: ['English'],
+      skills: skills.length > 0 ? skills : ['Remote Collaboration'],
+      publishedDate: String(j?.pub_date || new Date().toISOString()).slice(0, 10),
+      sourceName: 'Working Nomads Multi-Sector Live Feed',
+      sourceUrl: sanitizeHttpUrl(j?.url),
+      verificationStatus: 'Verified',
+      verificationSummary:
+        'Live public multi-sector opportunity from Working Nomads covering Development, Sales, Marketing, Education, Administration, Design, Management, and Customer Success.',
+      description: desc || `${cat || 'International'} opportunity at ${companyName}.`,
+      recruiterHint: `Hiring Team · ${companyName}`,
+      visaSponsorship: /worldwide|anywhere/i.test(loc) ? 'Worldwide Remote' : `Eligible: ${loc}`,
+    };
+  });
+}
+
+function mapCountryToAdzunaCode(countryTokens: string[]): string {
+  const joined = countryTokens.join(' ').toLowerCase();
+  if (/france|paris|lyon|marseille/.test(joined)) return 'fr';
+  if (/united kingdom|uk|london|england|royaume/.test(joined)) return 'gb';
+  if (/canada|montreal|toronto|quebec/.test(joined)) return 'ca';
+  if (/germany|allemagne|berlin|munich/.test(joined)) return 'de';
+  if (/netherlands|pays-bas|amsterdam/.test(joined)) return 'nl';
+  if (/brazil|brésil|sao paulo/.test(joined)) return 'br';
+  if (/south africa|afrique du sud|johannesburg/.test(joined)) return 'za';
+  if (/india|inde|bangalore|mumbai/.test(joined)) return 'in';
+  if (/singapore|singapour/.test(joined)) return 'sg';
+  if (/australia|australie|sydney|melbourne/.test(joined)) return 'au';
+  if (/italy|italie|milan|rome/.test(joined)) return 'it';
+  if (/spain|espagne|madrid|barcelona/.test(joined)) return 'es';
+  if (/poland|pologne|warsaw/.test(joined)) return 'pl';
+  if (/united states|usa|etats-unis|new york|miami/.test(joined)) return 'us';
+  return 'fr';
+}
+
+async function fetchAdzunaJobs(
+  queryText: string,
+  countryTokens: string[]
+): Promise<NormalizedFeedJob[]> {
+  const appId = (process.env.ADZUNA_APP_ID || '').trim();
+  const appKey = (process.env.ADZUNA_APP_KEY || '').trim();
+  if (!appId || !appKey || !isSourceEnabled('adzuna_api')) return [];
+
+  const cc = mapCountryToAdzunaCode(countryTokens);
+  const params = new URLSearchParams({
+    app_id: appId,
+    app_key: appKey,
+    results_per_page: '30',
+  });
+  if (queryText && queryText.length >= 2) {
+    params.set('what', queryText);
+  }
+  const url = `https://api.adzuna.com/v1/api/jobs/${cc}/search/1?${params.toString()}`;
+  const data = await fetchJsonWithTimeout(url, 5000);
+  if (!Array.isArray(data?.results)) {
+    recordSourceCall('adzuna_api', false, 'Empty or unreachable response');
+    return [];
+  }
+  recordSourceCall('adzuna_api', true);
+  const countryLabelMap: Record<string, string> = {
+    fr: 'France',
+    gb: 'United Kingdom',
+    us: 'United States',
+    ca: 'Canada',
+    de: 'Germany',
+    nl: 'Netherlands',
+    br: 'Brazil',
+    za: 'South Africa',
+    in: 'India',
+    sg: 'Singapore',
+    au: 'Australia',
+    it: 'Italy',
+    es: 'Spain',
+    pl: 'Poland',
+  };
+  return data.results.slice(0, 30).map((item: any, idx: number) => {
+    const locDisplay = String(item.location?.display_name || '');
+    const area: string[] = Array.isArray(item.location?.area) ? item.location.area.map(String) : [];
+    const country = area[0] || countryLabelMap[cc] || 'International';
+    const city = area[area.length - 1] || locDisplay || country;
+    const minSal = Number(item.salary_min) || 0;
+    const maxSal = Number(item.salary_max) || 0;
+    const salaryRange =
+      minSal > 0 && maxSal > 0
+        ? `${Math.round(minSal).toLocaleString()} - ${Math.round(maxSal).toLocaleString()}`
+        : minSal > 0
+          ? `${Math.round(minSal).toLocaleString()}+`
+          : 'Disclosed on application';
+    const contractRaw = String(item.contract_time || item.contract_type || '').toLowerCase();
+    const contractType: NormalizedFeedJob['contractType'] = contractRaw.includes('part')
+      ? 'Part-time'
+      : contractRaw.includes('contract')
+        ? 'Contract'
+        : 'Full-time';
+    const catLabel = clampStr(item.category?.label, 60);
+    return {
+      id: `feed_adzuna_${cc}_${item.id || idx}`,
+      title: clampStr(item.title, 160) || 'Position',
+      company: clampStr(item.company?.display_name, 120) || 'Employer',
+      country,
+      city,
+      workMode: /remote|télétravail/i.test(`${item.title || ''} ${locDisplay}`) ? 'Remote' : 'On-site',
+      contractType,
+      experienceLevel: /senior|lead|manager|director/i.test(String(item.title || '')) ? 'Senior' : 'Mid-level',
+      degreeRequired: 'Not specified',
+      salaryRange,
+      languages: cc === 'fr' ? ['French'] : cc === 'de' ? ['German', 'English'] : ['English'],
+      skills: catLabel ? [catLabel] : ['Multi-Sector'],
+      publishedDate: String(item.created || new Date().toISOString()).slice(0, 10),
+      sourceName: `Adzuna Multi-Sector (${cc.toUpperCase()})`,
+      sourceUrl: sanitizeHttpUrl(item.redirect_url),
+      verificationStatus: 'Partially Verified',
+      verificationSummary:
+        'Multi-sector live listing retrieved from Adzuna API with direct redirect to the employer posting.',
+      description: stripHtml(item.description).slice(0, 600) || 'View full job specifications on source.',
+      recruiterHint: `Hiring Team · ${item.company?.display_name || 'Employer'}`,
+      visaSponsorship: 'Check official listing',
+    };
+  });
+}
+
+async function fetchJoobleJobs(
+  queryText: string,
+  countryTokens: string[]
+): Promise<NormalizedFeedJob[]> {
+  const apiKey = (process.env.JOOBLE_API_KEY || '').trim();
+  if (!apiKey || !isSourceEnabled('jooble_api')) return [];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(`https://jooble.org/api/${encodeURIComponent(apiKey)}`, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({
+        keywords: queryText || '',
+        location: countryTokens[0] || '',
+        page: '1',
+      }),
+    });
+    if (!res.ok) {
+      recordSourceCall('jooble_api', false, `HTTP ${res.status}`);
+      return [];
+    }
+    const data = (await res.json()) as { jobs?: any[] };
+    if (!Array.isArray(data?.jobs)) {
+      recordSourceCall('jooble_api', false, 'Empty response');
+      return [];
+    }
+    recordSourceCall('jooble_api', true);
+    return data.jobs.slice(0, 30).map((item: any, idx: number) => {
+      const loc = clampStr(item.location, 100) || countryTokens[0] || 'International';
+      const rawType = String(item.type || '').toLowerCase();
+      const contractType: NormalizedFeedJob['contractType'] = rawType.includes('part')
+        ? 'Part-time'
+        : rawType.includes('contract') || rawType.includes('temp')
+          ? 'Contract'
+          : rawType.includes('intern')
+            ? 'Internship'
+            : 'Full-time';
+      return {
+        id: `feed_jooble_${item.id || idx}`,
+        title: clampStr(item.title, 160) || 'Position',
+        company: clampStr(item.company, 120) || 'Employer',
+        country: loc,
+        city: loc,
+        workMode: /remote|télétravail/i.test(`${item.title || ''} ${loc}`) ? 'Remote' : 'On-site',
+        contractType,
+        experienceLevel: /senior|lead|manager/i.test(String(item.title || '')) ? 'Senior' : 'Mid-level',
+        degreeRequired: 'Not specified',
+        salaryRange: clampStr(item.salary, 100) || 'Disclosed on application',
+        languages: ['English'],
+        skills: ['Multi-Sector'],
+        publishedDate: String(item.updated || new Date().toISOString()).slice(0, 10),
+        sourceName: 'Jooble International Feed',
+        sourceUrl: sanitizeHttpUrl(item.link),
+        verificationStatus: 'Partially Verified',
+        verificationSummary:
+          'Multi-sector international listing from Jooble API with direct link to the source posting.',
+        description: stripHtml(item.snippet).slice(0, 600) || 'View full job details on source.',
+        recruiterHint: `Recruiting Team · ${item.company || 'Employer'}`,
+        visaSponsorship: 'Check official listing',
+      };
+    });
+  } catch (err) {
+    recordSourceCall('jooble_api', false, err instanceof Error ? err.message : String(err));
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchAggregatedLiveJobFeeds(filters: {
   query?: string;
   country?: string;
@@ -1156,24 +1499,49 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
 
   const verifiedAts = loadVerifiedAtsJobsFromDb();
   const jobicyGeoKey = mapCountryToJobicyGeo(ctryTokens) || 'global';
-  const [arbeitnow, remotive, muse, jobicy, himalayas] = await Promise.all([
-    withProviderFeedCache('arbeitnow::all', () => fetchArbeitnowJobs()),
-    withProviderFeedCache(`remotive::${q || 'all'}`, () => fetchRemotiveJobs(q)),
-    withProviderFeedCache('themuse::page1', () => fetchMuseJobs()),
-    withProviderFeedCache(`jobicy::${jobicyGeoKey}::${q || 'all'}`, () => fetchJobicyJobs(q, ctryTokens)),
-    withProviderFeedCache('himalayas::all', () => fetchHimalayasJobs()),
-  ]);
+  const adzunaKey = mapCountryToAdzunaCode(ctryTokens);
+  const [arbeitnow, remotive, muse, jobicy, himalayas, workingNomads, reliefweb, adzuna, jooble] =
+    await Promise.all([
+      withProviderFeedCache('arbeitnow::all', () => fetchArbeitnowJobs()),
+      withProviderFeedCache(`remotive::${q || 'all'}`, () => fetchRemotiveJobs(q)),
+      withProviderFeedCache('themuse::page1', () => fetchMuseJobs()),
+      withProviderFeedCache(`jobicy::${jobicyGeoKey}::${q || 'all'}`, () => fetchJobicyJobs(q, ctryTokens)),
+      withProviderFeedCache('himalayas::all', () => fetchHimalayasJobs()),
+      withProviderFeedCache(`workingnomads::${q || 'all'}`, () => fetchWorkingNomadsJobs(q)),
+      withProviderFeedCache(`reliefweb::${ctryTokens[0] || 'all'}::${q || 'all'}`, () =>
+        fetchReliefWebJobs(q, ctryTokens)
+      ),
+      withProviderFeedCache(`adzuna::${adzunaKey}::${q || 'all'}`, () => fetchAdzunaJobs(q, ctryTokens)),
+      withProviderFeedCache(`jooble::${ctryTokens[0] || 'all'}::${q || 'all'}`, () =>
+        fetchJoobleJobs(q, ctryTokens)
+      ),
+    ]);
 
   const activeProviders: string[] = [];
   if (verifiedAts.length) activeProviders.push('Official ATS (Greenhouse/Lever/Ashby/Workday/SmartRecruiters)');
+  if (reliefweb.length) activeProviders.push('ReliefWeb UN OCHA (Multi-Sector Global)');
+  if (adzuna.length) activeProviders.push('Adzuna Multi-Sector');
+  if (jooble.length) activeProviders.push('Jooble International');
+  if (workingNomads.length) activeProviders.push('Working Nomads Multi-Sector');
   if (himalayas.length) activeProviders.push('Himalayas Global');
   if (jobicy.length) activeProviders.push('Jobicy International');
   if (remotive.length) activeProviders.push('Remotive');
   if (arbeitnow.length) activeProviders.push('Arbeitnow');
   if (muse.length) activeProviders.push('The Muse');
 
-  // Official ATS jobs come first so verified corporate listings take priority over duplicate aggregator entries
-  const combined = [...verifiedAts, ...himalayas, ...jobicy, ...remotive, ...arbeitnow, ...muse];
+  // Official ATS and verified multi-sector jobs come first so verified listings take priority over duplicate aggregator entries
+  const combined = [
+    ...verifiedAts,
+    ...reliefweb,
+    ...adzuna,
+    ...jooble,
+    ...workingNomads,
+    ...himalayas,
+    ...jobicy,
+    ...remotive,
+    ...arbeitnow,
+    ...muse,
+  ];
   const seenSemantic = new Set<string>();
   let filteredOutCount = 0;
 

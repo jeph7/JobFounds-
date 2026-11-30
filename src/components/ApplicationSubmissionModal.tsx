@@ -158,6 +158,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
   onClose,
 }) => {
   const isHidden = target.opportunityType === 'hidden_opportunity';
+  const canSubmitApplication = entitlements ? entitlements.canSearchAndApply : true;
   const canOptimizeCv = entitlements ? entitlements.canOptimizeCv : false;
   const canGenerateCoverLetter = entitlements ? entitlements.canGenerateCoverLetters : false;
   const [selectedCvId, setSelectedCvId] = useState<string>(cvVersions[0]?.id || '');
@@ -1386,6 +1387,31 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
               </div>
             )}
 
+            {signedIn && !canSubmitApplication && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+                <div className="flex items-start gap-2">
+                  <Lock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    L’envoi de candidatures nécessite un abonnement actif{' '}
+                    <strong>Plan Starter (10 $/mois)</strong> ou{' '}
+                    <strong>Plan Premium (25 $/mois)</strong>.
+                  </span>
+                </div>
+                {onUpgradePlan && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onUpgradePlan();
+                    }}
+                    className="px-3 py-1.5 rounded-md bg-jf-navy text-white font-semibold hover:bg-jf-dark whitespace-nowrap"
+                  >
+                    Activer un abonnement
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-end gap-2.5 pt-1">
               <button
                 type="button"
@@ -1397,7 +1423,12 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
               <button
                 type="button"
                 onClick={handleSubmit}
-                disabled={submitting || !explicitAuth || availability?.status === 'expired'}
+                disabled={
+                  submitting ||
+                  !explicitAuth ||
+                  availability?.status === 'expired' ||
+                  (signedIn && !canSubmitApplication)
+                }
                 className="inline-flex items-center gap-2 rounded-md bg-[#287BC7] px-5 py-2 text-xs font-semibold text-white hover:bg-[#1e64a4] disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {submitting ? (

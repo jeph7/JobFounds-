@@ -14,6 +14,7 @@ import {
   createNotification,
   enqueueBackgroundJob,
   failBackgroundJob,
+  getAppMeta,
   getBillingSubscription,
   getCompanyById,
   getDailyAiUsageSummary,
@@ -25,10 +26,12 @@ import {
   listHrContacts,
   listSignals,
   logAiUsage,
+  logRuntimeError,
   recordCompanySignal,
   recordCrmEmailSyncEvent,
   recordSourceCall,
   recoverStaleRunningJobs,
+  setAppMeta,
   updateCompanyMonitored,
   upsertCompany,
   upsertHrContact,
@@ -1050,6 +1053,81 @@ export async function dispatchNotificationsForAllSubscribers(): Promise<{
   return { subscribersEvaluated: subs.length, notificationsCreated: totalCreated };
 }
 
+/**
+ * Dispatches a concise weekly compatible-jobs digest (max once every 7 days per subscriber).
+ * Sends via Resend when configured + creates an in-app summary notification.
+ */
+export async function dispatchWeeklyDigestsIfDue(): Promise<{
+  evaluated: number;
+  digestsSent: number;
+}> {
+  const subs = listActiveCandidateSubscriptions();
+  const nowMs = Date.now();
+  const sevenDaysMs = 7 * 24 * 60 * 60_000;
+  let digestsSent = 0;
+
+  for (const sub of subs) {
+    const metaKey = `weekly_digest_sent_${sub.uid}`;
+    const lastSentIso = getAppMeta(metaKey);
+    if (lastSentIso) {
+      const lastMs = Date.parse(lastSentIso);
+      if (Number.isFinite(lastMs) && nowMs - lastMs < sevenDaysMs) {
+        continue;
+      }
+    }
+
+    const matches = computeCandidateIntelligenceMatches({
+      ...sub.profile,
+      preferredCountries: sub.preferredCountries.length
+        ? sub.preferredCountries
+        : sub.profile?.preferredCountries,
+      targetSectors: sub.preferredSectors.length
+        ? sub.preferredSectors
+        : sub.profile?.targetSectors,
+    }).filter((m) => m.score >= 60);
+
+    if (matches.length === 0) continue;
+
+    const top = matches.slice(0, 5);
+    const lines = top.map(
+      (m, i) => `${i + 1}. ${m.companyName} — ${m.title} (${m.score}%)${m.evidenceUrl ? ` · ${m.evidenceUrl}` : ''}`
+    );
+
+    let emailStatus = { emailSent: false, emailReason: 'Email alerts disabled' };
+    if (sub.channels?.email && sub.email) {
+      emailStatus = await sendTransactionalEmailIfConfigured({
+        to: sub.email,
+        subject: `[JOBFOUNDS] Votre sélection hebdomadaire : ${top.length} opportunités compatibles`,
+        text: `Bonjour,\n\nVoici les ${top.length} opportunités réelles les plus compatibles avec votre profil cette semaine sur JOBFOUNDS :\n\n${lines.join('\n')}\n\nConnectez-vous à JOBFOUNDS pour consulter les détails et postuler.`,
+        actionUrl: process.env.APP_URL || 'https://jobfounds.com',
+      });
+    }
+
+    createNotification({
+      uid: sub.uid,
+      type: 'profile_match',
+      title: `Récapitulatif hebdomadaire · ${top.length} opportunités compatibles`,
+      body: top.map((m) => `${m.companyName} (${m.title} · ${m.score}%)`).join(' · ').slice(0, 480),
+      companyName: top[0].companyName,
+      classification: 'confirmed_job',
+      matchScore: top[0].score,
+      evidenceUrl: top[0].evidenceUrl,
+      channelStatus: {
+        inApp: Boolean(sub.channels?.inApp ?? true),
+        emailSent: emailStatus.emailSent,
+        emailReason: emailStatus.emailReason,
+        pushReady: Boolean(sub.channels?.push),
+      },
+      dedupKey: `weekly_digest_${sub.uid}_${new Date(nowMs).toISOString().slice(0, 10)}`,
+    });
+
+    setAppMeta(metaKey, new Date(nowMs).toISOString());
+    digestsSent++;
+  }
+
+  return { evaluated: subs.length, digestsSent };
+}
+
 // -----------------------------------------------------------------------------
 // Background Queue Execution & Autonomous Scheduler Loop
 // -----------------------------------------------------------------------------
@@ -1176,6 +1254,12 @@ export async function runWorkerTick(maxJobs = 3): Promise<{
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         failBackgroundJob(job, msg);
+        logRuntimeError({
+          source: 'worker',
+          endpoint: job.jobType,
+          message: msg,
+          statusCode: 500,
+        });
         writeAuditLog({
           actorUid: job.createdBy || 'worker',
           actorRole: 'system',
@@ -1341,6 +1425,12 @@ export async function runCronBatch(options?: {
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         failBackgroundJob(job, msg);
+        logRuntimeError({
+          source: 'cron_worker',
+          endpoint: job.jobType,
+          message: msg,
+          statusCode: 500,
+        });
         writeAuditLog({
           actorUid: job.createdBy || options?.trigger || 'hostinger_cron',
           actorRole: 'system',
@@ -1354,6 +1444,18 @@ export async function runCronBatch(options?: {
       if (i + 1 >= maxJobs) {
         stoppedReason = 'max_jobs';
       }
+    }
+
+    // 4. Weekly compatible-jobs digest (runs at most once every 7 days per subscriber, time-budget safe)
+    if (Date.now() - startedMs < maxDurationMs - 5000) {
+      await dispatchWeeklyDigestsIfDue().catch((err) => {
+        logRuntimeError({
+          source: 'weekly_digest',
+          endpoint: 'dispatchWeeklyDigestsIfDue',
+          message: err instanceof Error ? err.message : String(err),
+          statusCode: 500,
+        });
+      });
     }
   } finally {
     workerBusy = false;

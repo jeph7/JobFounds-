@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  AlertTriangle,
   ArrowUpRight,
   Ban,
   Bell,
@@ -10,6 +11,7 @@ import {
   ChevronUp,
   Cpu,
   Database,
+  Download,
   Eye,
   FileCheck2,
   GitMerge,
@@ -71,10 +73,14 @@ import {
   AdminSubmissionView,
   adminToggleSource,
   AdminUserDossier,
+  createAdminSqliteBackup,
+  downloadAdminSqliteBackup,
   fetchAdminEngineOverview,
   fetchAdminPlatformUsers,
+  fetchAdminSqliteBackups,
   fetchAdminSubmissions,
   fetchAdminUserDossier,
+  SqliteBackupFileItem,
   updateIntelligenceCompany,
   UserModerationStatus,
 } from '../utils/api';
@@ -178,20 +184,26 @@ export function AdminDashboard({
     null
   );
 
+  // SQLite off-server backup state
+  const [sqliteBackups, setSqliteBackups] = useState<SqliteBackupFileItem[]>([]);
+  const [backupBusy, setBackupBusy] = useState(false);
+
   const loadEngineOverview = useCallback(async () => {
     if (!isAdmin) return;
     setEngineLoading(true);
     setEngineError(null);
     try {
-      const [overview, usersRes, subsRes] = await Promise.all([
+      const [overview, usersRes, subsRes, backupsRes] = await Promise.all([
         fetchAdminEngineOverview(),
         fetchAdminPlatformUsers(),
         fetchAdminSubmissions(),
+        fetchAdminSqliteBackups().catch(() => ({ backups: [] as SqliteBackupFileItem[] })),
       ]);
       setEngineData(overview);
       setPlatformUsers(usersRes.users || []);
       setAdminRoles(usersRes.admins || []);
       setSubmissions(subsRes.submissions || []);
+      setSqliteBackups(backupsRes.backups || []);
     } catch (err) {
       setEngineError(
         err instanceof Error ? err.message : 'Impossible de charger les données administrateur.'
@@ -200,6 +212,51 @@ export function AdminDashboard({
       setEngineLoading(false);
     }
   }, [isAdmin]);
+
+  const handleCreateSqliteBackup = async () => {
+    setBackupBusy(true);
+    try {
+      const res = await createAdminSqliteBackup();
+      setSqliteBackups(res.backups || []);
+      onNotify(
+        lang === 'fr'
+          ? `Sauvegarde SQLite créée (${res.backup.filename}).`
+          : `SQLite backup created (${res.backup.filename}).`
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error
+          ? err.message
+          : lang === 'fr'
+          ? 'Échec de création de la sauvegarde.'
+          : 'Failed to create backup.'
+      );
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleDownloadSqliteBackup = async (filename: string) => {
+    setBusyId(`dl:${filename}`);
+    try {
+      await downloadAdminSqliteBackup(filename);
+      onNotify(
+        lang === 'fr'
+          ? `Téléchargement démarré : ${filename}`
+          : `Download started: ${filename}`
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof Error
+          ? err.message
+          : lang === 'fr'
+          ? 'Échec du téléchargement de la sauvegarde.'
+          : 'Backup download failed.'
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   useEffect(() => {
     if (!isAdmin) return;
@@ -2264,6 +2321,145 @@ export function AdminDashboard({
                     </span>
                   </div>
                 ))}
+              </div>
+            </div>
+
+            {/* Off-server SQLite Backups */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-jf-navy inline-flex items-center gap-1.5">
+                  <Database className="w-3.5 h-3.5 text-jf-blue" />
+                  <span>
+                    {lang === 'fr'
+                      ? 'Sauvegardes SQLite & Export hors serveur'
+                      : 'SQLite Backups & Off-Server Export'}
+                  </span>
+                </h3>
+                <button
+                  type="button"
+                  disabled={backupBusy}
+                  onClick={() => void handleCreateSqliteBackup()}
+                  className="px-3 py-1.5 rounded-lg bg-jf-navy hover:bg-jf-dark text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                >
+                  {backupBusy ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Database className="w-3.5 h-3.5 text-jf-sky" />
+                  )}
+                  <span>
+                    {lang === 'fr' ? 'Créer une sauvegarde maintenant' : 'Create Backup Now'}
+                  </span>
+                </button>
+              </div>
+              <div className="overflow-x-auto border border-jf-border rounded-xl">
+                {sqliteBackups.length === 0 ? (
+                  <p className="px-4 py-3 text-xs text-slate-500">
+                    {lang === 'fr'
+                      ? 'Aucune sauvegarde SQLite enregistrée pour le moment.'
+                      : 'No SQLite backups created yet.'}
+                  </p>
+                ) : (
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-jf-ice border-b border-jf-border text-slate-500">
+                        <th className="py-2 px-3 font-semibold">
+                          {lang === 'fr' ? 'Fichier' : 'Filename'}
+                        </th>
+                        <th className="py-2 px-3 font-semibold">
+                          {lang === 'fr' ? 'Taille' : 'Size'}
+                        </th>
+                        <th className="py-2 px-3 font-semibold">
+                          {lang === 'fr' ? 'Date' : 'Created'}
+                        </th>
+                        <th className="py-2 px-3 font-semibold text-right">
+                          {lang === 'fr' ? 'Export' : 'Download'}
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-jf-border">
+                      {sqliteBackups.slice(0, 15).map((b) => (
+                        <tr key={b.filename}>
+                          <td className="py-2 px-3 font-mono text-jf-navy">{b.filename}</td>
+                          <td className="py-2 px-3 font-mono tabular-nums text-slate-600">
+                            {b.sizeBytes >= 1_048_576
+                              ? `${(b.sizeBytes / 1_048_576).toFixed(2)} MB`
+                              : `${Math.max(1, Math.round(b.sizeBytes / 1024))} KB`}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-slate-500">
+                            {b.createdAt.slice(0, 19).replace('T', ' ')}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            <button
+                              type="button"
+                              disabled={busyId === `dl:${b.filename}`}
+                              onClick={() => void handleDownloadSqliteBackup(b.filename)}
+                              className="px-2.5 py-1 rounded-md border border-jf-border bg-white hover:bg-jf-ice text-jf-navy font-semibold inline-flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                            >
+                              {busyId === `dl:${b.filename}` ? (
+                                <Loader2 className="w-3 h-3 animate-spin" />
+                              ) : (
+                                <Download className="w-3 h-3 text-jf-blue" />
+                              )}
+                              <span>{lang === 'fr' ? 'Télécharger' : 'Download'}</span>
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            </div>
+
+            {/* Runtime Server Error Telemetry */}
+            <div className="space-y-2">
+              <h3 className="text-xs font-semibold text-jf-navy inline-flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                <span>
+                  {lang === 'fr'
+                    ? 'Erreurs serveur récentes (HTTP 5xx & Workers)'
+                    : 'Recent Server Runtime Errors (HTTP 5xx & Workers)'}
+                </span>
+              </h3>
+              <div className="border border-jf-border rounded-xl overflow-x-auto max-h-72 overflow-y-auto text-xs">
+                {!(engineData?.runtimeErrors && engineData.runtimeErrors.length > 0) ? (
+                  <p className="px-4 py-3 text-emerald-700 bg-emerald-50/40 font-medium">
+                    {lang === 'fr'
+                      ? 'Aucune erreur serveur récente enregistrée.'
+                      : 'No recent server runtime errors recorded.'}
+                  </p>
+                ) : (
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-jf-ice border-b border-jf-border text-slate-500">
+                        <th className="py-2 px-3 font-semibold">Source</th>
+                        <th className="py-2 px-3 font-semibold">Code</th>
+                        <th className="py-2 px-3 font-semibold">Route / Tâche</th>
+                        <th className="py-2 px-3 font-semibold">Message</th>
+                        <th className="py-2 px-3 font-semibold text-right">Date</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-jf-border">
+                      {engineData.runtimeErrors.map((errItem) => (
+                        <tr key={errItem.id}>
+                          <td className="py-2 px-3 font-mono text-jf-navy">{errItem.source}</td>
+                          <td className="py-2 px-3 font-mono text-red-700">
+                            {errItem.statusCode || '—'}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-slate-600 max-w-xs truncate">
+                            {errItem.endpoint || '—'}
+                          </td>
+                          <td className="py-2 px-3 text-slate-700 max-w-md truncate">
+                            {errItem.message}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-[11px] text-slate-400 text-right whitespace-nowrap">
+                            {errItem.createdAt.slice(0, 19).replace('T', ' ')}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
               </div>
             </div>
           </div>

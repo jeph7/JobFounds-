@@ -25,6 +25,7 @@ import {
   createStripeWebhookHandler,
   getUserEntitlements,
   requirePremiumPlan,
+  requireStarterPlan,
 } from './serverBillingEngine.ts';
 import {
   analyzeCandidateProfile,
@@ -48,6 +49,7 @@ import {
   listCompanies,
   listEngineDbBackups,
   logAiUsage,
+  logRuntimeError,
   recordSourceCall,
   upsertAutoApplySettings,
   upsertCompany,
@@ -503,7 +505,13 @@ Return ONLY a valid JSON object in ${outputLang}:
   });
 
   // Apply mandatory Firebase authentication, rate limits & AI quota tracking to all sensitive AI routes
-  app.use('/api/cv/import-file', requireFirebaseAuth, uploadLimiter, guardAiRoute('/api/cv/import-file', false));
+  app.use(
+    '/api/cv/import-file',
+    requireFirebaseAuth,
+    requireStarterPlan('importation de CV'),
+    uploadLimiter,
+    guardAiRoute('/api/cv/import-file', false)
+  );
   app.use('/api/jobs/search', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/jobs/search', true));
   app.use('/api/opportunities/discover', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/opportunities/discover', true));
   app.use('/api/jobs/verify', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/jobs/verify', true));
@@ -891,8 +899,19 @@ Return ONLY a valid JSON object:
       const { action, cvData, rawText = '', targetJob = '', lang = 'fr' } = req.body ?? {};
       const entitlements = getUserEntitlements(req.authUser);
 
-      // Server-side Starter vs Premium enforcement:
-      // Starter allows CV import_parse and grammar/text updates (correct), but strictly blocks cover_letter, optimize, and tailor.
+      // Server-side Free vs Starter vs Premium enforcement:
+      // Starter ($10/mo) allows CV import_parse and grammar/text updates (correct), while Premium ($25/mo) unlocks cover_letter, optimize, and tailor.
+      if ((action === 'import_parse' || action === 'correct') && !entitlements.canImportAndEditCv) {
+        res.status(403).json({
+          error:
+            'L’importation et la mise à jour de CV nécessitent un abonnement Plan Starter (10 $ / mois) ou Plan Premium (25 $ / mois).',
+          code: 'STARTER_REQUIRED',
+          requiredPlan: 'candidate_starter',
+          currentPlan: entitlements.effectivePlanId,
+          feature: action,
+        });
+        return;
+      }
       if (action === 'cover_letter' && !entitlements.canGenerateCoverLetters) {
         res.status(403).json({
           error:
@@ -1794,6 +1813,34 @@ Return ONLY a valid JSON object in ${outputLang}:
       res.status(status).json({ error: message });
     }
   });
+
+  app.use(
+    (
+      err: unknown,
+      req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      const msg = err instanceof Error ? err.message : 'Erreur interne du serveur.';
+      const status =
+        typeof (err as any)?.status === 'number' && (err as any).status >= 400
+          ? (err as any).status
+          : 500;
+      if (status >= 500) {
+        logRuntimeError({
+          source: 'express',
+          endpoint: `${req.method} ${req.path}`,
+          message: msg,
+          statusCode: status,
+        });
+      }
+      if (!res.headersSent) {
+        res.status(status).json({
+          error: status >= 500 ? 'Erreur serveur temporaire. Veuillez réessayer.' : msg,
+        });
+      }
+    }
+  );
 
   return app;
 }

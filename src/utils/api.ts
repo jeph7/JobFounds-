@@ -981,7 +981,7 @@ export function syncGmailCrmReplies(
 }
 
 export function fetchCrmEmailSyncHistory(limit = 40) {
-  return requestJson<{ events: CrmEmailSyncEvent[] }>(
+  return requestJson<{ events: CrmEmailSyncEvent[]; inboundEmailEnabled?: boolean }>(
     'GET',
     `/api/crm/email-sync-history?limit=${limit}`
   );
@@ -1217,6 +1217,45 @@ export async function downloadAdminDeployBundle(): Promise<void> {
   const cd = res.headers.get('Content-Disposition') || '';
   const match = cd.match(/filename="([^"]+)"/);
   const filename = match?.[1] || 'jobfounds-release.tar.gz';
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+export interface SqliteBackupFileItem {
+  filename: string;
+  sizeBytes: number;
+  createdAt: string;
+}
+
+export function fetchAdminSqliteBackups() {
+  return requestJson<{ backups: SqliteBackupFileItem[] }>('GET', '/api/admin/backups');
+}
+
+export function createAdminSqliteBackup() {
+  return requestJson<{ backup: SqliteBackupFileItem; backups: SqliteBackupFileItem[] }>(
+    'POST',
+    '/api/admin/backups/create'
+  );
+}
+
+export async function downloadAdminSqliteBackup(filename: string): Promise<void> {
+  const token = (await resolveBearerToken()) || '';
+  const res = await fetch(`/api/admin/backups/${encodeURIComponent(filename)}/download`, {
+    method: 'GET',
+    credentials: 'same-origin',
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error((err as any)?.error || `Téléchargement de la sauvegarde échoué (${res.status})`);
+  }
+  const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

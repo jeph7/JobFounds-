@@ -7,6 +7,8 @@ import {
   createBillingRouter,
   getBillingCatalog,
   getUserEntitlements,
+  requirePremiumPlan,
+  requireStarterPlan,
   verifyStripeWebhookSignature,
 } from '../serverBillingEngine.ts';
 import {
@@ -37,6 +39,7 @@ import {
   getEngineDb,
   getEngineOverviewMetrics,
   getLatestActiveVerificationCode,
+  getOrCreatePersistentSecret,
   getSubmissionAttachmentForActor,
   grantAdminRoleByEmail,
   isSourceEnabled,
@@ -46,8 +49,10 @@ import {
   listCrmEmailSyncEvents,
   listEmployerReceivedApplications,
   listEngineDbBackups,
+  listRuntimeErrors,
   listUserApplicationSubmissions,
   listUserNotifications,
+  logRuntimeError,
   markAuthUserEmailVerified,
   mergeCompanies,
   recordCompanySignal,
@@ -3037,6 +3042,424 @@ async function runTests() {
       });
       assert.equal(analysis.matchingProfile.nineCriteriaWeights.length, 9);
       getEngineDb().prepare('DELETE FROM profile_analyses WHERE uid = ?').run(workerUid);
+    });
+
+    // 35. Strict 3-tier Free vs Starter ($10/mo) vs Premium ($25/mo) Server Gate when Stripe Live Mode is Active
+    await check('3-tier Free vs Starter vs Premium server enforcement when Stripe production mode is active', async () => {
+      const prevStripeKey = process.env.STRIPE_SECRET_KEY;
+      const prevStarterPrice = process.env.STRIPE_PRICE_CANDIDATE_STARTER;
+      const prevPremiumPrice = process.env.STRIPE_PRICE_CANDIDATE_PREMIUM;
+
+      process.env.STRIPE_SECRET_KEY = 'sk_test_three_tier_enforcement_unit';
+      process.env.STRIPE_PRICE_CANDIDATE_STARTER = 'price_starter_test_10usd';
+      process.env.STRIPE_PRICE_CANDIDATE_PREMIUM = 'price_premium_test_25usd';
+
+      registerAppTokenVerifier(verifyAppSessionToken);
+      const tierApp = express();
+      tierApp.use(express.json());
+      tierApp.use('/api', attachFirebaseAuth);
+      tierApp.post('/api/test-starter-gate', requireFirebaseAuth, requireStarterPlan('importation de CV'), (_req, res) => {
+        res.json({ ok: true });
+      });
+      tierApp.post('/api/test-premium-gate', requireFirebaseAuth, requirePremiumPlan('candidatures automatiques'), (_req, res) => {
+        res.json({ ok: true });
+      });
+      tierApp.use('/api', createIntelligenceRouter());
+
+      const srv = await new Promise<http.Server>((resolve) => {
+        const s = tierApp.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const addr = srv.address() as { port: number };
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+      const ts = Date.now();
+      const creds = createPasswordCredentials('TierPass#2026');
+      const freeUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: `free-tier-${ts}@jobfounds-test.invalid`,
+          fullName: 'Free Candidate',
+          passwordHash: creds.passwordHash,
+          passwordSalt: creds.passwordSalt,
+        }).uid
+      )!;
+      const starterUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: `starter-tier-${ts}@jobfounds-test.invalid`,
+          fullName: 'Starter Candidate',
+          passwordHash: creds.passwordHash,
+          passwordSalt: creds.passwordSalt,
+        }).uid
+      )!;
+      const premiumUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: `premium-tier-${ts}@jobfounds-test.invalid`,
+          fullName: 'Premium Candidate',
+          passwordHash: creds.passwordHash,
+          passwordSalt: creds.passwordSalt,
+        }).uid
+      )!;
+
+      try {
+        // Assign real active subscriptions in SQLite for starterUser and premiumUser
+        upsertBillingSubscription({
+          uid: starterUser.uid,
+          email: starterUser.email,
+          planId: 'candidate_starter',
+          status: 'active',
+          stripeCustomerId: `cus_starter_${ts}`,
+          stripeSubscriptionId: `sub_starter_${ts}`,
+          currentPeriodEnd: new Date(Date.now() + 30 * 86400_000).toISOString(),
+        });
+        upsertBillingSubscription({
+          uid: premiumUser.uid,
+          email: premiumUser.email,
+          planId: 'candidate_premium',
+          status: 'active',
+          stripeCustomerId: `cus_premium_${ts}`,
+          stripeSubscriptionId: `sub_premium_${ts}`,
+          currentPeriodEnd: new Date(Date.now() + 30 * 86400_000).toISOString(),
+        });
+
+        const freeEnt = getUserEntitlements({
+          uid: freeUser.uid,
+          email: freeUser.email,
+          emailVerified: true,
+        });
+        const starterEnt = getUserEntitlements({
+          uid: starterUser.uid,
+          email: starterUser.email,
+          emailVerified: true,
+        });
+        const premiumEnt = getUserEntitlements({
+          uid: premiumUser.uid,
+          email: premiumUser.email,
+          emailVerified: true,
+        });
+
+        assert.equal(freeEnt.canSearchAndApply, false, 'Free user must NOT submit applications in live Stripe mode');
+        assert.equal(freeEnt.canImportAndEditCv, false, 'Free user must NOT import/edit CV in live Stripe mode');
+        assert.equal(freeEnt.canUseProCvTemplates, false);
+
+        assert.equal(starterEnt.canSearchAndApply, true, 'Starter ($10/mo) MUST submit applications');
+        assert.equal(starterEnt.canImportAndEditCv, true, 'Starter ($10/mo) MUST import/edit CV');
+        assert.equal(starterEnt.canUseProCvTemplates, false, 'Starter MUST NOT access Premium templates');
+        assert.equal(starterEnt.canGenerateCoverLetters, false, 'Starter MUST NOT generate cover letters');
+        assert.equal(starterEnt.canUseAutoApply, false, 'Starter MUST NOT use Auto-Apply');
+
+        assert.equal(premiumEnt.canSearchAndApply, true);
+        assert.equal(premiumEnt.canUseProCvTemplates, true);
+        assert.equal(premiumEnt.canGenerateCoverLetters, true);
+        assert.equal(premiumEnt.canUseAutoApply, true);
+
+        const freeToken = issueAppSessionToken(freeUser);
+        const starterToken = issueAppSessionToken(starterUser);
+        const premiumToken = issueAppSessionToken(premiumUser);
+
+        // Free user blocked with 403 STARTER_REQUIRED on /api/applications/submit and Starter gate
+        const freeSubRes = await fetch(`${baseUrl}/api/applications/submit`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${freeToken}`,
+          },
+          body: JSON.stringify({
+            companyName: 'Test Corp',
+            jobTitle: 'Engineer',
+            jobUrl: 'https://example.com/jobs/1',
+            explicitAuthorization: true,
+          }),
+        });
+        assert.equal(freeSubRes.status, 403);
+        const freeSubBody = (await freeSubRes.json()) as { code?: string };
+        assert.equal(freeSubBody.code, 'STARTER_REQUIRED');
+
+        const freeGateRes = await fetch(`${baseUrl}/api/test-starter-gate`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${freeToken}` },
+        });
+        assert.equal(freeGateRes.status, 403);
+
+        // Starter user passes Starter gate (200) and passes Starter middleware on /api/applications/submit (not 403 STARTER_REQUIRED)
+        const starterGateRes = await fetch(`${baseUrl}/api/test-starter-gate`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${starterToken}` },
+        });
+        assert.equal(starterGateRes.status, 200);
+
+        const starterSubRes = await fetch(`${baseUrl}/api/applications/submit`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${starterToken}`,
+          },
+          body: JSON.stringify({}),
+        });
+        assert.equal(starterSubRes.status, 400, 'Starter user must pass subscription gate and hit payload validation');
+
+        // Starter user is still blocked (403 PREMIUM_REQUIRED) on Premium gate
+        const starterAutoRes = await fetch(`${baseUrl}/api/test-premium-gate`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${starterToken}`,
+          },
+          body: JSON.stringify({}),
+        });
+        assert.equal(starterAutoRes.status, 403);
+        const starterAutoBody = (await starterAutoRes.json()) as { code?: string };
+        assert.equal(starterAutoBody.code, 'PREMIUM_REQUIRED');
+
+        // Premium user passes both Starter and Premium gates
+        const premiumGateRes = await fetch(`${baseUrl}/api/test-starter-gate`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${premiumToken}` },
+        });
+        assert.equal(premiumGateRes.status, 200);
+
+        const premiumOnlyGateRes = await fetch(`${baseUrl}/api/test-premium-gate`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${premiumToken}` },
+        });
+        assert.equal(premiumOnlyGateRes.status, 200);
+      } finally {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+        if (prevStripeKey === undefined) delete process.env.STRIPE_SECRET_KEY;
+        else process.env.STRIPE_SECRET_KEY = prevStripeKey;
+        if (prevStarterPrice === undefined) delete process.env.STRIPE_PRICE_CANDIDATE_STARTER;
+        else process.env.STRIPE_PRICE_CANDIDATE_STARTER = prevStarterPrice;
+        if (prevPremiumPrice === undefined) delete process.env.STRIPE_PRICE_CANDIDATE_PREMIUM;
+        else process.env.STRIPE_PRICE_CANDIDATE_PREMIUM = prevPremiumPrice;
+
+        const db = getEngineDb();
+        db.prepare('DELETE FROM billing_subscriptions WHERE uid IN (?, ?, ?)').run(
+          freeUser.uid,
+          starterUser.uid,
+          premiumUser.uid
+        );
+        deleteAuthUserByUid(freeUser.uid);
+        deleteAuthUserByUid(starterUser.uid);
+        deleteAuthUserByUid(premiumUser.uid);
+      }
+    });
+
+    // 36. Persistent SQLite Session Secret survives reloads in app_meta
+    await check('Persistent SQLite auth_session_secret is stable across reads in app_meta', async () => {
+      const secretA = getOrCreatePersistentSecret('auth_session_secret');
+      const secretB = getOrCreatePersistentSecret('auth_session_secret');
+      assert.equal(secretA, secretB, 'Persistent session secret must be identical across calls');
+      assert.ok(secretA.length >= 64, 'Persistent secret must be at least 64 hex chars (32 bytes)');
+    });
+
+    // 37. Inbound Recruiter Reply Webhook (Gmail-free CRM synchronization)
+    await check('Inbound recruiter reply webhook validates secret, classifies reply & updates candidate CRM submission', async () => {
+      const prevWebhookSecret = process.env.INBOUND_EMAIL_WEBHOOK_SECRET;
+      const testSecret = `whsec_inbound_${Date.now()}_secret`;
+      process.env.INBOUND_EMAIL_WEBHOOK_SECRET = testSecret;
+
+      registerAppTokenVerifier(verifyAppSessionToken);
+      const inboundApp = express();
+      inboundApp.use(express.json());
+      inboundApp.use('/api', attachFirebaseAuth);
+      inboundApp.use('/api', createIntelligenceRouter());
+
+      const srv = await new Promise<http.Server>((resolve) => {
+        const s = inboundApp.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const addr = srv.address() as { port: number };
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+      const ts = Date.now();
+      const creds = createPasswordCredentials('InboundPass#2026');
+      const candUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: `inbound-cand-${ts}@jobfounds-test.invalid`,
+          fullName: 'Sami Inbound',
+          passwordHash: creds.passwordHash,
+          passwordSalt: creds.passwordSalt,
+        }).uid
+      )!;
+      const subId = `sub_inbound_${ts}`;
+
+      try {
+        // Insert a real transmitted application submission for Acme Cloud
+        const nowIso = new Date().toISOString();
+        getEngineDb()
+          .prepare(
+            `INSERT INTO application_submissions (
+              id, user_id, candidate_name, candidate_email, company_name, role_title, official_url,
+              channel, explicit_authorization, authorization_timestamp, delivery_status, transmitted,
+              employer_status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'official_portal', 1, ?, 'confirmed_by_candidate', 1, 'submitted', ?, ?)`
+          )
+          .run(
+            subId,
+            candUser.uid,
+            'Sami Inbound',
+            candUser.email,
+            'Acme Cloud Systems',
+            'Platform Engineer',
+            'https://acmecloud.example.com/jobs/123',
+            nowIso,
+            nowIso,
+            nowIso
+          );
+
+        // Missing secret -> 401
+        const noSecretRes = await fetch(`${baseUrl}/api/crm/inbound-reply`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            to: `suivi+${candUser.uid}@jobfounds.com`,
+            from: 'recruiting@acmecloud.com',
+            subject: 'Interview invitation',
+            text: 'We would like to schedule an interview.',
+          }),
+        });
+        assert.equal(noSecretRes.status, 401);
+
+        // Wrong secret -> 403
+        const badSecretRes = await fetch(`${baseUrl}/api/crm/inbound-reply`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-webhook-secret': 'wrong-secret-value',
+          },
+          body: JSON.stringify({
+            to: `suivi+${candUser.uid}@jobfounds.com`,
+            from: 'recruiting@acmecloud.com',
+            subject: 'Interview invitation',
+            text: 'We would like to schedule an interview.',
+          }),
+        });
+        assert.equal(badSecretRes.status, 403);
+
+        // Valid secret -> 200, classified as Interview Scheduled & updates submission
+        const okRes = await fetch(`${baseUrl}/api/crm/inbound-reply`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-webhook-secret': testSecret,
+          },
+          body: JSON.stringify({
+            to: `suivi+${candUser.uid}@jobfounds.com`,
+            from: 'Talent Team <careers@acmecloud.com>',
+            subject: 'Invitation entretien — Acme Cloud Systems (Platform Engineer)',
+            text: 'Bonjour Sami, nous souhaitons vous proposer un entretien technique mardi prochain.',
+          }),
+        });
+        assert.equal(okRes.status, 200);
+        const okBody = (await okRes.json()) as {
+          ok: boolean;
+          uid: string;
+          detectedStage: string;
+          matchedSubmissionId: string | null;
+        };
+        assert.equal(okBody.ok, true);
+        assert.equal(okBody.uid, candUser.uid);
+        assert.equal(okBody.detectedStage, 'Interview Scheduled');
+        assert.equal(okBody.matchedSubmissionId, subId);
+
+        const updatedSub = getEngineDb()
+          .prepare('SELECT employer_status, employer_reply FROM application_submissions WHERE id = ?')
+          .get(subId) as { employer_status?: string; employer_reply?: string };
+        assert.equal(updatedSub?.employer_status, 'interview_scheduled');
+        assert.ok((updatedSub?.employer_reply || '').includes('Invitation entretien'));
+
+        const candNotifs = listUserNotifications(candUser.uid, 10);
+        assert.ok(
+          candNotifs.some((n) => n.type === 'application_update' && n.title.includes('Acme Cloud Systems')),
+          'Inbound recruiter reply must create an application_update candidate notification'
+        );
+      } finally {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+        if (prevWebhookSecret === undefined) delete process.env.INBOUND_EMAIL_WEBHOOK_SECRET;
+        else process.env.INBOUND_EMAIL_WEBHOOK_SECRET = prevWebhookSecret;
+        const db = getEngineDb();
+        db.prepare('DELETE FROM application_submissions WHERE id = ?').run(subId);
+        db.prepare('DELETE FROM crm_email_sync_events WHERE uid = ?').run(candUser.uid);
+        db.prepare('DELETE FROM notifications WHERE uid = ?').run(candUser.uid);
+        deleteAuthUserByUid(candUser.uid);
+      }
+    });
+
+    // 38. Admin Runtime Error Telemetry & Off-Server SQLite Backup Download (Path Traversal Protection)
+    await check('Admin runtime error telemetry & path-confined SQLite backup download', async () => {
+      registerAppTokenVerifier(verifyAppSessionToken);
+      const adminApp = express();
+      adminApp.use(express.json());
+      adminApp.use('/api', attachFirebaseAuth);
+      adminApp.use('/api', createIntelligenceRouter());
+
+      const srv = await new Promise<http.Server>((resolve) => {
+        const s = adminApp.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const addr = srv.address() as { port: number };
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+      const ts = Date.now();
+      const adminEmail = `ops-admin-${ts}@jobfounds-test.invalid`;
+      const creds = createPasswordCredentials('OpsAdmin#2026');
+      const adminUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: adminEmail,
+          fullName: 'Ops Admin',
+          passwordHash: creds.passwordHash,
+          passwordSalt: creds.passwordSalt,
+        }).uid
+      )!;
+      grantAdminRoleByEmail(adminEmail, 'test_suite', 'ops test');
+      const adminToken = issueAppSessionToken(adminUser);
+
+      const errRecord = logRuntimeError({
+        source: 'express_test',
+        endpoint: '/api/test-error',
+        statusCode: 500,
+        message: `Synthetic runtime error ${ts}`,
+      });
+
+      try {
+        // Admin overview exposes runtimeErrors
+        const ovRes = await fetch(`${baseUrl}/api/admin/overview`, {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        });
+        assert.equal(ovRes.status, 200);
+        const ovBody = (await ovRes.json()) as {
+          runtimeErrors?: Array<{ id: string; message: string }>;
+        };
+        assert.ok(
+          Array.isArray(ovBody.runtimeErrors) &&
+            ovBody.runtimeErrors.some((e) => e.id === errRecord.id),
+          'Admin overview must return logged runtimeErrors'
+        );
+
+        // Path traversal attempt on backup download -> 400
+        const traversalRes = await fetch(
+          `${baseUrl}/api/admin/backups/${encodeURIComponent('../jobfounds-engine.sqlite')}/download`,
+          { headers: { Authorization: `Bearer ${adminToken}` } }
+        );
+        assert.equal(traversalRes.status, 400, 'Path traversal backup filename must be rejected with 400');
+
+        // Create a valid backup and download it -> 200 with SQLite header bytes
+        const createdBackup = createEngineDbBackup();
+        const dlRes = await fetch(
+          `${baseUrl}/api/admin/backups/${encodeURIComponent(createdBackup.filename)}/download`,
+          { headers: { Authorization: `Bearer ${adminToken}` } }
+        );
+        assert.equal(dlRes.status, 200);
+        assert.ok(
+          (dlRes.headers.get('content-type') || '').includes('application/x-sqlite3'),
+          'Backup download must return application/x-sqlite3'
+        );
+        const bytes = new Uint8Array(await dlRes.arrayBuffer());
+        const headerStr = Buffer.from(bytes.slice(0, 16)).toString('utf8');
+        assert.ok(headerStr.startsWith('SQLite format 3'), 'Downloaded file must be a genuine SQLite database');
+        assert.ok(listRuntimeErrors(20).some((e) => e.id === errRecord.id));
+      } finally {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+        getEngineDb().prepare('DELETE FROM runtime_error_logs WHERE id = ?').run(errRecord.id);
+        revokeAdminRoleByEmail(adminEmail);
+        deleteAuthUserByUid(adminUser.uid);
+      }
     });
 
     // Clean recruiter test notifications

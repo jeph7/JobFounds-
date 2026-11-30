@@ -841,6 +841,15 @@ export interface AuditLogRecord {
   createdAt: string;
 }
 
+export interface RuntimeErrorLogRecord {
+  id: string;
+  source: string;
+  endpoint: string;
+  message: string;
+  statusCode: number;
+  createdAt: string;
+}
+
 export interface AdminEngineOverview {
   metrics: {
     companiesRegistered: number;
@@ -879,6 +888,7 @@ export interface AdminEngineOverview {
   contacts: HrContactRecord[];
   backgroundJobs: BackgroundJobRecord[];
   auditLogs: AuditLogRecord[];
+  runtimeErrors?: RuntimeErrorLogRecord[];
 }
 
 export interface GeocodedPlace {

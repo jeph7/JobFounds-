@@ -6,12 +6,14 @@ import {
   type CareerJobRecord,
   type CompanyRecord,
   type CompanySignalRecord,
+  applyInboundRecruiterReplyToSubmission,
   closeEmployerJobByOwner,
   confirmPortalSubmission,
   createEmployerJob,
   createEngineDbBackup,
   createNotification,
   enqueueBackgroundJob,
+  getAuthUserByEmail,
   getCandidateSubscription,
   getCompanyById,
   getEngineDb,
@@ -29,12 +31,15 @@ import {
   listEngineDbBackups,
   listHrContacts,
   listOpenEmployerJobs,
+  listRuntimeErrors,
   listSignals,
   listUserApplicationSubmissions,
   listUserNotifications,
   markNotificationRead,
   mergeCompanies,
   type NotificationRecord,
+  recordCrmEmailSyncEvent,
+  resolveEngineBackupFilePath,
   respondToEmployerApplication,
   retryFailedJob,
   reviewHrContactAdmin,
@@ -52,9 +57,10 @@ import {
   submitRealApplication,
   verifyResendDomainStatus,
 } from './serverApplicationEngine.ts';
-import { requirePremiumPlan } from './serverBillingEngine.ts';
+import { requirePremiumPlan, requireStarterPlan } from './serverBillingEngine.ts';
 import { monitorCompanyCareerPage } from './serverCareerMonitor.ts';
 import {
+  classifyRecruiterEmailReply,
   computeCandidateIntelligenceMatches,
   discoverCompaniesMultiCountry,
   discoverVerifiedHrContacts,
@@ -785,6 +791,7 @@ export function createIntelligenceRouter() {
       contacts: listHrContacts({ includeRejected: true, limit: 80 }).map(serializeHrContact),
       backgroundJobs: listBackgroundJobs(60).map(serializeBackgroundJob),
       auditLogs: listAuditLogs(50),
+      runtimeErrors: listRuntimeErrors(50),
     });
   });
 
@@ -1138,7 +1145,155 @@ export function createIntelligenceRouter() {
 
   router.get('/crm/email-sync-history', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
     const events = listCrmEmailSyncEvents(req.authUser!.uid, Number(req.query.limit) || 40);
-    res.json({ events });
+    const inboundEmailEnabled = (process.env.INBOUND_EMAIL_WEBHOOK_SECRET || '').trim().length >= 16;
+    res.json({ events, inboundEmailEnabled });
+  });
+
+  // ===========================================================================
+  // INBOUND RECRUITER REPLY WEBHOOK (Email Forwarding -> CRM, Zero Gmail OAuth Needed)
+  // Compatible with Cloudflare Email Routing, Resend Inbound, Postmark, or custom webhook
+  // ===========================================================================
+  const inboundReplyLimiter = createRateLimiter({
+    windowMs: 60_000,
+    maxAuthenticated: 60,
+    maxGuest: 60,
+    bucketPrefix: 'crm_inbound',
+  });
+
+  const InboundReplySchema = z.object({
+    from: z.string().trim().min(3).max(240),
+    to: z.union([z.string().trim().min(3).max(240), z.array(z.string().trim().min(3).max(240)).min(1)]),
+    subject: z.string().trim().max(300).optional().default(''),
+    text: z.string().max(15_000).optional().default(''),
+    html: z.string().max(25_000).optional().default(''),
+    messageId: z.string().trim().max(180).optional(),
+    candidateEmail: z.string().trim().max(200).optional(),
+  });
+
+  router.post('/crm/inbound-reply', inboundReplyLimiter, (req, res) => {
+    const expectedSecret = (process.env.INBOUND_EMAIL_WEBHOOK_SECRET || '').trim();
+    if (expectedSecret.length < 16) {
+      res.status(503).json({
+        error:
+          'INBOUND_EMAIL_WEBHOOK_SECRET non configuré (minimum 16 caractères requis sur le serveur).',
+      });
+      return;
+    }
+
+    const authHeader = String(req.headers.authorization || '').trim();
+    const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const customSecret = String(req.headers['x-webhook-secret'] || '').trim();
+    const provided = customSecret || bearer;
+    if (!provided) {
+      res.status(401).json({ error: 'Jeton webhook manquant.' });
+      return;
+    }
+    const expBuf = Buffer.from(expectedSecret, 'utf8');
+    const provBuf = Buffer.from(provided, 'utf8');
+    if (expBuf.length !== provBuf.length || !crypto.timingSafeEqual(expBuf, provBuf)) {
+      res.status(403).json({ error: 'Signature webhook invalide.' });
+      return;
+    }
+
+    const parsed = InboundReplySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Payload e-mail entrant invalide.', details: parsed.error.flatten() });
+      return;
+    }
+
+    const toList = Array.isArray(parsed.data.to) ? parsed.data.to : [parsed.data.to];
+    let targetUid = '';
+    for (const addr of toList) {
+      const m = addr.match(/suivi\+([a-zA-Z0-9_-]{4,128})@/i);
+      if (m?.[1]) {
+        targetUid = m[1];
+        break;
+      }
+    }
+    if (!targetUid && parsed.data.candidateEmail) {
+      const found = getAuthUserByEmail(parsed.data.candidateEmail.toLowerCase());
+      if (found) targetUid = found.uid;
+    }
+    if (!targetUid) {
+      res.status(404).json({
+        error: 'Destinataire candidat introuvable (utilisez suivi+<uid>@jobfounds.com ou candidateEmail).',
+      });
+      return;
+    }
+
+    const plainBody = (
+      parsed.data.text ||
+      parsed.data.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
+    ).trim();
+    const snippet = plainBody.slice(0, 500);
+    const classification = classifyRecruiterEmailReply({
+      sender: parsed.data.from,
+      subject: parsed.data.subject,
+      snippet,
+    });
+
+    const stageForDb: 'Interview' | 'Offer' | 'Rejected' | 'Follow-up' =
+      classification.detectedStage === 'Interview Scheduled'
+        ? 'Interview'
+        : classification.detectedStage === 'Offer Received'
+          ? 'Offer'
+          : classification.detectedStage === 'Rejected'
+            ? 'Rejected'
+            : 'Follow-up';
+
+    const matchedSub = applyInboundRecruiterReplyToSubmission({
+      uid: targetUid,
+      sender: parsed.data.from,
+      subject: parsed.data.subject,
+      snippet,
+      detectedStage: stageForDb,
+    });
+
+    const msgId =
+      parsed.data.messageId ||
+      `inbound_${crypto
+        .createHash('sha256')
+        .update(`${targetUid}|${parsed.data.from}|${parsed.data.subject}|${snippet.slice(0, 120)}`)
+        .digest('hex')
+        .slice(0, 24)}`;
+
+    const persisted = recordCrmEmailSyncEvent({
+      uid: targetUid,
+      applicationId: matchedSub?.id || 'inbound_unmatched',
+      company: matchedSub?.companyName || parsed.data.from,
+      gmailMessageId: msgId,
+      sender: parsed.data.from,
+      subject: parsed.data.subject,
+      snippet,
+      detectedStage: classification.detectedStage,
+      confidence: classification.confidence,
+      reason: classification.reason,
+      receivedAt: new Date().toISOString(),
+    });
+
+    if (persisted.created) {
+      createNotification({
+        uid: targetUid,
+        type: 'application_update',
+        title: `Réponse recruteur détectée · ${matchedSub?.companyName || parsed.data.from} (${classification.detectedStage})`,
+        body: `${parsed.data.subject || parsed.data.from} : ${snippet}`.slice(0, 420),
+        companyId: matchedSub?.companyId || '',
+        companyName: matchedSub?.companyName || parsed.data.from,
+        classification: 'confirmed_job',
+        channelStatus: { inApp: true, emailSent: false, pushReady: true },
+        dedupKey: `inbound_${msgId}`,
+      });
+    }
+
+    res.json({
+      ok: true,
+      uid: targetUid,
+      matchedSubmissionId: matchedSub?.id || null,
+      matchedCompany: matchedSub?.companyName || null,
+      detectedStage: classification.detectedStage,
+      confidence: classification.confidence,
+      isNew: persisted.created,
+    });
   });
 
   // ===========================================================================
@@ -1218,6 +1373,7 @@ export function createIntelligenceRouter() {
   router.post(
     '/applications/submit',
     requireFirebaseAuth,
+    requireStarterPlan('envoi de candidatures'),
     applicationSubmitLimiter,
     async (req: AuthedRequest, res) => {
       const parsed = ApplicationSubmitSchema.safeParse(req.body ?? {});
@@ -1607,6 +1763,38 @@ export function createIntelligenceRouter() {
     });
     res.json({ backup, backups: listEngineDbBackups() });
   });
+
+  router.get(
+    '/admin/backups/:filename/download',
+    requireAdminAuth,
+    standardLimiter,
+    (req: AuthedRequest, res) => {
+      const rawFilename = String(req.params.filename || '').trim();
+      if (!/^[a-zA-Z0-9._-]+\.sqlite$/.test(rawFilename) || rawFilename.includes('..')) {
+        res.status(400).json({ error: 'Nom de fichier de sauvegarde invalide.' });
+        return;
+      }
+      const filePath = resolveEngineBackupFilePath(rawFilename);
+      if (!filePath) {
+        res.status(404).json({ error: 'Sauvegarde SQLite introuvable.' });
+        return;
+      }
+      writeAuditLog({
+        actorUid: req.authUser!.uid,
+        actorEmail: req.authUser!.email,
+        actorRole: 'admin',
+        action: 'sqlite_backup_downloaded',
+        targetType: 'database',
+        targetId: rawFilename,
+        details: { filename: rawFilename },
+        ipAddress: extractClientIp(req),
+      });
+      res.setHeader('Content-Type', 'application/x-sqlite3');
+      res.setHeader('Content-Disposition', `attachment; filename="${rawFilename}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      fs.createReadStream(filePath).pipe(res);
+    }
+  );
 
   // ===========================================================================
   // ADMIN ONLY: HOSTINGER PRODUCTION DEPLOYMENT CENTER

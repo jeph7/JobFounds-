@@ -250,6 +250,7 @@ export default function App() {
   const [entitlements, setEntitlements] = useState<BillingEntitlements | null>(null);
   const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [detectedFromCvKeys, setDetectedFromCvKeys] = useState<string[]>([]);
+  const [quickGuideDismissed, setQuickGuideDismissed] = useState(false);
 
   const refreshServerEmployerJobs = () => {
     fetchServerEmployerJobs(100)
@@ -1541,6 +1542,90 @@ export default function App() {
         />
 
         <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-8 py-6 sm:py-8">
+          {isVerifiedSignedIn &&
+            accountRole === 'candidate' &&
+            !quickGuideDismissed &&
+            activeTab !== 'account' &&
+            activeTab !== 'admin' &&
+            (() => {
+              const hasCv = cvVersions.length > 0;
+              const hasProfileBasics = Boolean(
+                (profile.currentTitle || profile.targetRole) &&
+                  (profile.skills?.length || 0) > 0 &&
+                  (profile.preferredCountries?.length || 0) > 0
+              );
+              const hasFirstApp = applications.length > 0;
+              if (hasCv && hasProfileBasics && hasFirstApp) return null;
+              const doneCount = (hasCv ? 1 : 0) + (hasProfileBasics ? 1 : 0) + (hasFirstApp ? 1 : 0);
+              return (
+                <div className="mb-6 bg-white border border-jf-border rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wide text-jf-blue">
+                        {lang === 'fr'
+                          ? `Démarrage guidé · ${doneCount}/3`
+                          : `Guided Setup · ${doneCount}/3`}
+                      </span>
+                    </div>
+                    <p className="text-sm text-jf-navy font-medium">
+                      {lang === 'fr'
+                        ? 'Suivez ces 3 étapes dans l’ordre pour activer votre matching et vos candidatures :'
+                        : 'Follow these 3 steps in order to activate your matching and applications:'}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('cv')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        hasCv
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : 'bg-jf-navy border-jf-navy text-white hover:bg-jf-dark'
+                      }`}
+                    >
+                      {hasCv ? '✓ ' : '1. '}
+                      {lang === 'fr' ? 'Importer / créer mon CV' : 'Import / Create CV'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOnboardingOpen(true)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        hasProfileBasics
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : hasCv
+                            ? 'bg-jf-blue border-jf-blue text-white hover:bg-jf-blue-hover'
+                            : 'bg-jf-ice border-jf-border text-jf-navy hover:bg-jf-soft'
+                      }`}
+                    >
+                      {hasProfileBasics ? '✓ ' : '2. '}
+                      {lang === 'fr' ? 'Compléter mon profil' : 'Complete Profile'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('jobs')}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
+                        hasFirstApp
+                          ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                          : hasCv && hasProfileBasics
+                            ? 'bg-jf-blue border-jf-blue text-white hover:bg-jf-blue-hover'
+                            : 'bg-jf-ice border-jf-border text-jf-navy hover:bg-jf-soft'
+                      }`}
+                    >
+                      {hasFirstApp ? '✓ ' : '3. '}
+                      {lang === 'fr' ? 'Explorer & postuler' : 'Browse & Apply'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuickGuideDismissed(true)}
+                      className="px-2 py-1.5 text-xs text-slate-400 hover:text-jf-navy cursor-pointer"
+                      aria-label={lang === 'fr' ? 'Masquer le guide' : 'Dismiss guide'}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           <Suspense fallback={workspaceFallback}>
             {activeTab === 'jobs' && (
               <GlobalJobSearch
@@ -1654,6 +1739,7 @@ export default function App() {
               <CareerHub
                 lang={lang}
                 signedIn={isVerifiedSignedIn}
+                userUid={authUser?.uid || passwordUser?.uid || undefined}
                 googleSignedIn={Boolean(authUser)}
                 onRequireSignIn={handleOpenLoginModal}
                 onConnectGoogle={() => void handleGoogleSignIn()}

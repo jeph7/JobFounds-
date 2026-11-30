@@ -18,8 +18,81 @@ import {
   isAdminAuthUser,
   requireFirebaseAuth,
 } from './serverSecurity.ts';
+import { getResendFromEmail } from './serverApplicationEngine.ts';
 
 const STRIPE_API_BASE = 'https://api.stripe.com/v1';
+
+function escapeHtmlBasic(str: string): string {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function getPlanDisplayName(planId: BillingPlanId): string {
+  if (planId === 'candidate_premium') return 'Plan Premium (25 $ / mois)';
+  if (planId === 'candidate_starter') return 'Plan Starter (10 $ / mois)';
+  return 'Accès gratuit';
+}
+
+async function sendBillingLifecycleEmail(params: {
+  to: string;
+  subject: string;
+  headline: string;
+  bodyText: string;
+}): Promise<void> {
+  const apiKey = (process.env.RESEND_API_KEY || '').trim();
+  const fromEmail = getResendFromEmail();
+  const to = (params.to || '').trim();
+  if (!apiKey || !fromEmail || !to || !to.includes('@')) return;
+
+  const appUrl = (process.env.APP_URL || 'https://jobfounds.com').trim();
+  const safeAppUrl = /^https?:\/\//i.test(appUrl) ? escapeHtmlBasic(appUrl) : 'https://jobfounds.com';
+  const html = `<!doctype html>
+<html lang="fr">
+  <body style="margin:0;padding:24px;background-color:#F4F8FC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#06132F;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #D9E6F2;border-radius:14px;overflow:hidden;">
+      <tr>
+        <td style="background:#06132F;padding:20px 28px;color:#FFFFFF;">
+          <div style="font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#A9D8F5;font-weight:700;">JOBFOUNDS · Facturation</div>
+          <div style="font-size:18px;font-weight:700;margin-top:6px;">${escapeHtmlBasic(params.headline)}</div>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:26px 28px;font-size:14px;line-height:1.65;color:#1E293B;">
+          <p style="margin:0 0 18px;">${escapeHtmlBasic(params.bodyText).replace(/\n/g, '<br />')}</p>
+          <a href="${safeAppUrl}" style="display:inline-block;padding:10px 18px;background:#0F2C59;color:#FFFFFF;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">Gérer mon abonnement</a>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        from: fromEmail,
+        to: [to],
+        subject: params.subject,
+        html,
+        text: `${params.headline}\n\n${params.bodyText}\n\nGérer votre abonnement : ${appUrl}`,
+      }),
+    });
+  } catch {
+    // Non-blocking: never fail Stripe webhooks if email relay is temporarily unavailable
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export interface BillingPlanView {
   id: BillingPlanId;
@@ -477,6 +550,14 @@ export function createStripeWebhookHandler(): express.RequestHandler {
             targetId: subscriptionId || customerId || uid,
             details: { planId, paymentStatus: paymentStatus || 'paid', activated: isPaid },
           });
+          if (isPaid && email) {
+            void sendBillingLifecycleEmail({
+              to: email,
+              subject: `[JOBFOUNDS] Confirmation de votre ${getPlanDisplayName(planId)}`,
+              headline: `Votre ${getPlanDisplayName(planId)} est actif`,
+              bodyText: `Merci pour votre confiance. Votre abonnement ${getPlanDisplayName(planId)} a été activé suite à la confirmation réelle de votre paiement Stripe.\n\nVous pouvez gérer votre renouvellement, télécharger vos factures ou résilier à tout moment depuis Mon compte → Abonnement.`,
+            }).catch(() => {});
+          }
         }
       } else if (
         (eventType === 'customer.subscription.created' ||
@@ -587,6 +668,15 @@ export function createStripeWebhookHandler(): express.RequestHandler {
             targetId: subscriptionId || existing.uid,
             details: { planId: existing.planId, status: 'past_due' },
           });
+          const alertEmail = String(obj.customer_email || existing.email || '').trim();
+          if (alertEmail) {
+            void sendBillingLifecycleEmail({
+              to: alertEmail,
+              subject: '[JOBFOUNDS] Échec de renouvellement de votre abonnement',
+              headline: 'Action requise : échec du paiement Stripe',
+              bodyText: `Le renouvellement de votre ${getPlanDisplayName(existing.planId)} n’a pas pu aboutir.\n\nPour éviter l’interruption de vos fonctionnalités, mettez à jour votre moyen de paiement depuis Mon compte → Abonnement → Gérer sur Stripe.`,
+            }).catch(() => {});
+          }
         }
       }
     } catch (err) {
@@ -786,6 +876,16 @@ export function createBillingRouter(): express.Router {
           targetId: existing.stripeSubscriptionId,
           details: { fromPlan: existing.planId, toPlan: targetPlan, status },
         });
+
+        const notifyEmail = req.authUser?.email || existing.email || '';
+        if (notifyEmail) {
+          void sendBillingLifecycleEmail({
+            to: notifyEmail,
+            subject: `[JOBFOUNDS] Changement de formule confirmé : ${getPlanDisplayName(targetPlan)}`,
+            headline: `Votre abonnement a été mis à jour`,
+            bodyText: `Votre formule est passée de ${getPlanDisplayName(existing.planId)} à ${getPlanDisplayName(targetPlan)} avec prorata automatique Stripe.\n\nVos nouveaux droits d’accès sont actifs immédiatement sur votre espace JOBFOUNDS.`,
+          }).catch(() => {});
+        }
 
         res.json({
           changed: true,

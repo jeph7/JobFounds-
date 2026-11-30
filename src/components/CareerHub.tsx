@@ -3,10 +3,12 @@ import {
   ArrowUpRight,
   BarChart3,
   Briefcase,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   Crown,
   FileCheck2,
   Globe2,
@@ -93,6 +95,7 @@ function parseSalaryNumeric(raw: string): number {
 interface CareerHubProps {
   lang: Lang;
   signedIn?: boolean;
+  userUid?: string;
   googleSignedIn?: boolean;
   onRequireSignIn?: () => void;
   onConnectGoogle?: () => void;
@@ -155,6 +158,7 @@ function daysBetween(isoDate?: string): number | null {
 export function CareerHub({
   lang,
   signedIn = false,
+  userUid,
   googleSignedIn = false,
   onRequireSignIn,
   onConnectGoogle,
@@ -173,6 +177,8 @@ export function CareerHub({
   const tr = t(lang);
   const canUseAdvancedTracking = entitlements ? entitlements.canUseAdvancedTracking : false;
   const [subTab, setSubTab] = useState<'tracker' | 'interview' | 'mobility'>(initialSubTab);
+  const [copiedInboundAddr, setCopiedInboundAddr] = useState(false);
+  const [inboundEmailEnabled, setInboundEmailEnabled] = useState(false);
 
   useEffect(() => {
     if (subTabTrigger > 0) {
@@ -213,7 +219,10 @@ export function CareerHub({
 
   useEffect(() => {
     fetchCrmEmailSyncHistory(30)
-      .then((res) => setGmailEvents(res.events || []))
+      .then((res) => {
+        setGmailEvents(res.events || []);
+        setInboundEmailEnabled(Boolean(res.inboundEmailEnabled));
+      })
       .catch(() => {
         // user may not be signed in yet
       });
@@ -931,6 +940,51 @@ export function CareerHub({
                 )}
               </div>
             </div>
+
+            {signedIn && userUid && inboundEmailEnabled && (
+              <div className="pt-2.5 border-t border-jf-border/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-600">
+                <div className="min-w-0">
+                  <span className="font-semibold text-jf-navy">
+                    {lang === 'fr'
+                      ? 'Alternative sans Gmail (transfert d’e-mail) : '
+                      : 'Gmail-free alternative (email forwarding): '}
+                  </span>
+                  <span>
+                    {lang === 'fr'
+                      ? 'Transférez toute réponse de recruteur vers votre adresse personnelle pour mettre à jour votre CRM automatiquement :'
+                      : 'Forward any recruiter reply to your personal tracking address to update your CRM automatically:'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <code className="px-2 py-1 rounded bg-white border border-jf-border font-mono text-[11px] text-jf-navy select-all">
+                    {`suivi+${userUid}@jobfounds.com`}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const addr = `suivi+${userUid}@jobfounds.com`;
+                      void navigator.clipboard?.writeText(addr).then(() => {
+                        setCopiedInboundAddr(true);
+                        window.setTimeout(() => setCopiedInboundAddr(false), 2000);
+                      });
+                    }}
+                    className="px-2.5 py-1 rounded-md bg-white border border-jf-border hover:bg-jf-soft text-jf-navy font-medium inline-flex items-center gap-1 transition-colors cursor-pointer"
+                  >
+                    {copiedInboundAddr ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-600" />
+                        <span>{lang === 'fr' ? 'Copié' : 'Copied'}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3 h-3 text-jf-blue" />
+                        <span>{lang === 'fr' ? 'Copier' : 'Copy'}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {gmailSyncNotice && (
               <div className="p-2.5 bg-white border border-jf-sky rounded-lg text-jf-navy">

@@ -840,6 +840,22 @@ export function getEngineDb(): DatabaseSync {
       mandatory_complete INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS app_meta (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS runtime_error_logs (
+      id TEXT PRIMARY KEY,
+      source TEXT NOT NULL DEFAULT 'server',
+      endpoint TEXT NOT NULL DEFAULT '',
+      message TEXT NOT NULL DEFAULT '',
+      status_code INTEGER NOT NULL DEFAULT 500,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_runtime_errors_created ON runtime_error_logs(created_at DESC);
   `);
 
   // Safe idempotent migration for account_directory if created with earlier draft columns
@@ -912,6 +928,10 @@ export function getEngineDb(): DatabaseSync {
     { id: 'themuse_api', name: 'The Muse Public Job API', category: 'job_feed', rateLimitPerHour: 300 },
     { id: 'jobicy_api', name: 'Jobicy International Job Feed', category: 'job_feed', rateLimitPerHour: 300 },
     { id: 'himalayas_api', name: 'Himalayas Global Job Feed', category: 'job_feed', rateLimitPerHour: 300 },
+    { id: 'workingnomads_api', name: 'Working Nomads Multi-Sector Global Feed', category: 'job_feed', rateLimitPerHour: 300 },
+    { id: 'reliefweb_api', name: 'ReliefWeb UN OCHA v2 Global Jobs (requires RELIEFWEB_APPNAME)', category: 'job_feed', rateLimitPerHour: 300 },
+    { id: 'adzuna_api', name: 'Adzuna Global Multi-Sector Job API', category: 'job_feed', rateLimitPerHour: 240 },
+    { id: 'jooble_api', name: 'Jooble International Multi-Sector API', category: 'job_feed', rateLimitPerHour: 240 },
     { id: 'gemini_google_search', name: 'Gemini + Google Search Grounding', category: 'ai_search', rateLimitPerHour: 100 },
     { id: 'dns_mx_verifier', name: 'DNS MX Corporate Domain Verifier', category: 'verification', rateLimitPerHour: 240 },
     { id: 'gmail_api', name: 'Gmail Read-Only Recruiter Reply Sync', category: 'verification', rateLimitPerHour: 120 },
@@ -4803,6 +4823,186 @@ export function getProfileAnalysis(uid: string): StoredProfileAnalysis | null {
     updatedAt: String(row.updated_at || ''),
   };
 }
+
+// =============================================================================
+// Persistent App Meta (e.g. Auto-Generated Session Secret & Weekly Digest Locks)
+// =============================================================================
+export function getAppMeta(key: string): string | null {
+  const cleanKey = clampStr(key, 120);
+  if (!cleanKey) return null;
+  const db = getEngineDb();
+  const row = db
+    .prepare('SELECT value FROM app_meta WHERE key = ? LIMIT 1')
+    .get(cleanKey) as { value?: string } | undefined;
+  return row && typeof row.value === 'string' ? row.value : null;
+}
+
+export function setAppMeta(key: string, value: string): void {
+  const cleanKey = clampStr(key, 120);
+  if (!cleanKey) return;
+  const db = getEngineDb();
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO app_meta (key, value, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+  ).run(cleanKey, String(value ?? '').slice(0, 4000), now);
+}
+
+export function getOrCreatePersistentSecret(key: string): string {
+  const existing = getAppMeta(key);
+  if (existing && existing.length >= 32) {
+    return existing;
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  const db = getEngineDb();
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT OR IGNORE INTO app_meta (key, value, updated_at) VALUES (?, ?, ?)`
+  ).run(clampStr(key, 120), generated, now);
+  return getAppMeta(key) || generated;
+}
+
+// =============================================================================
+// Production Runtime Error Telemetry (Auto-Pruned to Latest 200 Entries)
+// =============================================================================
+export interface RuntimeErrorLogRecord {
+  id: string;
+  source: string;
+  endpoint: string;
+  message: string;
+  statusCode: number;
+  createdAt: string;
+}
+
+export function logRuntimeError(input: {
+  source: string;
+  endpoint?: string;
+  message: string;
+  statusCode?: number;
+}): RuntimeErrorLogRecord {
+  const db = getEngineDb();
+  const id = `err_${crypto.randomBytes(8).toString('hex')}`;
+  const now = new Date().toISOString();
+  const source = clampStr(input.source || 'server', 60);
+  const endpoint = clampStr(input.endpoint || '', 180);
+  const message = clampStr(input.message || 'Unknown error', 500);
+  const statusCode = Number.isFinite(Number(input.statusCode)) ? Number(input.statusCode) : 500;
+
+  try {
+    db.prepare(
+      `INSERT INTO runtime_error_logs (id, source, endpoint, message, status_code, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`
+    ).run(id, source, endpoint, message, statusCode, now);
+
+    // Keep table compact (latest 200 rows)
+    db.prepare(
+      `DELETE FROM runtime_error_logs
+       WHERE id NOT IN (
+         SELECT id FROM runtime_error_logs ORDER BY created_at DESC LIMIT 200
+       )`
+    ).run();
+  } catch {
+    // Never crash caller on telemetry write failure
+  }
+
+  return { id, source, endpoint, message, statusCode, createdAt: now };
+}
+
+export function listRuntimeErrors(limit = 50): RuntimeErrorLogRecord[] {
+  const db = getEngineDb();
+  const safeLimit = Math.min(200, Math.max(1, Math.floor(limit || 50)));
+  const rows = db
+    .prepare('SELECT * FROM runtime_error_logs ORDER BY created_at DESC LIMIT ?')
+    .all(safeLimit) as Array<Record<string, any>>;
+  return rows.map((r) => ({
+    id: String(r.id || ''),
+    source: String(r.source || 'server'),
+    endpoint: String(r.endpoint || ''),
+    message: String(r.message || ''),
+    statusCode: Number(r.status_code || 500),
+    createdAt: String(r.created_at || ''),
+  }));
+}
+
+// =============================================================================
+// Off-Server Backup Download Confinement Helper (Strict Path Traversal Guard)
+// =============================================================================
+export function resolveEngineBackupFilePath(filename: string): string | null {
+  const clean = String(filename || '').trim();
+  if (!/^[a-zA-Z0-9._-]+\.sqlite$/.test(clean) || clean.includes('..')) {
+    return null;
+  }
+  const backupsDir = path.resolve(resolveEngineDataDir(), 'backups');
+  const resolved = path.resolve(backupsDir, clean);
+  if (!resolved.startsWith(backupsDir + path.sep)) {
+    return null;
+  }
+  if (!fs.existsSync(resolved)) {
+    return null;
+  }
+  return resolved;
+}
+
+// =============================================================================
+// Inbound Recruiter Reply Matching Helper (Email Forwarding -> SQLite CRM)
+// =============================================================================
+export function applyInboundRecruiterReplyToSubmission(params: {
+  uid: string;
+  sender: string;
+  subject: string;
+  snippet: string;
+  detectedStage: 'Interview' | 'Offer' | 'Rejected' | 'Follow-up';
+}): ApplicationSubmissionRecord | null {
+  const submissions = listUserApplicationSubmissions(params.uid, 100);
+  if (submissions.length === 0) return null;
+
+  const searchSpace = `${params.sender} ${params.subject} ${params.snippet}`.toLowerCase();
+  const senderDomain = (params.sender.match(/@([a-z0-9.-]+)/i)?.[1] || '').toLowerCase();
+
+  const matched = submissions.find((sub) => {
+    const compLower = sub.companyName.trim().toLowerCase();
+    const compSlug = compLower.replace(/[^a-z0-9]/g, '');
+    const roleLower = sub.roleTitle.trim().toLowerCase();
+    if (compLower.length >= 3 && searchSpace.includes(compLower)) return true;
+    if (compSlug.length >= 4 && senderDomain && senderDomain.includes(compSlug)) return true;
+    if (roleLower.length >= 6 && params.subject.toLowerCase().includes(roleLower)) return true;
+    return false;
+  });
+
+  if (!matched) return null;
+
+  const employerStatus: EmployerApplicationStatus =
+    params.detectedStage === 'Interview'
+      ? 'interview_scheduled'
+      : params.detectedStage === 'Offer'
+        ? 'offer_received'
+        : params.detectedStage === 'Rejected'
+          ? 'rejected'
+          : 'message_received';
+
+  const now = new Date().toISOString();
+  const replySummary = clampStr(
+    `[E-mail recruteur — ${params.sender}] ${params.subject}: ${params.snippet}`,
+    2000
+  );
+
+  const db = getEngineDb();
+  db.prepare(
+    `UPDATE application_submissions
+     SET employer_status = ?, employer_reply = ?, employer_replied_at = ?, updated_at = ?
+     WHERE id = ? AND user_id = ?`
+  ).run(employerStatus, replySummary, now, now, matched.id, params.uid);
+
+  return {
+    ...matched,
+    employerStatus,
+    employerReply: replySummary,
+    employerRepliedAt: now,
+    updatedAt: now,
+  };
+}
+
 
 
 
