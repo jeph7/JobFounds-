@@ -575,8 +575,8 @@ export function AuthModal({
               </h2>
               <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed">
                 {isFr
-                  ? 'Accédez à votre espace JOBFOUNDS : offres vérifiées, CV ATS et suivi de candidatures.'
-                  : 'Access your JOBFOUNDS workspace: verified jobs, ATS CVs, and application tracker.'}
+                  ? 'Accédez à votre espace JOBFOUNDS : offres vérifiées, préparation de CV et suivi de candidatures.'
+                  : 'Access your JOBFOUNDS workspace: verified jobs, CV preparation, and application tracking.'}
               </p>
             </div>
           )}
