@@ -46,6 +46,7 @@ import {
   reviewSignalAdmin,
   setSourceEnabled,
   type SourceConfigRecord,
+  subscribeNewsletterEmail,
   updateCompanyMonitored,
   upsertCandidateSubscription,
   upsertCompany,
@@ -2084,6 +2085,40 @@ export function createIntelligenceRouter() {
 
   router.post('/cron/tick', cronLimiter, handleCronTick);
   router.get('/cron/tick', cronLimiter, handleCronTick);
+
+  // ===========================================================================
+  // PUBLIC NEWSLETTER SUBSCRIPTION (SQLite-persisted, rate-limited & validated)
+  // ===========================================================================
+  const newsletterLimiter = createRateLimiter({
+    windowMs: 60 * 60_000,
+    maxAuthenticated: 10,
+    maxGuest: 6,
+    bucketPrefix: 'newsletter_sub',
+  });
+
+  const NewsletterSchema = z.object({
+    email: z.string().trim().email().max(200),
+    lang: z.string().trim().max(8).optional().default('fr'),
+    source: z.string().trim().max(40).optional().default('homepage'),
+  });
+
+  router.post('/newsletter/subscribe', newsletterLimiter, (req, res) => {
+    const parsed = NewsletterSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Adresse e-mail invalide.' });
+      return;
+    }
+    try {
+      const result = subscribeNewsletterEmail(
+        parsed.data.email,
+        parsed.data.lang,
+        parsed.data.source
+      );
+      res.json(result);
+    } catch {
+      res.status(500).json({ error: 'Impossible d’enregistrer votre inscription pour le moment.' });
+    }
+  });
 
   return router;
 }

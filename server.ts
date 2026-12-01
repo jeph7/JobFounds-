@@ -48,6 +48,7 @@ import {
   listAutoApplyRuns,
   listCompanies,
   listEngineDbBackups,
+  listOpenEmployerJobs,
   logAiUsage,
   logRuntimeError,
   recordSourceCall,
@@ -96,7 +97,7 @@ function getAiClient(): GoogleGenAI {
     apiKey,
     httpOptions: {
       headers: {
-        'User-Agent': 'aistudio-build',
+        'User-Agent': 'JOBFOUNDS/1.0',
       },
     },
   });
@@ -121,7 +122,7 @@ function extractGroundingSources(response: any): Array<{ title: string; uri: str
 function parseJsonFromText<T>(rawText: string | undefined): T {
   const text = (rawText ?? '').trim();
   if (!text) {
-    throw new Error('Empty response received from AI model.');
+    throw new Error('Empty response received from analysis service.');
   }
   try {
     return JSON.parse(text) as T;
@@ -144,7 +145,7 @@ function parseJsonFromText<T>(rawText: string | undefined): T {
     if (start !== -1 && end > start) {
       return JSON.parse(text.slice(start, end + 1)) as T;
     }
-    throw new Error('Failed to parse structured JSON from AI response.');
+    throw new Error('Failed to parse structured response.');
   }
 }
 
@@ -153,18 +154,18 @@ function formatApiError(err: unknown): { status: number; message: string } {
   if (raw.includes('API_KEY_INVALID') || raw.includes('403') || raw.includes('PERMISSION_DENIED')) {
     return {
       status: 403,
-      message: 'API key authorization failed. Verify GEMINI_API_KEY in Settings > Secrets.',
+      message: 'Service authorization failed. Please contact support.',
     };
   }
   if (raw.includes('429') || raw.includes('RESOURCE_EXHAUSTED')) {
     return {
       status: 429,
-      message: 'Rate limit reached on the Gemini API. Please retry shortly.',
+      message: 'Service temporarily busy. Please retry shortly.',
     };
   }
   return {
     status: 500,
-    message: raw || 'Internal server error while querying intelligence engine.',
+    message: raw || 'Internal server error while processing your request.',
   };
 }
 
@@ -354,7 +355,7 @@ export function createJobfoundsExpressApp(options: {
     return (req: AuthedRequest, res: express.Response, next: express.NextFunction) => {
       if (usesSearch && !isSourceEnabled('gemini_google_search')) {
         res.status(503).json({
-          error: 'La source Gemini Google Search est temporairement en pause ou a atteint sa limite horaire.',
+          error: 'La source de recherche web est temporairement en pause ou a atteint sa limite horaire.',
           code: 'SOURCE_PAUSED',
         });
         return;
@@ -362,7 +363,7 @@ export function createJobfoundsExpressApp(options: {
       const budget = getDailyAiUsageSummary();
       if (!budget.withinBudget) {
         res.status(429).json({
-          error: `Quota IA quotidien atteint (${budget.callsToday}/${budget.maxCallsPerDay} appels). Réessayez demain ou ajustez les limites administrateur.`,
+          error: `Quota quotidien atteint (${budget.callsToday}/${budget.maxCallsPerDay} requêtes). Réessayez demain ou ajustez les limites administrateur.`,
           code: 'AI_QUOTA_EXCEEDED',
         });
         return;
@@ -444,6 +445,119 @@ export function createJobfoundsExpressApp(options: {
         activeProviders: result.activeProviders,
         fetchedAt: new Date().toISOString(),
       });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // PUBLIC VERIFIED COMPANIES DIRECTORY (strictly real JOBFOUNDS DB companies with official HTTPS domains)
+  app.get('/api/public/companies', feedsLimiter, (_req, res) => {
+    try {
+      const blockedHosts = new Set([
+        'remotive.com',
+        'arbeitnow.com',
+        'jobicy.com',
+        'himalayas.app',
+        'adzuna.com',
+        'adzuna.fr',
+        'adzuna.co.uk',
+        'jooble.org',
+        'workingnomads.com',
+        'reliefweb.int',
+        'linkedin.com',
+        'indeed.com',
+        'glassdoor.com',
+        'greenhouse.io',
+        'boards.greenhouse.io',
+        'lever.co',
+        'ashbyhq.com',
+        'jobs.ashbyhq.com',
+        'smartrecruiters.com',
+        'jobs.smartrecruiters.com',
+        'workday.com',
+        'myworkdayjobs.com',
+        'jobfounds.com',
+        'gmail.com',
+        'yahoo.com',
+        'hotmail.com',
+        'outlook.com',
+        'example.com',
+        'localhost',
+      ]);
+
+      const extractVerifiedSite = (rawWebsite: string): { officialWebsite: string; domain: string; logoDomain: string } | null => {
+        const cleanUrl = sanitizeHttpUrl(rawWebsite);
+        if (!cleanUrl || !cleanUrl.startsWith('https://')) return null;
+        try {
+          const parsed = new URL(cleanUrl);
+          const host = parsed.hostname.replace(/^www\./i, '').toLowerCase();
+          if (!host || !host.includes('.')) return null;
+          for (const blocked of blockedHosts) {
+            if (host === blocked || host.endsWith(`.${blocked}`)) return null;
+          }
+          const stripped = host.replace(/^(about|careers|jobs)\./i, '');
+          const logoDomain = stripped.includes('.') ? stripped : host;
+          return {
+            officialWebsite: `${parsed.protocol}//${parsed.hostname}`,
+            domain: host,
+            logoDomain,
+          };
+        } catch {
+          return null;
+        }
+      };
+
+      const seenDomains = new Set<string>();
+      const seenNames = new Set<string>();
+      const verified: Array<{
+        id: string;
+        name: string;
+        officialWebsite: string;
+        domain: string;
+        logoDomain: string;
+      }> = [];
+
+      const dbCompanies = listCompanies({ limit: 60 });
+      for (const comp of dbCompanies) {
+        if (comp.verificationStatus !== 'Verified' && comp.verificationStatus !== 'Partially Verified') continue;
+        const name = clampStr(comp.officialName, 80);
+        if (!name || name.length < 2) continue;
+        const site = extractVerifiedSite(comp.officialWebsite || '');
+        if (!site) continue;
+        const nameKey = name.toLowerCase();
+        if (seenDomains.has(site.logoDomain) || seenNames.has(nameKey)) continue;
+        seenDomains.add(site.logoDomain);
+        seenNames.add(nameKey);
+        verified.push({
+          id: comp.id,
+          name,
+          officialWebsite: site.officialWebsite,
+          domain: site.domain,
+          logoDomain: site.logoDomain,
+        });
+      }
+
+      const openEmployerJobs = listOpenEmployerJobs(60);
+      for (const job of openEmployerJobs) {
+        const name = clampStr(job.companyName, 80);
+        if (!name || name.length < 2) continue;
+        const site = extractVerifiedSite(job.companyWebsite || '');
+        if (!site) continue;
+        const nameKey = name.toLowerCase();
+        if (seenDomains.has(site.logoDomain) || seenNames.has(nameKey)) continue;
+        seenDomains.add(site.logoDomain);
+        seenNames.add(nameKey);
+        verified.push({
+          id: `emp_${job.id}`,
+          name,
+          officialWebsite: site.officialWebsite,
+          domain: site.domain,
+          logoDomain: site.logoDomain,
+        });
+      }
+
+      res.json({ companies: verified });
     } catch (err) {
       const { status, message } = formatApiError(err);
       res.status(status).json({ error: message });
@@ -1648,7 +1762,7 @@ Return ONLY a valid JSON object in ${outputLang}:
       if (deepAi === true && !entitlements.canRunDeepProfileAnalysis) {
         res.status(403).json({
           error:
-            'L’analyse approfondie IA du profil professionnel est réservée au Plan Premium (25 $ / mois).',
+            'L’analyse approfondie du profil professionnel est réservée au Plan Premium (25 $ / mois).',
           code: 'PREMIUM_REQUIRED',
           requiredPlan: 'candidate_premium',
           currentPlan: entitlements.effectivePlanId,

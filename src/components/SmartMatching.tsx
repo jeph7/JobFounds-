@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
-  Bot,
   Check,
   CheckCircle2,
   ClipboardCheck,
@@ -15,7 +14,6 @@ import {
   Send,
   ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   UserCheck,
 } from 'lucide-react';
 import {
@@ -546,7 +544,7 @@ export function SmartMatching({
               {analysisLoading ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <Sparkles className="w-3.5 h-3.5 text-jf-sky" />
+                <SlidersHorizontal className="w-3.5 h-3.5 text-jf-sky" />
               )}
               <span>
                 {lang === 'fr'
@@ -573,7 +571,7 @@ export function SmartMatching({
               </div>
               <span className="text-[11px] font-mono text-slate-500">
                 {analysisReport.analyzedAt?.slice(0, 16).replace('T', ' ')}
-                {analysisReport.aiEnriched ? ' · IA Premium' : ''}
+                {analysisReport.aiEnriched ? ' · Premium' : ''}
               </span>
             </div>
 
@@ -657,7 +655,7 @@ export function SmartMatching({
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <Bot className="w-4 h-4 text-jf-blue" />
+              <SlidersHorizontal className="w-4 h-4 text-jf-blue" />
               <h2 className="text-base font-semibold text-jf-navy">
                 {lang === 'fr'
                   ? 'Recherche automatique & candidatures automatiques (Plan Premium)'

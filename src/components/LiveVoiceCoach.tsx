@@ -414,8 +414,8 @@ export function LiveVoiceCoach({
           <p className="text-xs text-slate-600 max-w-2xl">
             {L(
               lang,
-              'Échangez à l’oral en direct avec votre recruteur ou coach carrière IA. Audio bidirectionnel naturel avec interruption en temps réel et transcription automatique.',
-              'Speak directly in real time with your AI interviewer or career coach. Bidirectional voice streaming with natural barge-in and live transcription.'
+              'Échangez à l’oral en direct avec votre recruteur ou coach carrière. Audio bidirectionnel naturel avec interruption en temps réel et transcription automatique.',
+              'Speak directly in real time with your interviewer or career coach. Bidirectional voice streaming with natural barge-in and live transcription.'
             )}
           </p>
         </div>
@@ -479,7 +479,7 @@ export function LiveVoiceCoach({
 
         <label className="block space-y-1.5">
           <span className="text-xs font-medium text-slate-600">
-            {L(lang, 'Voix du coach IA', 'AI Coach Voice')}
+            {L(lang, 'Voix du coach', 'Coach Voice')}
           </span>
           <select
             value={voiceName}
@@ -521,7 +521,7 @@ export function LiveVoiceCoach({
                 {status === 'connecting'
                   ? L(lang, 'Connexion audio sécurisée…', 'Connecting live voice studio…')
                   : coachSpeaking
-                    ? L(lang, 'Le coach IA vous répond…', 'AI Coach is speaking…')
+                    ? L(lang, 'Le coach vous répond…', 'Coach is speaking…')
                     : muted
                       ? L(lang, 'Microphone coupé', 'Microphone muted')
                       : L(lang, 'À l’écoute — parlez naturellement', 'Listening — speak naturally')}
@@ -591,7 +591,7 @@ export function LiveVoiceCoach({
               >
                 <div className="font-semibold text-[11px] text-jf-blue mb-0.5">
                   {entry.speaker === 'coach'
-                    ? `${company || 'JOBFOUNDS'} — ${L(lang, 'Coach Vocal IA', 'AI Voice Coach')}`
+                    ? `${company || 'JOBFOUNDS'} — ${L(lang, 'Coach Vocal', 'Voice Coach')}`
                     : profile.fullName}
                 </div>
                 <p className="whitespace-pre-line">{entry.text}</p>

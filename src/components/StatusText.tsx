@@ -2,11 +2,11 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Compass,
   HelpCircle,
   Radar,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 import { Lang, OpportunityClassification, VerificationStatus } from '../types';
 import { t } from '../i18n';
@@ -60,7 +60,7 @@ export function ClassificationText({
   > = {
     'Confirmed Job': { color: 'text-jf-navy', Icon: CheckCircle2 },
     'Active Hiring Signal': { color: 'text-jf-blue', Icon: Radar },
-    'Potential Hiring Opportunity': { color: 'text-jf-dark', Icon: Sparkles },
+    'Potential Hiring Opportunity': { color: 'text-jf-dark', Icon: Compass },
   };
 
   const { color, Icon } = config[classification] || config['Potential Hiring Opportunity'];

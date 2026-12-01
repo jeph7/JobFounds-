@@ -17,7 +17,6 @@ import {
   Send,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Trash2,
   UserCheck,
   X,
@@ -1080,7 +1079,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                   {findingLiveContacts ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   ) : (
-                    <Sparkles className="h-3.5 w-3.5 text-[#287BC7]" />
+                    <UserCheck className="h-3.5 w-3.5 text-[#287BC7]" />
                   )}
                   Rechercher RH
                 </button>
@@ -1182,7 +1181,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                       {tailoringCv ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : canOptimizeCv ? (
-                        <Sparkles className="h-3.5 w-3.5 text-[#287BC7]" />
+                        <FileCheck2 className="h-3.5 w-3.5 text-[#287BC7]" />
                       ) : (
                         <Lock className="h-3.5 w-3.5 text-amber-600" />
                       )}
@@ -1302,12 +1301,12 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                 {generatingLetter ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : canGenerateCoverLetter ? (
-                  <Sparkles className="h-3.5 w-3.5 text-sky-300" />
+                  <FileText className="h-3.5 w-3.5 text-sky-300" />
                 ) : (
                   <Lock className="h-3.5 w-3.5 text-amber-600" />
                 )}
                 {canGenerateCoverLetter
-                  ? 'Générer avec l’IA'
+                  ? 'Générer la lettre'
                   : 'Lettre automatique (Plan Premium)'}
               </button>
             </div>
@@ -1330,7 +1329,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                 rows={7}
                 value={coverLetter}
                 onChange={(e) => setCoverLetter(e.target.value)}
-                placeholder="Cliquez sur « Générer avec l’IA » ou rédigez votre lettre de motivation personnalisée..."
+                placeholder="Cliquez sur « Générer la lettre » ou rédigez votre lettre de motivation personnalisée..."
                 className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs leading-relaxed focus:border-[#287BC7] focus:outline-none"
               />
             </div>

@@ -11,7 +11,6 @@ import {
   Lock,
   Plus,
   ShieldCheck,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
@@ -175,7 +174,7 @@ export function CvBuilder({
         setHonestGaps(res.honestGapNotes || []);
       }
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'AI CV operation failed.');
+      setAiError(err instanceof Error ? err.message : 'CV optimization failed.');
     } finally {
       setAiLoading(null);
     }
@@ -642,7 +641,7 @@ export function CvBuilder({
               {aiLoading === 'optimize' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : canOptimize ? (
-                <Sparkles className="w-3.5 h-3.5 text-blue-700" />
+                <ShieldCheck className="w-3.5 h-3.5 text-blue-700" />
               ) : (
                 <Lock className="w-3.5 h-3.5 text-amber-600" />
               )}

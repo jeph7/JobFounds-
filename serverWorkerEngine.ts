@@ -51,7 +51,7 @@ function getAiClient(): GoogleGenAI {
     apiKey,
     httpOptions: {
       headers: {
-        'User-Agent': 'aistudio-build',
+        'User-Agent': 'JOBFOUNDS/1.0',
       },
     },
   });
@@ -59,7 +59,7 @@ function getAiClient(): GoogleGenAI {
 
 function parseJsonFromText<T>(rawText: string | undefined): T {
   const text = (rawText ?? '').trim();
-  if (!text) throw new Error('Empty AI response.');
+  if (!text) throw new Error('Empty service response.');
   try {
     return JSON.parse(text) as T;
   } catch {
@@ -70,7 +70,7 @@ function parseJsonFromText<T>(rawText: string | undefined): T {
     if (firstBrace !== -1 && lastBrace > firstBrace) {
       return JSON.parse(text.slice(firstBrace, lastBrace + 1)) as T;
     }
-    throw new Error('Could not parse JSON from AI output.');
+    throw new Error('Could not parse JSON from service output.');
   }
 }
 
@@ -120,12 +120,12 @@ export async function scanCompanySignals(
   const company = getCompanyById(companyId);
   if (!company) throw new Error(`Company ${companyId} not found.`);
   if (!isSourceEnabled('gemini_google_search')) {
-    throw new Error('Source gemini_google_search is paused or rate-limited.');
+    throw new Error('Web search source is currently paused or rate-limited.');
   }
   const budget = getDailyAiUsageSummary();
   if (!budget.withinBudget) {
     throw new Error(
-      `Daily AI quota limit reached (${budget.callsToday}/${budget.maxCallsPerDay} calls, $${budget.estimatedCostUsdToday}/$${budget.maxCostUsdPerDay}).`
+      `Daily request quota reached (${budget.callsToday}/${budget.maxCallsPerDay} calls, $${budget.estimatedCostUsdToday}/$${budget.maxCostUsdPerDay}).`
     );
   }
 
@@ -287,11 +287,11 @@ export async function discoverVerifiedHrContacts(
   const company = getCompanyById(companyId);
   if (!company) throw new Error(`Company ${companyId} not found.`);
   if (!isSourceEnabled('gemini_google_search')) {
-    throw new Error('Source gemini_google_search is paused or rate-limited.');
+    throw new Error('Web search source is currently paused or rate-limited.');
   }
   const budget = getDailyAiUsageSummary();
   if (!budget.withinBudget) {
-    throw new Error('Daily AI quota reached.');
+    throw new Error('Daily request quota reached.');
   }
 
   const mxResult = await verifyCorporateDomainMx(company.domain);
@@ -875,7 +875,7 @@ function buildBrandedEmailHtml(params: { subject: string; text: string; actionUr
       <tr>
         <td style="background:#06132F;padding:20px 24px;color:#FFFFFF;">
           <div style="font-size:18px;font-weight:700;letter-spacing:0.5px;">JOBFOUNDS</div>
-          <div style="font-size:12px;color:#A9D8F5;margin-top:4px;">Global AI Career &amp; Recruitment Intelligence</div>
+          <div style="font-size:12px;color:#A9D8F5;margin-top:4px;">Global Career &amp; Recruitment Platform</div>
         </td>
       </tr>
       <tr>
@@ -1549,11 +1549,11 @@ export async function discoverCompaniesMultiCountry(params: {
     throw new Error('At least one country is required for multi-country company discovery.');
   }
   if (!isSourceEnabled('gemini_google_search')) {
-    throw new Error('Gemini Google Search source is currently paused or rate-limited.');
+    throw new Error('Web search source is currently paused or rate-limited.');
   }
   const budget = getDailyAiUsageSummary();
   if (!budget.withinBudget) {
-    throw new Error(`Daily AI budget reached (${budget.callsToday}/${budget.maxCallsPerDay} calls).`);
+    throw new Error(`Daily request budget reached (${budget.callsToday}/${budget.maxCallsPerDay} calls).`);
   }
 
   const ai = getAiClient();

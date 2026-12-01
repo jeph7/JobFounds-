@@ -1269,6 +1269,18 @@ export async function downloadAdminSqliteBackup(filename: string): Promise<void>
 // =============================================================================
 // DIRECT EMPLOYER JOB POSTINGS (EMAIL/PASSWORD + GOOGLE ACCOUNTS)
 // =============================================================================
+export interface PublicVerifiedCompany {
+  id: string;
+  name: string;
+  officialWebsite: string;
+  domain: string;
+  logoDomain: string;
+}
+
+export function fetchPublicVerifiedCompanies() {
+  return requestJson<{ companies: PublicVerifiedCompany[] }>('GET', '/api/public/companies');
+}
+
 export function fetchServerEmployerJobs(limit = 100) {
   return requestJson<{ jobs: import('../types').CompanyJobDoc[] }>(
     'GET',
@@ -1499,4 +1511,13 @@ export function runAutoApplyNowApi(payload?: {
     settings: AutoApplySettingsView;
   }>('POST', '/api/auto-apply/run', payload ?? {});
 }
+
+export function subscribeNewsletter(email: string, lang: string, source = 'homepage') {
+  return requestJson<{
+    subscribed: boolean;
+    alreadySubscribed: boolean;
+    email: string;
+  }>('POST', '/api/newsletter/subscribe', { email, lang, source });
+}
+
 

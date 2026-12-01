@@ -414,7 +414,7 @@ export function RecruiterHub({
               }`}
             >
               <Search className="w-3.5 h-3.5" />
-              <span>{lang === 'fr' ? 'Annuaire RH IA' : 'HR Finder'}</span>
+              <span>{lang === 'fr' ? 'Annuaire RH' : 'HR Finder'}</span>
             </button>
             <button
               type="button"
@@ -476,8 +476,8 @@ export function RecruiterHub({
               onChange={(e) => setFinderCompany(e.target.value)}
               placeholder={
                 lang === 'fr'
-                  ? 'Nom de l’entreprise (ex. Qonto, Mistral AI, ABB…)'
-                  : 'Company name (e.g. Qonto, Mistral AI, ABB…)'
+                  ? 'Nom de l’entreprise (ex. Qonto, Doctolib, ABB…)'
+                  : 'Company name (e.g. Qonto, Doctolib, ABB…)'
               }
               className="md:col-span-4 px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
             />

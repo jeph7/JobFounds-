@@ -327,7 +327,7 @@ function getAiClientOrNull(): GoogleGenAI | null {
     apiKey,
     httpOptions: {
       headers: {
-        'User-Agent': 'aistudio-build',
+        'User-Agent': 'JOBFOUNDS/1.0',
       },
     },
   });

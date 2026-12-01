@@ -362,7 +362,7 @@ export function WatchlistAlerts({
                 type="text"
                 value={prefSectors}
                 onChange={(e) => setPrefSectors(e.target.value)}
-                placeholder="FinTech, IA, Énergie…"
+                placeholder="FinTech, Cloud, Énergie…"
                 className="w-full px-3 py-2 bg-white text-jf-navy rounded-lg"
               />
             </label>
@@ -673,11 +673,11 @@ export function WatchlistAlerts({
                 placeholder={
                   kind === 'company'
                     ? lang === 'fr'
-                      ? 'Ex. Mistral AI, Verkor, Climeworks…'
-                      : 'e.g. Mistral AI, Verkor, Climeworks…'
+                      ? 'Ex. Doctolib, Verkor, Climeworks…'
+                      : 'e.g. Doctolib, Verkor, Climeworks…'
                     : lang === 'fr'
-                      ? 'Ex. Senior Product Manager IA'
-                      : 'e.g. Senior AI Product Manager'
+                      ? 'Ex. Senior Product Manager'
+                      : 'e.g. Senior Product Manager'
                 }
                 className="lg:col-span-4 px-3 py-2 text-xs border border-jf-border rounded-lg"
               />

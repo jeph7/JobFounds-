@@ -241,7 +241,7 @@ export function attachLiveVoiceBridge(
           const message =
             err instanceof Error
               ? err.message
-              : 'Failed to initialize Gemini Live voice session.';
+              : 'Failed to initialize live voice session.';
           safeSend(clientWs, { error: message });
           try {
             clientWs.close(1011, 'Init error');

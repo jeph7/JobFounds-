@@ -1846,16 +1846,16 @@ export default function App() {
           </Suspense>
         </main>
 
-        <footer className="border-t border-jf-dark bg-jf-navy text-jf-sky px-4 sm:px-8 py-5 text-xs flex flex-wrap items-center justify-between gap-4">
+        <footer className="gop-footer-top bg-[#0B1220] text-white/80 px-4 sm:px-8 py-5 text-xs flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
-            <div className="bg-white rounded-md px-2.5 py-1 inline-flex items-center shrink-0">
-              <BrandLogo size="sm" className="h-5" />
-            </div>
-            <span className="text-white/90">
-              © {new Date().getFullYear()} JOBFOUNDS — Global AI Career & Recruitment Intelligence Platform
+            <span className="font-display font-extrabold text-sm tracking-tight text-white">
+              JOB<span className="bg-gradient-to-r from-[#60A5FA] to-[#A5B4FC] bg-clip-text text-transparent">FOUNDS</span>
+            </span>
+            <span className="text-white/75">
+              © {new Date().getFullYear()} JOBFOUNDS — Global Career & Recruitment Platform
             </span>
           </div>
-          <span className="text-jf-sky/90">{tr.slogan}</span>
+          <span className="text-white/60">{tr.slogan}</span>
         </footer>
       </div>
 

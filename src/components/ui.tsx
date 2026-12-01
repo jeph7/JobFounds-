@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 
-export const OFFICIAL_LOGO_URL = '/assets/aistudio/image_f81c99a6.png';
+export const OFFICIAL_LOGO_URL = '/assets/jobfounds-logo.png';
 
 /**
  * Displays the official JOBFOUNDS logo without altering its graphic proportions or colors.
@@ -20,8 +20,8 @@ export function BrandLogo({
 
   if (failed) {
     return (
-      <span className={`font-display font-bold tracking-tight text-jf-navy whitespace-nowrap ${className}`}>
-        JOB<span className="text-jf-blue">FOUNDS</span>
+      <span className={`font-display font-extrabold tracking-tight text-[#0B1220] whitespace-nowrap ${className}`}>
+        JOB<span className="gop-grad-text">FOUNDS</span>
       </span>
     );
   }
@@ -38,7 +38,7 @@ export function BrandLogo({
 }
 
 /**
- * Standardized surface card following JOBFOUNDS single-elevation depth & Ice-Blue hairline borders.
+ * Standardized surface card following exact crisp white/pale-blue elevation & hairline borders.
  */
 export function JfCard({
   children,
@@ -51,16 +51,16 @@ export function JfCard({
 }) {
   const toneClass =
     tone === 'navy'
-      ? 'bg-jf-navy text-white border border-jf-dark'
+      ? 'bg-[#0B1220] text-white border border-white/10'
       : tone === 'soft'
-        ? 'bg-jf-soft/45 text-jf-navy border border-jf-sky/70'
-        : 'bg-white text-jf-navy border border-jf-border';
+        ? 'bg-[#F6F9FE] text-[#0B1220] border border-[#DCE7FF]'
+        : 'bg-white text-[#0B1220] border border-[#E4E9F2] shadow-[var(--jf-card-sh)]';
 
-  return <section className={`rounded-xl ${toneClass} ${className}`}>{children}</section>;
+  return <section className={`rounded-[20px] ${toneClass} ${className}`}>{children}</section>;
 }
 
 /**
- * Standardized horizontal progress / compatibility indicator strictly in Interactive Blue & Sky Blue.
+ * Standardized horizontal progress / compatibility indicator in royal-blue to indigo-violet gradient.
  */
 export function JfProgressBar({
   value,
@@ -74,13 +74,13 @@ export function JfProgressBar({
   const pct = Math.min(100, Math.max(0, (value / max) * 100));
   const barClass =
     emphasis === 'primary'
-      ? 'bg-jf-blue'
+      ? 'bg-gradient-to-r from-[#2563EB] to-[#4F46E5]'
       : emphasis === 'secondary'
-        ? 'bg-jf-dark'
-        : 'bg-jf-sky';
+        ? 'bg-[#1D4ED8]'
+        : 'bg-[#93B4FD]';
 
   return (
-    <div className="w-full h-1.5 bg-jf-soft rounded-full overflow-hidden">
+    <div className="w-full h-1.5 bg-[#EEF4FF] rounded-full overflow-hidden">
       <div
         className={`h-full rounded-full transition-all duration-200 ${barClass}`}
         style={{ width: `${pct}%` }}
@@ -90,7 +90,7 @@ export function JfProgressBar({
 }
 
 /**
- * Unified alert/notice callout strictly within the Deep Navy & Soft Blue identity (zero red/orange/yellow).
+ * Unified alert/notice callout calibrated to the pale-blue & royal-indigo visual system.
  */
 export function JfNotice({
   children,
@@ -103,11 +103,11 @@ export function JfNotice({
 }) {
   const style =
     tone === 'alert'
-      ? 'bg-jf-soft/75 border-jf-dark/35 text-jf-navy font-medium'
-      : 'bg-jf-ice border-jf-border text-slate-700';
+      ? 'bg-[#EEF4FF] border-[#DCE7FF] text-[#0B1220] font-medium'
+      : 'bg-[#F6F9FE] border-[#E4E9F2] text-[#4A5568]';
 
   return (
-    <div role={tone === 'alert' ? 'alert' : 'status'} className={`p-4 border rounded-lg text-sm ${style} ${className}`}>
+    <div role={tone === 'alert' ? 'alert' : 'status'} className={`p-4 border rounded-[14px] text-sm ${style} ${className}`}>
       {children}
     </div>
   );

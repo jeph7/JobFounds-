@@ -4,7 +4,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Loader2,
-  Sparkles,
   X,
 } from 'lucide-react';
 import { CandidateProfile, ContractType, CvDocument, Lang, WorkMode } from '../types';
@@ -749,7 +748,7 @@ export function ProfileOnboardingWizard({
                   type="text"
                   value={(profile.interests || []).join(', ')}
                   onChange={(e) => patchProfile({ interests: parseCsvList(e.target.value) })}
-                  placeholder={L(lang, 'Ex. IA appliquée, Transition énergétique, FinTech…', 'e.g. Applied AI, CleanTech, FinTech…')}
+                  placeholder={L(lang, 'Ex. Produit, Transition énergétique, FinTech…', 'e.g. Product, CleanTech, FinTech…')}
                   className="w-full px-3 py-2 text-xs border border-jf-border rounded-lg"
                 />
               </div>
@@ -832,7 +831,7 @@ export function ProfileOnboardingWizard({
               {analyzing ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
               ) : (
-                <Sparkles className="w-3.5 h-3.5" />
+                <CheckCircle2 className="w-3.5 h-3.5" />
               )}
               <span>
                 {analyzing

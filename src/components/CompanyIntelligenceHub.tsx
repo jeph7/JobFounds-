@@ -652,7 +652,7 @@ export function CompanyIntelligenceHub({
                 required
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder="Ex. Stripe, Mistral AI, Linear…"
+                placeholder="Ex. Stripe, Doctolib, Linear…"
                 className="w-full px-3 py-2 bg-white text-jf-navy rounded-lg"
               />
             </label>

@@ -1042,7 +1042,7 @@ export function AdminDashboard({
             icon: Radar,
           },
           {
-            label: lang === 'fr' ? 'Notifs / Coût IA Jour' : 'Notifs / AI Cost Today',
+            label: lang === 'fr' ? 'Notifs / Coût Moteur Jour' : 'Notifs / Engine Cost Today',
             value: m
               ? `${m.notificationsSent} · $${m.aiUsage.estimatedCostUsdToday.toFixed(3)}`
               : '—',
@@ -1076,7 +1076,7 @@ export function AdminDashboard({
                 ['signals', `${lang === 'fr' ? 'Signaux' : 'Signals'} (${engineData?.signals.length ?? 0})`],
                 ['contacts', `${lang === 'fr' ? 'Contacts RH' : 'HR Contacts'} (${engineData?.contacts.length ?? 0})`],
                 ['cloud', `${lang === 'fr' ? 'Offres Employeurs' : 'Employer Jobs'} (${allJobs.length})`],
-                ['engine', lang === 'fr' ? 'Sources & IA' : 'Sources & AI'],
+                ['engine', lang === 'fr' ? 'Sources & Moteur' : 'Sources & Engine'],
                 ['jobs_logs', `${lang === 'fr' ? 'Tâches & Audit' : 'Queue & Audit'} (${engineData?.backgroundJobs.length ?? 0})`],
                 ['deploy', lang === 'fr' ? 'Hostinger' : 'Hostinger'],
               ] as Array<[AdminSubTab, string]>
@@ -1698,8 +1698,8 @@ export function AdminDashboard({
                 <div className="space-y-1">
                   <div className="font-semibold text-jf-navy">
                     {lang === 'fr'
-                      ? 'Consommation IA quotidienne & garde-fous de coût'
-                      : 'Daily AI Usage & Cost Safeguards'}
+                      ? 'Consommation moteur quotidienne & garde-fous'
+                      : 'Daily Engine Usage & Cost Safeguards'}
                   </div>
                   <div className="text-slate-600 font-mono">
                     {m.aiUsage.callsToday} / {m.aiUsage.maxCallsPerDay} calls ·{' '}

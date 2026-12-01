@@ -856,6 +856,13 @@ export function getEngineDb(): DatabaseSync {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_runtime_errors_created ON runtime_error_logs(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS newsletter_subscribers (
+      email TEXT PRIMARY KEY,
+      lang TEXT NOT NULL DEFAULT 'fr',
+      source TEXT NOT NULL DEFAULT 'homepage',
+      created_at TEXT NOT NULL
+    );
   `);
 
   // Safe idempotent migration for account_directory if created with earlier draft columns
@@ -932,7 +939,7 @@ export function getEngineDb(): DatabaseSync {
     { id: 'reliefweb_api', name: 'ReliefWeb UN OCHA v2 Global Jobs (requires RELIEFWEB_APPNAME)', category: 'job_feed', rateLimitPerHour: 300 },
     { id: 'adzuna_api', name: 'Adzuna Global Multi-Sector Job API', category: 'job_feed', rateLimitPerHour: 240 },
     { id: 'jooble_api', name: 'Jooble International Multi-Sector API', category: 'job_feed', rateLimitPerHour: 240 },
-    { id: 'gemini_google_search', name: 'Gemini + Google Search Grounding', category: 'ai_search', rateLimitPerHour: 100 },
+    { id: 'gemini_google_search', name: 'Official Web Search & Signal Indexing', category: 'ai_search', rateLimitPerHour: 100 },
     { id: 'dns_mx_verifier', name: 'DNS MX Corporate Domain Verifier', category: 'verification', rateLimitPerHour: 240 },
     { id: 'gmail_api', name: 'Gmail Read-Only Recruiter Reply Sync', category: 'verification', rateLimitPerHour: 120 },
     { id: 'resend_email', name: 'Transactional Email Relay (Resend)', category: 'notification', rateLimitPerHour: 100 },
@@ -948,6 +955,9 @@ export function getEngineDb(): DatabaseSync {
   }
   db.prepare(
     "UPDATE source_configs SET rate_limit_per_hour = 300 WHERE category = 'job_feed' AND rate_limit_per_hour < 300"
+  ).run();
+  db.prepare(
+    "UPDATE source_configs SET name = 'Official Web Search & Signal Indexing' WHERE id = 'gemini_google_search' AND name LIKE '%Gemini%'"
   ).run();
 
   dbInstance = db;
@@ -5002,6 +5012,29 @@ export function applyInboundRecruiterReplyToSubmission(params: {
     updatedAt: now,
   };
 }
+
+export function subscribeNewsletterEmail(
+  rawEmail: string,
+  lang = 'fr',
+  source = 'homepage'
+): { subscribed: boolean; alreadySubscribed: boolean; email: string } {
+  const email = rawEmail.trim().toLowerCase();
+  const safeLang = clampStr(lang, 8) || 'fr';
+  const safeSource = clampStr(source, 40) || 'homepage';
+  const db = getEngineDb();
+  const existing = db
+    .prepare('SELECT email FROM newsletter_subscribers WHERE email = ? LIMIT 1')
+    .get(email) as { email?: string } | undefined;
+  if (existing?.email) {
+    return { subscribed: true, alreadySubscribed: true, email };
+  }
+  db.prepare(
+    `INSERT INTO newsletter_subscribers (email, lang, source, created_at)
+     VALUES (?, ?, ?, ?)`
+  ).run(email, safeLang, safeSource, new Date().toISOString());
+  return { subscribed: true, alreadySubscribed: false, email };
+}
+
 
 
 

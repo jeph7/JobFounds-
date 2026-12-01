@@ -1,76 +1,85 @@
 @import "tailwindcss";
 
 :root {
-  /* JOBFOUNDS Official Visual Identity Tokens */
-  --jf-deep-navy: #06132F;
-  --jf-dark-blue: #102B52;
-  --jf-interactive-blue: #287BC7;
-  --jf-interactive-blue-hover: #1E65A7;
-  --jf-sky-blue: #A9D8F5;
-  --jf-soft-blue: #D5EBFA;
-  --jf-ice-white: #F4F8FC;
+  /* JOBFOUNDS Design Tokens aligned to Reference SaaS Aesthetic */
+  --jf-deep-navy: #0B1220;
+  --jf-dark-blue: #1C2534;
+  --jf-interactive-blue: #2563EB;
+  --jf-interactive-blue-hover: #1D4ED8;
+  --jf-violet: #4F46E5;
+  --jf-sky-blue: #DCE7FF;
+  --jf-soft-blue: #EEF4FF;
+  --jf-ice-white: #F6F9FE;
   --jf-white: #FFFFFF;
-  --jf-border: #D5E4F2;
-  --jf-border-strong: #B3CBE2;
-  --jf-text-primary: #06132F;
-  --jf-text-secondary: #1F385C;
-  --jf-text-muted: #556E91;
+  --jf-border: #E4E9F2;
+  --jf-border-strong: #CBD5E1;
+  --jf-text-primary: #0B1220;
+  --jf-text-secondary: #4A5568;
+  --jf-text-muted: #7C899C;
+  --jf-green: #0E9F6E;
+  --jf-grad: linear-gradient(135deg, #2563EB 0%, #4F46E5 100%);
+  --jf-card-sh: 0 1px 1px rgba(11, 18, 32, 0.04), 0 4px 8px -2px rgba(11, 18, 32, 0.06), 0 16px 32px -12px rgba(11, 18, 32, 0.13);
+  --jf-lift-sh: 0 1px 2px rgba(11, 18, 32, 0.05), 0 8px 16px -4px rgba(11, 18, 32, 0.09), 0 28px 56px -16px rgba(11, 18, 32, 0.20);
+  --jf-hero-sh: 0 1px 2px rgba(11, 18, 32, 0.04), 0 10px 20px -6px rgba(11, 18, 32, 0.09), 0 40px 80px -28px rgba(11, 18, 32, 0.28);
+  --jf-drop-sh: 0 2px 4px rgba(11, 18, 32, 0.04), 0 20px 44px -14px rgba(11, 18, 32, 0.24);
 }
 
 @theme {
-  /* Official Typography */
-  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "Manrope", ui-sans-serif, system-ui, sans-serif;
+  /* Typography */
+  --font-display: "Manrope", "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", "Manrope", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
 
-  /* Named JOBFOUNDS Brand Tokens */
-  --color-jf-navy: #06132F;
-  --color-jf-dark: #102B52;
-  --color-jf-blue: #287BC7;
-  --color-jf-blue-hover: #1E65A7;
-  --color-jf-sky: #A9D8F5;
-  --color-jf-soft: #D5EBFA;
-  --color-jf-ice: #F4F8FC;
-  --color-jf-border: #D5E4F2;
+  /* Named JOBFOUNDS Tokens */
+  --color-jf-navy: #0B1220;
+  --color-jf-dark: #1C2534;
+  --color-jf-blue: #2563EB;
+  --color-jf-blue-hover: #1D4ED8;
+  --color-jf-violet: #4F46E5;
+  --color-jf-sky: #DCE7FF;
+  --color-jf-soft: #EEF4FF;
+  --color-jf-ice: #F6F9FE;
+  --color-jf-border: #E4E9F2;
 
-  /* Calibrate Tailwind slate & blue scales strictly to the JOBFOUNDS Navy + Sky Blue palette */
-  --color-slate-50: #F4F8FC;
-  --color-slate-100: #E8F2FA;
-  --color-slate-200: #D5E4F2;
-  --color-slate-300: #B3CBE2;
-  --color-slate-400: #7B95B5;
-  --color-slate-500: #556E91;
-  --color-slate-600: #365075;
-  --color-slate-700: #1D375C;
-  --color-slate-800: #102B52;
-  --color-slate-900: #06132F;
-  --color-slate-950: #040D21;
+  /* Calibrated Cool Neutrals & Royal-Indigo Blues */
+  --color-slate-50: #F6F9FE;
+  --color-slate-100: #F0F4FA;
+  --color-slate-200: #E4E9F2;
+  --color-slate-300: #CBD5E1;
+  --color-slate-400: #94A3B8;
+  --color-slate-500: #7C899C;
+  --color-slate-600: #4A5568;
+  --color-slate-700: #2D3748;
+  --color-slate-800: #1C2534;
+  --color-slate-900: #0B1220;
+  --color-slate-950: #060B14;
 
-  --color-blue-50: #EAF4FD;
-  --color-blue-100: #D5EBFA;
-  --color-blue-200: #A9D8F5;
-  --color-blue-300: #7BC0EC;
-  --color-blue-400: #4EA3DF;
-  --color-blue-500: #338BD4;
-  --color-blue-600: #287BC7;
-  --color-blue-700: #287BC7;
-  --color-blue-800: #1E65A7;
-  --color-blue-900: #102B52;
-  --color-blue-950: #06132F;
+  --color-blue-50: #EEF4FF;
+  --color-blue-100: #DCE7FF;
+  --color-blue-200: #BBD0FF;
+  --color-blue-300: #93B4FD;
+  --color-blue-400: #60A5FA;
+  --color-blue-500: #3B82F6;
+  --color-blue-600: #2563EB;
+  --color-blue-700: #1D4ED8;
+  --color-blue-800: #1E40AF;
+  --color-blue-900: #1E3A8A;
+  --color-blue-950: #0B1220;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
-    background-color: var(--jf-ice-white);
+    background-color: var(--jf-white);
     color: var(--jf-text-primary);
     scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
   }
 
   h1, h2, h3, .font-display {
     font-family: var(--font-display);
     text-wrap: balance;
-    letter-spacing: -0.015em;
+    letter-spacing: -0.025em;
   }
 
   .tabular-nums {
@@ -82,11 +91,193 @@
   }
 }
 
+@layer components {
+  .gop-grad-text {
+    background: var(--jf-grad);
+    -webkit-background-clip: text;
+    background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+
+  .gop-grad-btn {
+    background: var(--jf-grad);
+    color: #FFFFFF;
+    box-shadow: 0 8px 24px -6px rgba(37, 99, 235, 0.5);
+    transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.16s ease, opacity 0.16s ease;
+  }
+
+  .gop-grad-btn:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 14px 32px -8px rgba(37, 99, 235, 0.6);
+  }
+
+  .gop-grad-btn:active {
+    transform: translateY(0);
+  }
+
+  .gop-card {
+    background: #FFFFFF;
+    border: 1px solid var(--jf-border);
+    box-shadow: var(--jf-card-sh);
+    transition: transform 0.22s cubic-bezier(0.2, 0.7, 0.2, 1), box-shadow 0.22s ease, border-color 0.22s ease;
+  }
+
+  .gop-card-lift:hover {
+    transform: translateY(-4px);
+    box-shadow: var(--jf-lift-sh);
+    border-color: var(--jf-sky-blue);
+  }
+
+  .gop-hero-mesh {
+    background:
+      radial-gradient(44% 38% at 6% -6%, rgba(37, 99, 235, 0.24), transparent 64%),
+      radial-gradient(40% 34% at 26% 6%, rgba(99, 102, 241, 0.18), transparent 62%),
+      radial-gradient(46% 40% at 94% -4%, rgba(79, 70, 229, 0.22), transparent 64%),
+      radial-gradient(34% 30% at 72% 10%, rgba(14, 165, 233, 0.15), transparent 62%),
+      radial-gradient(60% 46% at 50% 105%, rgba(37, 99, 235, 0.10), transparent 72%);
+  }
+
+  .gop-hiw-mesh {
+    background:
+      radial-gradient(44% 38% at 6% 32%, rgba(37, 99, 235, 0.16), transparent 64%),
+      radial-gradient(40% 34% at 26% 44%, rgba(99, 102, 241, 0.12), transparent 62%),
+      radial-gradient(46% 40% at 94% 36%, rgba(79, 70, 229, 0.15), transparent 64%),
+      radial-gradient(34% 30% at 72% 48%, rgba(14, 165, 233, 0.10), transparent 62%);
+  }
+
+  .gop-scard {
+    position: relative;
+    background: #FFFFFF;
+    border: 1px solid var(--jf-border);
+    border-radius: 22px;
+    box-shadow: var(--jf-hero-sh);
+  }
+
+  .gop-scard::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border-radius: 22px;
+    padding: 1px;
+    background: linear-gradient(135deg, rgba(37, 99, 235, 0.45), rgba(79, 70, 229, 0.12) 45%, transparent 72%);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  .gop-pcard-featured {
+    position: relative;
+    background: #FFFFFF;
+    border: 1px solid var(--jf-border);
+    border-radius: 22px;
+    box-shadow: 0 26px 60px -22px rgba(11, 18, 32, 0.26);
+  }
+
+  .gop-pcard-featured::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border-radius: 22px;
+    padding: 1.5px;
+    background: var(--jf-grad);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  .gop-nlx-card {
+    position: relative;
+    background: #0B1220;
+    border-radius: 24px;
+    overflow: hidden;
+  }
+
+  .gop-nlx-card::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background:
+      radial-gradient(52% 120% at 8% 0%, rgba(37, 99, 235, 0.55), transparent 62%),
+      radial-gradient(46% 110% at 92% 100%, rgba(79, 70, 229, 0.45), transparent 62%);
+  }
+
+  .gop-footer-top {
+    position: relative;
+  }
+
+  .gop-footer-top::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 1px;
+    background: var(--jf-grad);
+  }
+
+  /* Seamless Horizontal Verified Company Logo Strip */
+  .jf-marquee-viewport {
+    position: relative;
+    overflow: hidden;
+    width: 100%;
+    -webkit-mask-image: linear-gradient(to right, transparent 0%, #000 7%, #000 93%, transparent 100%);
+    mask-image: linear-gradient(to right, transparent 0%, #000 7%, #000 93%, transparent 100%);
+  }
+
+  .jf-marquee-track {
+    display: flex;
+    align-items: center;
+    width: max-content;
+    will-change: transform;
+    animation: jf-logo-marquee 48s linear infinite;
+  }
+
+  .jf-marquee-viewport:hover .jf-marquee-track,
+  .jf-marquee-viewport:focus-within .jf-marquee-track {
+    animation-play-state: paused;
+  }
+}
+
+@keyframes jf-logo-marquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@media (max-width: 640px) {
+  .jf-marquee-track {
+    animation-duration: 32s;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+
+  .jf-marquee-viewport {
+    overflow-x: auto;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+
+  .jf-marquee-track {
+    animation: none !important;
+    width: auto;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+
+  .jf-marquee-clone {
+    display: none !important;
   }
 }
