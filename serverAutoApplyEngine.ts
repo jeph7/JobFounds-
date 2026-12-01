@@ -3,6 +3,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 import {
   type AutoApplyRunRecord,
   type AutoApplySettingsRecord,
+  buildExcludedCompanyMatcher,
   createAutoApplyRun,
   createNotification,
   getAutoApplySettings,
@@ -924,12 +925,14 @@ export async function runCandidateAutoApplyBatch(params: {
   const resendReady = getResendConfigStatus().ready;
 
   // 1. Gather ALL real active offers across all integrated channels (no arbitrary 5/10 limit)
+  const isCompanyExcluded = buildExcludedCompanyMatcher(params.authUser.uid);
   const offers: NormalizedCandidateOffer[] = [];
   const seenKeys = new Set<string>();
 
   // 1A. Open JOBFOUNDS direct employer jobs (can be transmitted directly with real DB proof)
   const directJobs = listOpenEmployerJobs(200);
   for (const job of directJobs) {
+    if (isCompanyExcluded(job.companyName, job.companyWebsite)) continue;
     if (detectScamRedFlags(`${job.title} ${job.description}`).length > 0) continue;
     const key = `${job.companyName.toLowerCase().trim()}::${job.title.toLowerCase().trim()}`;
     if (seenKeys.has(key)) continue;
@@ -973,6 +976,7 @@ export async function runCandidateAutoApplyBatch(params: {
   for (const aj of atsJobs) {
     const company = companyMap.get(aj.companyId);
     if (!company) continue;
+    if (isCompanyExcluded(company.officialName, company.officialWebsite || aj.url)) continue;
     const officialUrl = sanitizeHttpUrl(aj.url) || sanitizeHttpUrl(company.careersUrl);
     if (!officialUrl) continue;
     const key = `${company.officialName.toLowerCase().trim()}::${aj.title.toLowerCase().trim()}`;
@@ -1014,6 +1018,7 @@ export async function runCandidateAutoApplyBatch(params: {
       });
       for (const fj of feedRes.jobs) {
         if (!fj.sourceUrl) continue;
+        if (isCompanyExcluded(fj.company, fj.sourceUrl)) continue;
         const key = `${fj.company.toLowerCase().trim()}::${fj.title.toLowerCase().trim()}`;
         if (seenKeys.has(key)) continue;
         seenKeys.add(key);

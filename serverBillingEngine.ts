@@ -7,6 +7,7 @@ import {
   type PlanQuotaConfigRecord,
   countUserApplicationsInCurrentMonth,
   countUserInterviewsInCurrentMonth,
+  countUserMonthlyUsageMetrics,
   getAllPlanQuotaConfigs,
   getBillingSubscription,
   getBillingSubscriptionByCustomerId,
@@ -122,12 +123,21 @@ export interface BillingPlanView {
 
 export interface UserQuotaSnapshot {
   planId: BillingPlanId;
+  monthlySearchesLimit: number; // -1 = unlimited
   monthlyManualLimit: number; // -1 = unlimited
   monthlyAutoLimit: number; // 0 = disabled, -1 = unlimited
+  maxActiveCampaigns: number; // -1 = unlimited
+  maxTargetCompanies: number; // -1 = unlimited
+  monthlyCvGenerationsLimit: number; // -1 = unlimited
+  monthlyCoverLettersLimit: number; // -1 = unlimited
+  monthlyAiActionsLimit: number; // -1 = unlimited
   monthlyInterviewLimit: number; // -1 = unlimited
+  usedSearchesThisMonth: number;
   usedManualThisMonth: number;
   usedAutoThisMonth: number;
   usedTotalThisMonth: number;
+  activeCampaignsCount: number;
+  usedAiActionsThisMonth: number;
   remainingManual: number | null; // null = unlimited
   remainingAuto: number | null; // null = unlimited
   usedInterviewsThisMonth: number;
@@ -221,16 +231,28 @@ export function buildUserQuotaSnapshot(
     ? countUserApplicationsInCurrentMonth(uid)
     : { total: 0, manual: 0, auto: 0 };
   const interviewsUsed = uid ? countUserInterviewsInCurrentMonth(uid) : 0;
+  const extraUsage = uid
+    ? countUserMonthlyUsageMetrics(uid)
+    : { searchesThisMonth: 0, aiActionsThisMonth: 0, activeCampaigns: 0 };
 
   if (isAdmin) {
     return {
       planId: effectivePlanId,
+      monthlySearchesLimit: -1,
       monthlyManualLimit: -1,
       monthlyAutoLimit: -1,
+      maxActiveCampaigns: -1,
+      maxTargetCompanies: -1,
+      monthlyCvGenerationsLimit: -1,
+      monthlyCoverLettersLimit: -1,
+      monthlyAiActionsLimit: -1,
       monthlyInterviewLimit: -1,
+      usedSearchesThisMonth: extraUsage.searchesThisMonth,
       usedManualThisMonth: usage.manual,
       usedAutoThisMonth: usage.auto,
       usedTotalThisMonth: usage.total,
+      activeCampaignsCount: extraUsage.activeCampaigns,
+      usedAiActionsThisMonth: extraUsage.aiActionsThisMonth,
       remainingManual: null,
       remainingAuto: null,
       usedInterviewsThisMonth: interviewsUsed,
@@ -254,12 +276,21 @@ export function buildUserQuotaSnapshot(
 
   return {
     planId: effectivePlanId,
+    monthlySearchesLimit: config.monthlySearches,
     monthlyManualLimit: config.monthlyManualApplications,
     monthlyAutoLimit: config.monthlyAutoApplications,
+    maxActiveCampaigns: config.maxActiveCampaigns,
+    maxTargetCompanies: config.maxTargetCompanies,
+    monthlyCvGenerationsLimit: config.monthlyCvGenerations,
+    monthlyCoverLettersLimit: config.monthlyCoverLetters,
+    monthlyAiActionsLimit: config.monthlyAiActions,
     monthlyInterviewLimit: config.monthlyInterviewSimulations,
+    usedSearchesThisMonth: extraUsage.searchesThisMonth,
     usedManualThisMonth: usage.manual,
     usedAutoThisMonth: usage.auto,
     usedTotalThisMonth: usage.total,
+    activeCampaignsCount: extraUsage.activeCampaigns,
+    usedAiActionsThisMonth: extraUsage.aiActionsThisMonth,
     remainingManual,
     remainingAuto,
     usedInterviewsThisMonth: interviewsUsed,
@@ -835,10 +866,22 @@ export function createBillingRouter(): express.Router {
     const updated = updatePlanQuotaConfig(
       planId,
       {
+        monthlySearches:
+          body.monthlySearches !== undefined ? Number(body.monthlySearches) : undefined,
         monthlyManualApplications:
           body.monthlyManualApplications !== undefined ? Number(body.monthlyManualApplications) : undefined,
         monthlyAutoApplications:
           body.monthlyAutoApplications !== undefined ? Number(body.monthlyAutoApplications) : undefined,
+        maxActiveCampaigns:
+          body.maxActiveCampaigns !== undefined ? Number(body.maxActiveCampaigns) : undefined,
+        maxTargetCompanies:
+          body.maxTargetCompanies !== undefined ? Number(body.maxTargetCompanies) : undefined,
+        monthlyCvGenerations:
+          body.monthlyCvGenerations !== undefined ? Number(body.monthlyCvGenerations) : undefined,
+        monthlyCoverLetters:
+          body.monthlyCoverLetters !== undefined ? Number(body.monthlyCoverLetters) : undefined,
+        monthlyAiActions:
+          body.monthlyAiActions !== undefined ? Number(body.monthlyAiActions) : undefined,
         monthlyInterviewSimulations:
           body.monthlyInterviewSimulations !== undefined
             ? Number(body.monthlyInterviewSimulations)

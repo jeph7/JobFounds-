@@ -99,6 +99,9 @@ const AtsAnalyzer = lazy(() =>
 const SmartMatching = lazy(() =>
   import('./components/SmartMatching').then((m) => ({ default: m.SmartMatching }))
 );
+const CampaignHub = lazy(() =>
+  import('./components/CampaignHub').then((m) => ({ default: m.CampaignHub }))
+);
 const CareerHub = lazy(() =>
   import('./components/CareerHub').then((m) => ({ default: m.CareerHub }))
 );
@@ -180,6 +183,7 @@ function mapCompanyJobToListing(cj: CompanyJobDoc): JobListing {
 export default function App() {
   const [lang, setLang] = useState<Lang>(() => loadStored<Lang>(STORAGE_KEYS.lang, 'en'));
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('home');
+  const [candiboostMode, setCandiboostMode] = useState<'campaigns' | 'matching'>('campaigns');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Firebase Auth (Google), Email/Password + 5-Digit Verified Auth, Admin & Cloud Account State
@@ -1576,9 +1580,40 @@ export default function App() {
           {isCandiboostView && (
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3 bg-white border border-jf-border rounded-xl p-2">
               <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Candiboost views">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'matching' && candiboostMode === 'campaigns'}
+                  onClick={() => {
+                    setCandiboostMode('campaigns');
+                    setActiveTab('matching');
+                  }}
+                  className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'matching' && candiboostMode === 'campaigns'
+                      ? 'bg-jf-navy text-white'
+                      : 'text-slate-600 hover:bg-jf-ice hover:text-jf-navy'
+                  }`}
+                >
+                  {lang === 'fr' ? 'Campagnes Intelligentes' : 'Smart Campaigns'}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'matching' && candiboostMode === 'matching'}
+                  onClick={() => {
+                    setCandiboostMode('matching');
+                    setActiveTab('matching');
+                  }}
+                  className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'matching' && candiboostMode === 'matching'
+                      ? 'bg-jf-navy text-white'
+                      : 'text-slate-600 hover:bg-jf-ice hover:text-jf-navy'
+                  }`}
+                >
+                  {lang === 'fr' ? 'Matching & Auto-Apply' : 'Matching & Auto-Apply'}
+                </button>
                 {(
                   [
-                    { id: 'matching', label: lang === 'fr' ? 'Matching & Auto-Apply' : 'Matching & Auto-Apply' },
                     { id: 'companies', label: lang === 'fr' ? 'Entreprises qui recrutent' : 'Hiring Companies' },
                     { id: 'hidden', label: lang === 'fr' ? 'Opportunités cachées' : 'Hidden Opportunities' },
                     { id: 'watchlist', label: lang === 'fr' ? 'Alertes & Suivi' : 'Alerts & Radar' },
@@ -1890,7 +1925,21 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'matching' && (
+            {activeTab === 'matching' && candiboostMode === 'campaigns' && (
+              <CampaignHub
+                lang={lang}
+                profile={profile}
+                signedIn={isVerifiedSignedIn}
+                entitlements={entitlements}
+                onRequireSignIn={handleOpenLoginModal}
+                onUpgradePlan={() => setActiveTab('account')}
+                onOpenApplyModal={(target) => setApplicationModalTarget(target)}
+                onNotify={showNotice}
+                onRefreshApplications={handleRefreshApplicationsFromServer}
+              />
+            )}
+
+            {activeTab === 'matching' && candiboostMode === 'matching' && (
               <SmartMatching
                 lang={lang}
                 profile={profile}

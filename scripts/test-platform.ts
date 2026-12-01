@@ -27,8 +27,10 @@ import {
 } from '../serverSecurity.ts';
 import { safeExternalUrl } from '../src/utils/safeUrl.ts';
 import {
+  buildExcludedCompanyMatcher,
   confirmPortalSubmission,
   createAuthUserRecord,
+  createEmployerJob,
   createEngineDbBackup,
   deleteAuthUserByUid,
   detectAtsFromCareersUrl,
@@ -3663,6 +3665,849 @@ async function runTests() {
         revokeAdminRoleByEmail(adminEmail);
         deleteAuthUserByUid(adminUser.uid);
         deleteAuthUserByUid(candUser.uid);
+      }
+    });
+
+    // 40. Dual-Engine Campaigns: Simultaneous Engine A (APIs) + Engine B (Hidden Discovery), ATS Connectors & Real Company Estimator
+    await check('Dual-engine campaign creation, Recruitee/Workable ATS detection, real DB company estimator & simultaneous API + Hidden discovery', async () => {
+      // Verify newly added ATS connectors detect official board tokens cleanly
+      const rec = detectAtsFromCareersUrl('https://acmecorp.recruitee.com/o/senior-engineer');
+      assert.equal(rec.provider, 'recruitee');
+      assert.equal(rec.token, 'acmecorp');
+      const wrk = detectAtsFromCareersUrl('https://apply.workable.com/datascale/j/ABC123/');
+      assert.equal(wrk.provider, 'workable');
+      assert.equal(wrk.token, 'datascale');
+
+      const app = express();
+      app.use(express.json({ limit: '5mb' }));
+      app.use('/api', attachFirebaseAuth);
+      app.use('/api', createIntelligenceRouter());
+      const srv = await new Promise<http.Server>((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const baseUrl = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+
+      const suffix = Date.now();
+      const userAEmail = `camp-a-${suffix}@jobfounds-test.invalid`;
+      const userBEmail = `camp-b-${suffix}@jobfounds-test.invalid`;
+      const credsA = createPasswordCredentials('CampUserA#2026');
+      const credsB = createPasswordCredentials('CampUserB#2026');
+      const userA = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: userAEmail,
+          fullName: 'Camille Laurent',
+          passwordHash: credsA.passwordHash,
+          passwordSalt: credsA.passwordSalt,
+        }).uid
+      )!;
+      const userB = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: userBEmail,
+          fullName: 'Marc Intruder',
+          passwordHash: credsB.passwordHash,
+          passwordSalt: credsB.passwordSalt,
+        }).uid
+      )!;
+      const tokenA = issueAppSessionToken(userA);
+      const tokenB = issueAppSessionToken(userB);
+
+      let createdCampaignId = '';
+      try {
+        // Real DB company estimator (never fabricated)
+        const estRes = await fetch(`${baseUrl}/api/campaigns/estimate-companies`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+          body: JSON.stringify({ sectors: [], countries: [], excludedCompanies: [] }),
+        });
+        assert.equal(estRes.status, 200);
+        const estBody = (await estRes.json()) as {
+          verifiedCompanyCount: number;
+          totalDatabaseCompanies: number;
+          sampleCompanies: any[];
+        };
+        assert.equal(typeof estBody.verifiedCompanyCount, 'number');
+        assert.ok(estBody.verifiedCompanyCount <= estBody.totalDatabaseCompanies);
+
+        // Create Free discovery campaign
+        const createRes = await fetch(`${baseUrl}/api/campaigns`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+          body: JSON.stringify({
+            name: 'Dual Engine Engineer Discovery',
+            professions: ['Software Engineer'],
+            jobTitles: ['Software Engineer', 'Backend Engineer'],
+            sectors: ['Technology & SaaS'],
+            skills: ['TypeScript', 'Node.js', 'React'],
+            countries: ['Worldwide'],
+            workModes: ['Remote'],
+            contractTypes: ['Full-time'],
+            excludedCompanies: ['ForbiddenCorpX'],
+            emailSignature: 'Camille Laurent\nSenior Software Engineer\ncamille@example.com',
+            autoApplyEnabled: false,
+            consentGranted: true,
+            minMatchScore: 40,
+          }),
+        });
+        assert.equal(createRes.status, 201, 'Free user must be able to create a discovery campaign');
+        const createdBody = (await createRes.json()) as {
+          campaign: { id: string; autoApplyEnabled: boolean; emailSignature: string };
+          exclusions: Array<{ companyName: string }>;
+        };
+        createdCampaignId = createdBody.campaign.id;
+        assert.equal(createdBody.campaign.autoApplyEnabled, false);
+        assert.ok(createdBody.campaign.emailSignature.includes('Camille Laurent'));
+        assert.ok(
+          createdBody.exclusions.some((e) => e.companyName === 'ForbiddenCorpX'),
+          'Campaign exclusion must sync to user persistent exclusions'
+        );
+
+        // Cross-user isolation: User B MUST receive 404 on User A's campaign endpoints
+        for (const reqSpec of [
+          { method: 'GET', path: `/api/campaigns/${createdCampaignId}/opportunities` },
+          { method: 'PUT', path: `/api/campaigns/${createdCampaignId}`, body: { name: 'Hijacked' } },
+          { method: 'POST', path: `/api/campaigns/${createdCampaignId}/run`, body: { allowWebSearch: false } },
+          { method: 'DELETE', path: `/api/campaigns/${createdCampaignId}` },
+        ]) {
+          const crossRes = await fetch(`${baseUrl}${reqSpec.path}`, {
+            method: reqSpec.method,
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${tokenB}`,
+            },
+            body: reqSpec.body ? JSON.stringify(reqSpec.body) : undefined,
+          });
+          assert.equal(crossRes.status, 404, `Cross-user ${reqSpec.method} ${reqSpec.path} must return 404`);
+        }
+
+        // Run simultaneous dual-engine discovery (allowWebSearch: false keeps test fast & deterministic)
+        const runRes = await fetch(`${baseUrl}/api/campaigns/${createdCampaignId}/run`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${tokenA}` },
+          body: JSON.stringify({ allowWebSearch: false }),
+        });
+        assert.equal(runRes.status, 200, 'Dual-engine campaign run must succeed');
+        const runBody = (await runRes.json()) as {
+          campaign: { stats: { offersDiscovered: number; sentCount: number } };
+          run: {
+            status: string;
+            apiProviders: string[];
+            apiDiscoveredCount: number;
+            hiddenDiscoveredCount: number;
+            sentCount: number;
+          };
+          opportunities: Array<{ companyName: string; officialUrl: string; dedupHash: string }>;
+        };
+        assert.ok(['completed', 'partial'].includes(runBody.run.status));
+        assert.ok(runBody.run.apiDiscoveredCount >= 0);
+        assert.ok(runBody.run.hiddenDiscoveredCount >= 0);
+        // Free user MUST NOT auto-send anything
+        assert.equal(runBody.run.sentCount, 0, 'Free campaign must never auto-send applications');
+        // Deduplication check: all dedup hashes in returned list are unique
+        const hashes = runBody.opportunities.map((o) => o.dedupHash);
+        assert.equal(new Set(hashes).size, hashes.length, 'Opportunities must be strictly deduplicated');
+      } finally {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+        const db = getEngineDb();
+        db.prepare('DELETE FROM campaign_opportunities WHERE user_id IN (?, ?)').run(userA.uid, userB.uid);
+        db.prepare('DELETE FROM campaign_runs WHERE user_id IN (?, ?)').run(userA.uid, userB.uid);
+        db.prepare('DELETE FROM campaigns WHERE user_id IN (?, ?)').run(userA.uid, userB.uid);
+        db.prepare('DELETE FROM user_excluded_companies WHERE user_id IN (?, ?)').run(userA.uid, userB.uid);
+        db.prepare('DELETE FROM notifications WHERE uid IN (?, ?)').run(userA.uid, userB.uid);
+        deleteAuthUserByUid(userA.uid);
+        deleteAuthUserByUid(userB.uid);
+      }
+    });
+
+    // 41. Strict Excluded Companies Enforcement Across Both Engines + Auto-Apply
+    await check('Excluded companies are strictly blocked across Engine A, Engine B & Direct Employer jobs', async () => {
+      const app = express();
+      app.use(express.json({ limit: '5mb' }));
+      app.use('/api', attachFirebaseAuth);
+      app.use('/api', createIntelligenceRouter());
+      const srv = await new Promise<http.Server>((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const baseUrl = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+
+      const suffix = Date.now();
+      const candCreds = createPasswordCredentials('ExclCand#2026');
+      const candUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: `excl-cand-${suffix}@jobfounds-test.invalid`,
+          fullName: 'Nadia ExclTest',
+          passwordHash: candCreds.passwordHash,
+          passwordSalt: candCreds.passwordSalt,
+        }).uid
+      )!;
+      const token = issueAppSessionToken(candUser);
+      const blockedCompany = `BlockedEmployer${suffix} SAS`;
+      const allowedCompany = `AllowedEmployer${suffix} Corp`;
+
+      // Seed two direct employer jobs: one from the excluded company, one from an allowed company
+      const blockedJob = createEmployerJob({
+        recruiterId: `rec_blocked_${suffix}`,
+        companyName: blockedCompany,
+        companyWebsite: `https://blocked-${suffix}.example.com`,
+        title: `UniqueExclToken${suffix} TypeScript Engineer`,
+        country: 'France',
+        city: 'Paris',
+        workMode: 'Remote',
+        contractType: 'Full-time',
+        skills: ['TypeScript', 'Node.js'],
+        description: `Build distributed systems at ${blockedCompany}`,
+      });
+      const allowedJob = createEmployerJob({
+        recruiterId: `rec_allowed_${suffix}`,
+        companyName: allowedCompany,
+        companyWebsite: `https://allowed-${suffix}.example.com`,
+        title: `UniqueExclToken${suffix} TypeScript Engineer`,
+        country: 'France',
+        city: 'Paris',
+        workMode: 'Remote',
+        contractType: 'Full-time',
+        skills: ['TypeScript', 'Node.js'],
+        description: `Build distributed systems at ${allowedCompany}`,
+      });
+
+      try {
+        // Add excluded company via POST /api/exclusions
+        const exRes = await fetch(`${baseUrl}/api/exclusions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ companyName: blockedCompany, reason: 'Current employer' }),
+        });
+        assert.equal(exRes.status, 201);
+
+        // Verify matcher catches exact name, legal suffix stripped, and domain
+        const matcher = buildExcludedCompanyMatcher(candUser.uid);
+        assert.equal(matcher(blockedCompany), true);
+        assert.equal(matcher(`BlockedEmployer${suffix}`), true);
+        assert.equal(matcher(allowedCompany), false);
+
+        // Create campaign and run discovery
+        const campRes = await fetch(`${baseUrl}/api/campaigns`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            name: 'Exclusion Verification Campaign',
+            jobTitles: [`UniqueExclToken${suffix}`],
+            skills: ['TypeScript', 'Node.js'],
+            countries: ['France'],
+            workModes: ['Remote'],
+            minMatchScore: 40,
+            autoApplyEnabled: false,
+            consentGranted: true,
+          }),
+        });
+        assert.equal(campRes.status, 201);
+        const campId = ((await campRes.json()) as { campaign: { id: string } }).campaign.id;
+
+        const runRes = await fetch(`${baseUrl}/api/campaigns/${campId}/run`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ allowWebSearch: false }),
+        });
+        assert.equal(runRes.status, 200);
+        const runBody = (await runRes.json()) as {
+          run: { excludedFilteredCount: number };
+          opportunities: Array<{ companyName: string }>;
+        };
+        assert.ok(
+          runBody.run.excludedFilteredCount >= 1,
+          'Excluded company must be counted in excludedFilteredCount'
+        );
+        assert.equal(
+          runBody.opportunities.some((o) =>
+            o.companyName.toLowerCase().includes(`blockedemployer${suffix}`)
+          ),
+          false,
+          'Excluded company must NEVER appear in campaign opportunities'
+        );
+        assert.ok(
+          runBody.opportunities.some((o) => o.companyName === allowedCompany),
+          'Allowed company opportunity should still be discovered'
+        );
+      } finally {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+        const db = getEngineDb();
+        db.prepare('DELETE FROM employer_jobs WHERE id IN (?, ?)').run(blockedJob.id, allowedJob.id);
+        db.prepare('DELETE FROM campaign_opportunities WHERE user_id = ?').run(candUser.uid);
+        db.prepare('DELETE FROM campaign_runs WHERE user_id = ?').run(candUser.uid);
+        db.prepare('DELETE FROM campaigns WHERE user_id = ?').run(candUser.uid);
+        db.prepare('DELETE FROM user_excluded_companies WHERE user_id = ?').run(candUser.uid);
+        db.prepare('DELETE FROM notifications WHERE uid = ?').run(candUser.uid);
+        deleteAuthUserByUid(candUser.uid);
+      }
+    });
+
+    // 42. Free vs Paid Enforcement, Premium Automated Campaign with Real Email Signature & Admin Monitoring
+    await check('Free vs Paid enforcement (403 PREMIUM_REQUIRED / 429 limit), Premium automated direct-channel send & Admin campaigns overview', async () => {
+      const app = express();
+      app.use(express.json({ limit: '5mb' }));
+      app.use('/api', attachFirebaseAuth);
+      app.use('/api/billing', createBillingRouter());
+      app.use('/api', createIntelligenceRouter());
+      const srv = await new Promise<http.Server>((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const baseUrl = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+
+      const suffix = Date.now();
+      const freeCreds = createPasswordCredentials('FreeCamp#2026');
+      const premCreds = createPasswordCredentials('PremCamp#2026');
+      const adminEmail = `camp-admin-${suffix}@jobfounds-test.invalid`;
+      const adminCreds = createPasswordCredentials('AdminCamp#2026');
+
+      const freeUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: `free-camp-${suffix}@jobfounds-test.invalid`,
+          fullName: 'Free Candidate',
+          passwordHash: freeCreds.passwordHash,
+          passwordSalt: freeCreds.passwordSalt,
+        }).uid
+      )!;
+      const premUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: `prem-camp-${suffix}@jobfounds-test.invalid`,
+          fullName: 'Premium Candidate',
+          passwordHash: premCreds.passwordHash,
+          passwordSalt: premCreds.passwordSalt,
+        }).uid
+      )!;
+      const adminUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: adminEmail,
+          fullName: 'Campaign Admin',
+          passwordHash: adminCreds.passwordHash,
+          passwordSalt: adminCreds.passwordSalt,
+        }).uid
+      )!;
+
+      grantAdminRoleByEmail(adminEmail, 'test_suite', 'campaigns overview test');
+      // Grant active Premium subscription to premUser without calling Stripe
+      upsertBillingSubscription({
+        uid: premUser.uid,
+        email: premUser.email,
+        planId: 'candidate_premium',
+        status: 'active',
+        stripeCustomerId: `cus_test_${suffix}`,
+        stripeSubscriptionId: `sub_test_${suffix}`,
+        currentPeriodEnd: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+      });
+      // Save real workspace profile for premUser
+      upsertUserWorkspaceData(premUser.uid, {
+        profile: {
+          fullName: 'Claire Moreau',
+          currentTitle: 'Senior Backend Engineer',
+          email: premUser.email,
+          phone: '+33 6 12 34 56 78',
+          yearsExperience: 6,
+          skills: ['TypeScript', 'Node.js', 'SQLite'],
+          languages: ['French', 'English'],
+          preferredCountries: ['France'],
+          preferredWorkModes: ['Remote'],
+        },
+        cvs: [],
+        applications: [],
+        watchlist: [],
+        accountRole: 'candidate',
+        lang: 'fr',
+        discoverable: false,
+        gdprConsent: true,
+        companyName: '',
+        companyWebsite: '',
+      });
+
+      const directEmployerJob = createEmployerJob({
+        recruiterId: `rec_prem_${suffix}`,
+        companyName: `DirectPremCorp${suffix}`,
+        companyWebsite: `https://directprem-${suffix}.example.com`,
+        title: `DirectPremRole${suffix} Senior Backend Engineer`,
+        country: 'France',
+        city: 'Paris',
+        workMode: 'Remote',
+        contractType: 'Full-time',
+        skills: ['TypeScript', 'Node.js', 'SQLite'],
+        description: 'Senior Backend Engineer working with TypeScript and Node.js.',
+      });
+
+      const freeToken = issueAppSessionToken(freeUser);
+      const premToken = issueAppSessionToken(premUser);
+      const adminToken = issueAppSessionToken(adminUser);
+
+      try {
+        // 1) Free user attempting automated campaign MUST be blocked with 403 PREMIUM_REQUIRED
+        const blockedAutoRes = await fetch(`${baseUrl}/api/campaigns`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${freeToken}` },
+          body: JSON.stringify({
+            name: 'Unauthorized Free Auto Campaign',
+            autoApplyEnabled: true,
+            consentGranted: true,
+          }),
+        });
+        assert.equal(blockedAutoRes.status, 403, 'Free user must get 403 on automated campaign');
+        const blockedBody = (await blockedAutoRes.json()) as { code?: string };
+        assert.equal(blockedBody.code, 'PREMIUM_REQUIRED');
+
+        // 2) Free user creating 2nd active campaign when maxActiveCampaigns=1 MUST hit 429 CAMPAIGN_LIMIT_REACHED
+        const freeCamp1 = await fetch(`${baseUrl}/api/campaigns`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${freeToken}` },
+          body: JSON.stringify({ name: 'Free Camp 1', autoApplyEnabled: false }),
+        });
+        assert.equal(freeCamp1.status, 201);
+        const freeCamp2 = await fetch(`${baseUrl}/api/campaigns`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${freeToken}` },
+          body: JSON.stringify({ name: 'Free Camp 2', autoApplyEnabled: false }),
+        });
+        assert.equal(freeCamp2.status, 429, 'Exceeding maxActiveCampaigns must return 429');
+        const freeCamp2Body = (await freeCamp2.json()) as { code?: string };
+        assert.equal(freeCamp2Body.code, 'CAMPAIGN_LIMIT_REACHED');
+
+        // 3) Premium user creates automated campaign with explicit consent & real email signature
+        const premCampRes = await fetch(`${baseUrl}/api/campaigns`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${premToken}` },
+          body: JSON.stringify({
+            name: 'Premium Auto Direct Campaign',
+            jobTitles: [`DirectPremRole${suffix}`],
+            skills: ['TypeScript', 'Node.js', 'SQLite'],
+            countries: ['France'],
+            workModes: ['Remote'],
+            emailSignature: 'Claire Moreau\nSenior Backend Engineer\n+33 6 12 34 56 78',
+            autoApplyEnabled: true,
+            consentGranted: true,
+            minMatchScore: 50,
+          }),
+        });
+        assert.equal(premCampRes.status, 201, 'Premium user must create automated campaign cleanly');
+        const premCampId = ((await premCampRes.json()) as { campaign: { id: string } }).campaign.id;
+
+        // Run automated cycle -> direct employer job transmits cleanly with real signature
+        const premRunRes = await fetch(`${baseUrl}/api/campaigns/${premCampId}/run`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${premToken}` },
+          body: JSON.stringify({ allowWebSearch: false }),
+        });
+        assert.equal(premRunRes.status, 200);
+        const premRunBody = (await premRunRes.json()) as {
+          run: { sentCount: number };
+          opportunities: Array<{
+            companyName: string;
+            status: string;
+            coverLetterPreview: string;
+          }>;
+        };
+        const sentDirect = premRunBody.opportunities.find(
+          (o) => o.companyName === `DirectPremCorp${suffix}`
+        );
+        assert.ok(sentDirect, 'Direct employer job must be discovered');
+        assert.equal(sentDirect.status, 'sent', 'Authorized JOBFOUNDS direct job must transmit');
+        assert.ok(
+          sentDirect.coverLetterPreview.includes('Claire Moreau'),
+          'Real email signature must appear in generated cover letter'
+        );
+        assert.ok(premRunBody.run.sentCount >= 1);
+
+        // 4) Admin monitoring endpoint returns live campaign & engine breakdown
+        const nonAdminOverview = await fetch(`${baseUrl}/api/admin/campaigns-overview`, {
+          headers: { Authorization: `Bearer ${freeToken}` },
+        });
+        assert.equal(nonAdminOverview.status, 403, 'Non-admin must be blocked from admin campaigns overview');
+
+        const adminOverviewRes = await fetch(`${baseUrl}/api/admin/campaigns-overview`, {
+          headers: { Authorization: `Bearer ${adminToken}` },
+        });
+        assert.equal(adminOverviewRes.status, 200);
+        const overviewBody = (await adminOverviewRes.json()) as {
+          summary: {
+            totalCampaigns: number;
+            automatedCampaigns: number;
+            sentApplications: number;
+          };
+          campaigns: any[];
+          recentRuns: any[];
+        };
+        assert.ok(overviewBody.summary.totalCampaigns >= 1);
+        assert.ok(overviewBody.summary.automatedCampaigns >= 1);
+        assert.ok(overviewBody.summary.sentApplications >= 1);
+        assert.ok(overviewBody.recentRuns.length >= 1);
+      } finally {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+        const db = getEngineDb();
+        db.prepare('DELETE FROM employer_jobs WHERE id = ?').run(directEmployerJob.id);
+        db.prepare('DELETE FROM application_submissions WHERE user_id IN (?, ?)').run(
+          freeUser.uid,
+          premUser.uid
+        );
+        db.prepare('DELETE FROM campaign_opportunities WHERE user_id IN (?, ?)').run(
+          freeUser.uid,
+          premUser.uid
+        );
+        db.prepare('DELETE FROM campaign_runs WHERE user_id IN (?, ?)').run(
+          freeUser.uid,
+          premUser.uid
+        );
+        db.prepare('DELETE FROM campaigns WHERE user_id IN (?, ?)').run(freeUser.uid, premUser.uid);
+        db.prepare('DELETE FROM user_excluded_companies WHERE user_id IN (?, ?)').run(
+          freeUser.uid,
+          premUser.uid
+        );
+        db.prepare('DELETE FROM billing_subscriptions WHERE uid = ?').run(premUser.uid);
+        db.prepare('DELETE FROM user_workspace_data WHERE uid = ?').run(premUser.uid);
+        db.prepare('DELETE FROM notifications WHERE uid IN (?, ?, ?)').run(
+          freeUser.uid,
+          premUser.uid,
+          `rec_prem_${suffix}`
+        );
+        revokeAdminRoleByEmail(adminEmail);
+        deleteAuthUserByUid(freeUser.uid);
+        deleteAuthUserByUid(premUser.uid);
+        deleteAuthUserByUid(adminUser.uid);
+      }
+    });
+
+    // 43. Real Tailored ATS PDF CV Generation (strictly factual, valid %PDF-1.4), Owner-Isolated Download & Automatic PDF Attachment on Premium Direct Send
+    await check('Tailored ATS PDF CV generates valid %PDF-1.4 without hallucination, enforces owner isolation, and attaches automatically on Premium direct send', async () => {
+      const { generateTailoredPdfCv } = await import('../serverPdfCvGenerator.ts');
+      const { getSubmissionAttachmentForActor } = await import('../serverEngineDb.ts');
+      const { createJobfoundsExpressApp } = await import('../server.ts');
+
+      // 1) Pure generator unit check: strictly factual skills reordered, valid PDF 1.4 header + xref + %%EOF
+      const samplePdf = generateTailoredPdfCv({
+        candidateName: 'Élodie Deschamps',
+        candidateEmail: 'elodie.deschamps@example.com',
+        profile: {
+          currentTitle: 'Staff TypeScript Engineer',
+          originCountry: 'France',
+          yearsExperience: 7,
+          highestDegree: 'Master Informatique',
+          skills: ['PostgreSQL', 'TypeScript', 'Docker', 'Node.js'],
+          languages: ['Français', 'Anglais'],
+        },
+        cv: null,
+        emailSignature: 'Élodie Deschamps\nStaff Engineer\n+33 6 00 11 22 33',
+        targetOffer: {
+          companyName: 'Mistral AI',
+          roleTitle: 'Senior Node.js Engineer',
+          location: 'Paris, France',
+          requiredSkills: ['Node.js', 'TypeScript', 'Kubernetes', 'Rust'],
+        },
+      });
+      assert.ok(samplePdf.buffer.length > 800, 'PDF buffer must be non-trivial');
+      const pdfText = samplePdf.buffer.toString('latin1');
+      assert.ok(pdfText.startsWith('%PDF-1.4'), 'PDF must begin with %PDF-1.4 header');
+      assert.ok(pdfText.includes('xref') && pdfText.trimEnd().endsWith('%%EOF'), 'PDF must have valid xref and %%EOF');
+      assert.deepEqual(
+        [...samplePdf.matchedSkills].sort(),
+        ['Node.js', 'TypeScript'],
+        'Only real candidate skills matching the job may be listed as matched'
+      );
+      assert.ok(
+        !pdfText.includes('Kubernetes') && !pdfText.includes('Rust'),
+        'PDF generator must NEVER hallucinate unpossessed required skills into the CV'
+      );
+
+      // 2) Live Express E2E: Premium auto campaign attaches tailored PDF CV to employer inbox + owner-isolated download endpoint
+      process.env.JOBFOUNDS_SKIP_AUTOSTART = '1';
+      const app = createJobfoundsExpressApp({ startWorker: false, seedStarterTargets: false });
+      const srv = await new Promise<http.Server>((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const baseUrl = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+
+      const suffix = Date.now();
+      const ownerCreds = createPasswordCredentials('PdfOwner#2026');
+      const intruderCreds = createPasswordCredentials('PdfIntruder#2026');
+      const ownerUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: `pdf-owner-${suffix}@jobfounds-test.invalid`,
+          fullName: 'Élodie Deschamps',
+          passwordHash: ownerCreds.passwordHash,
+          passwordSalt: ownerCreds.passwordSalt,
+        }).uid
+      )!;
+      const intruderUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: `pdf-intruder-${suffix}@jobfounds-test.invalid`,
+          fullName: 'Autre Utilisateur',
+          passwordHash: intruderCreds.passwordHash,
+          passwordSalt: intruderCreds.passwordSalt,
+        }).uid
+      )!;
+
+      upsertBillingSubscription({
+        uid: ownerUser.uid,
+        email: ownerUser.email,
+        planId: 'candidate_premium',
+        status: 'active',
+        stripeCustomerId: `cus_pdf_${suffix}`,
+        stripeSubscriptionId: `sub_pdf_${suffix}`,
+        currentPeriodEnd: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+      });
+      upsertUserWorkspaceData(ownerUser.uid, {
+        profile: {
+          fullName: 'Élodie Deschamps',
+          currentTitle: 'Staff TypeScript Engineer',
+          email: ownerUser.email,
+          yearsExperience: 7,
+          skills: ['TypeScript', 'Node.js', 'PostgreSQL'],
+          languages: ['Français', 'Anglais'],
+          preferredCountries: ['France'],
+        },
+        cvs: [],
+        applications: [],
+        watchlist: [],
+        accountRole: 'candidate',
+        lang: 'fr',
+        discoverable: false,
+        gdprConsent: true,
+        companyName: '',
+        companyWebsite: '',
+      });
+
+      const recUid = `rec_pdf_${suffix}`;
+      const directJob = createEmployerJob({
+        recruiterId: recUid,
+        companyName: `PdfAttachCorp${suffix}`,
+        companyWebsite: `https://pdfattach-${suffix}.example.com`,
+        title: `PdfAttachRole${suffix} TypeScript Engineer`,
+        country: 'France',
+        city: 'Paris',
+        workMode: 'Remote',
+        contractType: 'Full-time',
+        skills: ['TypeScript', 'Node.js', 'PostgreSQL'],
+        description: 'Role requiring TypeScript, Node.js, and PostgreSQL.',
+      });
+
+      const ownerToken = issueAppSessionToken(ownerUser);
+      const intruderToken = issueAppSessionToken(intruderUser);
+
+      try {
+        const campRes = await fetch(`${baseUrl}/api/campaigns`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
+          body: JSON.stringify({
+            name: 'PDF Auto Campaign',
+            jobTitles: [`PdfAttachRole${suffix}`],
+            skills: ['TypeScript', 'Node.js', 'PostgreSQL'],
+            countries: ['France'],
+            workModes: ['Remote'],
+            emailSignature: 'Élodie Deschamps\nStaff TypeScript Engineer',
+            autoApplyEnabled: true,
+            consentGranted: true,
+            minMatchScore: 50,
+          }),
+        });
+        assert.equal(campRes.status, 201);
+        const campId = ((await campRes.json()) as { campaign: { id: string } }).campaign.id;
+
+        const runRes = await fetch(`${baseUrl}/api/campaigns/${campId}/run`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ownerToken}` },
+          body: JSON.stringify({ allowWebSearch: false }),
+        });
+        assert.equal(runRes.status, 200);
+        const runBody = (await runRes.json()) as {
+          opportunities: Array<{ id: string; companyName: string; status: string; submissionId: string }>;
+        };
+        const targetOpp = runBody.opportunities.find((o) => o.companyName === `PdfAttachCorp${suffix}`);
+        assert.ok(targetOpp && targetOpp.status === 'sent' && targetOpp.submissionId, 'Direct job must be sent with submissionId');
+
+        // Verify employer inbox received the real tailored PDF CV attachment
+        const attachment = getSubmissionAttachmentForActor({
+          submissionId: targetOpp.submissionId,
+          actorUid: recUid,
+          attachmentIndex: 0,
+        });
+        assert.ok(attachment, 'Employer must receive the tailored PDF CV attachment on submission');
+        assert.equal(attachment.contentType, 'application/pdf');
+        assert.ok(
+          attachment.buffer.toString('latin1').startsWith('%PDF-1.4'),
+          'Attached employer file must be a real %PDF-1.4'
+        );
+
+        // Owner downloads tailored PDF CV via HTTP -> 200 application/pdf
+        const ownerDownload = await fetch(
+          `${baseUrl}/api/campaigns/${campId}/opportunities/${targetOpp.id}/tailored-cv.pdf`,
+          { headers: { Authorization: `Bearer ${ownerToken}` } }
+        );
+        assert.equal(ownerDownload.status, 200);
+        assert.ok((ownerDownload.headers.get('content-type') || '').includes('application/pdf'));
+        const downloadedBuf = Buffer.from(await ownerDownload.arrayBuffer());
+        assert.ok(downloadedBuf.toString('latin1').startsWith('%PDF-1.4'));
+
+        // Intruder attempting to download owner's tailored PDF CV -> 404
+        const intruderDownload = await fetch(
+          `${baseUrl}/api/campaigns/${campId}/opportunities/${targetOpp.id}/tailored-cv.pdf`,
+          { headers: { Authorization: `Bearer ${intruderToken}` } }
+        );
+        assert.equal(intruderDownload.status, 404, 'Cross-user tailored PDF download must return 404');
+      } finally {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+        const db = getEngineDb();
+        db.prepare('DELETE FROM employer_jobs WHERE id = ?').run(directJob.id);
+        db.prepare('DELETE FROM application_submissions WHERE user_id = ?').run(ownerUser.uid);
+        db.prepare('DELETE FROM campaign_opportunities WHERE user_id = ?').run(ownerUser.uid);
+        db.prepare('DELETE FROM campaign_runs WHERE user_id = ?').run(ownerUser.uid);
+        db.prepare('DELETE FROM campaigns WHERE user_id = ?').run(ownerUser.uid);
+        db.prepare('DELETE FROM billing_subscriptions WHERE uid = ?').run(ownerUser.uid);
+        db.prepare('DELETE FROM user_workspace_data WHERE uid = ?').run(ownerUser.uid);
+        db.prepare('DELETE FROM notifications WHERE uid IN (?, ?)').run(ownerUser.uid, recUid);
+        deleteAuthUserByUid(ownerUser.uid);
+        deleteAuthUserByUid(intruderUser.uid);
+      }
+    });
+
+    // 44. Massive Verified Global ATS Catalog (70+ Companies) & Multi-Sector Company Estimator
+    await check('Verified global ATS catalog seeds 60+ real multi-sector companies idempotently and powers accurate sector/exclusion estimation', async () => {
+      const { seedVerifiedAtsCatalog, VERIFIED_GLOBAL_ATS_CATALOG } = await import(
+        '../serverVerifiedAtsCatalog.ts'
+      );
+      const { createJobfoundsExpressApp } = await import('../server.ts');
+
+      assert.ok(
+        VERIFIED_GLOBAL_ATS_CATALOG.length >= 65,
+        `Catalog must contain at least 65 real verified companies (got ${VERIFIED_GLOBAL_ATS_CATALOG.length})`
+      );
+      const firstSeed = seedVerifiedAtsCatalog({ enqueueScans: false });
+      const secondSeed = seedVerifiedAtsCatalog({ enqueueScans: false });
+      assert.equal(secondSeed.insertedCount, 0, 'Catalog seeding must be 100% idempotent');
+      assert.ok(firstSeed.totalCatalog >= 65);
+
+      process.env.JOBFOUNDS_SKIP_AUTOSTART = '1';
+      const app = createJobfoundsExpressApp({ startWorker: false, seedStarterTargets: false });
+      const srv = await new Promise<http.Server>((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const baseUrl = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+
+      const suffix = Date.now();
+      const creds = createPasswordCredentials('EstUser#2026');
+      const estUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: `est-user-${suffix}@jobfounds-test.invalid`,
+          fullName: 'Estimator Tester',
+          passwordHash: creds.passwordHash,
+          passwordSalt: creds.passwordSalt,
+        }).uid
+      )!;
+      const token = issueAppSessionToken(estUser);
+
+      try {
+        const allRes = await fetch(`${baseUrl}/api/campaigns/estimate-companies`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ sectors: [], countries: [], excludedCompanies: [] }),
+        });
+        assert.equal(allRes.status, 200);
+        const allBody = (await allRes.json()) as {
+          verifiedCompanyCount: number;
+          totalDatabaseCompanies: number;
+        };
+        assert.ok(
+          allBody.verifiedCompanyCount >= 60,
+          `Expected >= 60 verified companies in SQLite, got ${allBody.verifiedCompanyCount}`
+        );
+
+        const fintechRes = await fetch(`${baseUrl}/api/campaigns/estimate-companies`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify({
+            sectors: ['FinTech & Banking'],
+            countries: [],
+            excludedCompanies: ['Stripe'],
+          }),
+        });
+        assert.equal(fintechRes.status, 200);
+        const fintechBody = (await fintechRes.json()) as {
+          verifiedCompanyCount: number;
+          sampleCompanies: Array<{ name: string }>;
+        };
+        assert.ok(fintechBody.verifiedCompanyCount >= 4, 'FinTech sector must return multiple verified companies');
+        assert.ok(
+          !fintechBody.sampleCompanies.some((c) => c.name.toLowerCase() === 'stripe'),
+          'Excluded company Stripe must never appear in estimator sample'
+        );
+      } finally {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+        deleteAuthUserByUid(estUser.uid);
+      }
+    });
+
+    // 45. Hostinger Production Readiness Diagnostics (Admin-Only, Artifacts, Cron Command, Zero Secret Exposure)
+    await check('GET /api/admin/deploy/readiness enforces admin auth, reports artifacts & cron command, and never leaks secret values', async () => {
+      const { createJobfoundsExpressApp } = await import('../server.ts');
+      process.env.JOBFOUNDS_SKIP_AUTOSTART = '1';
+      const app = createJobfoundsExpressApp({ startWorker: false, seedStarterTargets: false });
+      const srv = await new Promise<http.Server>((resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const baseUrl = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+
+      const suffix = Date.now();
+      const candCreds = createPasswordCredentials('ReadyCand#2026');
+      const admCreds = createPasswordCredentials('ReadyAdm#2026');
+      const admEmail = `ready-adm-${suffix}@jobfounds-test.invalid`;
+
+      const candUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: `ready-cand-${suffix}@jobfounds-test.invalid`,
+          fullName: 'Cand Ready',
+          passwordHash: candCreds.passwordHash,
+          passwordSalt: candCreds.passwordSalt,
+        }).uid
+      )!;
+      const admUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: admEmail,
+          fullName: 'Admin Ready',
+          passwordHash: admCreds.passwordHash,
+          passwordSalt: admCreds.passwordSalt,
+        }).uid
+      )!;
+      grantAdminRoleByEmail(admEmail, 'test_suite', 'readiness test');
+
+      const candToken = issueAppSessionToken(candUser);
+      const admToken = issueAppSessionToken(admUser);
+
+      try {
+        const deniedRes = await fetch(`${baseUrl}/api/admin/deploy/readiness`, {
+          headers: { Authorization: `Bearer ${candToken}` },
+        });
+        assert.equal(deniedRes.status, 403, 'Non-admin must get 403 on /api/admin/deploy/readiness');
+
+        const okRes = await fetch(`${baseUrl}/api/admin/deploy/readiness`, {
+          headers: { Authorization: `Bearer ${admToken}` },
+        });
+        assert.equal(okRes.status, 200);
+        const rawText = await okRes.text();
+        const body = JSON.parse(rawText) as {
+          readyToDeploy: boolean;
+          artifacts: {
+            frontendBuild: { path: string; exists: boolean };
+            serverBundle: { path: string; exists: boolean };
+            cronWorkerBundle: { path: string; exists: boolean };
+          };
+          database: { verifiedCompaniesCount: number };
+          cronCommand: string;
+          envChecks: Array<{ key: string; configuredInRuntime: boolean; configuredInDeployVault: boolean }>;
+        };
+        assert.equal(body.artifacts.frontendBuild.path, 'dist/index.html');
+        assert.equal(body.artifacts.serverBundle.path, 'dist-server/server.mjs');
+        assert.equal(body.artifacts.cronWorkerBundle.path, 'dist-server/cron-worker.mjs');
+        assert.ok(body.database.verifiedCompaniesCount >= 60);
+        assert.ok(body.cronCommand.includes('dist-server/cron-worker.mjs'));
+        assert.ok(Array.isArray(body.envChecks) && body.envChecks.length >= 8);
+        // Ensure zero actual secret values appear in payload
+        assert.ok(!rawText.includes('sk_live_') && !rawText.includes('whsec_') && !rawText.includes('re_'));
+      } finally {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+        revokeAdminRoleByEmail(admEmail);
+        deleteAuthUserByUid(candUser.uid);
+        deleteAuthUserByUid(admUser.uid);
       }
     });
 

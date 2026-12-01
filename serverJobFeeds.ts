@@ -1480,12 +1480,159 @@ async function fetchJoobleJobs(
   }
 }
 
+async function fetchRemoteOkJobs(): Promise<NormalizedFeedJob[]> {
+  if (!isSourceEnabled('remoteok_api')) return [];
+  const data = await fetchJsonWithTimeout('https://remoteok.com/api', 5000);
+  if (!Array.isArray(data)) {
+    recordSourceCall('remoteok_api', false, 'Empty or unreachable response');
+    return [];
+  }
+  recordSourceCall('remoteok_api', true);
+  // First element of RemoteOK API is legal/notice metadata
+  const rows = data.filter((item: any) => item && typeof item === 'object' && item.position && item.company);
+  return rows.slice(0, 60).map((item: any, idx: number) => {
+    const companyName = clampStr(item.company, 120) || 'Employer';
+    const title = clampStr(item.position, 160) || 'Remote Position';
+    const loc = clampStr(item.location, 100) || 'Worldwide';
+    const minSal = Number(item.salary_min) || 0;
+    const maxSal = Number(item.salary_max) || 0;
+    const salaryRange =
+      minSal > 0 && maxSal > 0
+        ? `$${Math.round(minSal).toLocaleString()} - $${Math.round(maxSal).toLocaleString()}`
+        : minSal > 0
+          ? `$${Math.round(minSal).toLocaleString()}+`
+          : 'Competitive (see listing)';
+    const tags = Array.isArray(item.tags)
+      ? item.tags.map((t: any) => clampStr(t, 40)).filter(Boolean).slice(0, 8)
+      : [];
+    const rawUrl = sanitizeHttpUrl(item.apply_url || item.url);
+    return {
+      id: `feed_remoteok_${item.id || idx}`,
+      title,
+      company: companyName,
+      country: /worldwide|anywhere|global|^$/i.test(loc) ? 'Worldwide' : loc,
+      city: /worldwide|anywhere|global|^$/i.test(loc) ? 'Remote (Worldwide)' : loc,
+      workMode: 'Remote',
+      contractType: 'Full-time',
+      experienceLevel: /senior|lead|staff|principal|manager|director/i.test(title)
+        ? 'Senior (5+ yrs)'
+        : /junior|entry|intern/i.test(title)
+          ? 'Junior'
+          : 'Mid-level',
+      degreeRequired: 'Relevant experience',
+      salaryRange,
+      salaryMinAnnualUsd: minSal > 0 ? minSal : undefined,
+      languages: ['English'],
+      skills: tags.length > 0 ? tags : ['Remote Collaboration'],
+      publishedDate: String(item.date || new Date().toISOString()).slice(0, 10),
+      sourceName: 'RemoteOK Public JSON API',
+      sourceUrl: rawUrl,
+      verificationStatus: 'Verified',
+      verificationSummary: 'Live international remote job posting retrieved from the official RemoteOK public JSON feed.',
+      description: stripHtml(item.description || '').slice(0, 650) || `${title} at ${companyName}.`,
+      recruiterHint: `Hiring Team · ${companyName}`,
+      visaSponsorship: /worldwide|anywhere/i.test(loc) ? 'Worldwide Remote' : `Region: ${loc}`,
+    };
+  });
+}
+
+function decodeXmlEntities(raw: string): string {
+  return String(raw || '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .trim();
+}
+
+async function fetchWeWorkRemotelyRss(): Promise<NormalizedFeedJob[]> {
+  if (!isSourceEnabled('weworkremotely_rss')) return [];
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch('https://weworkremotely.com/remote-jobs.rss', {
+      signal: controller.signal,
+      headers: {
+        Accept: 'application/rss+xml, application/xml, text/xml',
+        'User-Agent': 'JOBFOUNDS-Engine/1.0 (+https://jobfounds.com)',
+      },
+    });
+    if (!res.ok) {
+      recordSourceCall('weworkremotely_rss', false, `HTTP ${res.status}`);
+      return [];
+    }
+    const xml = (await res.text()).slice(0, 450_000);
+    recordSourceCall('weworkremotely_rss', true);
+    const items = Array.from(xml.matchAll(/<item>([\s\S]*?)<\/item>/gi));
+    const jobs: NormalizedFeedJob[] = [];
+    for (let i = 0; i < Math.min(items.length, 55); i++) {
+      const block = items[i][1] || '';
+      const readTag = (tag: string) => {
+        const m = block.match(new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'i'));
+        return decodeXmlEntities(m?.[1] || '');
+      };
+      const rawTitle = readTag('title');
+      const link = sanitizeHttpUrl(readTag('link'));
+      if (!rawTitle || !link) continue;
+      // WeWorkRemotely format: "Company Name: Job Title"
+      const colonIdx = rawTitle.indexOf(':');
+      const companyName = clampStr(colonIdx > 0 ? rawTitle.slice(0, colonIdx) : 'Employer', 120);
+      const title = clampStr(colonIdx > 0 ? rawTitle.slice(colonIdx + 1) : rawTitle, 160);
+      const region = clampStr(readTag('region'), 100) || 'Worldwide';
+      const category = clampStr(readTag('category'), 80);
+      const pubDateRaw = readTag('pubDate');
+      const parsedDate = pubDateRaw && Number.isFinite(Date.parse(pubDateRaw))
+        ? new Date(Date.parse(pubDateRaw)).toISOString().slice(0, 10)
+        : new Date().toISOString().slice(0, 10);
+      const desc = stripHtml(readTag('description')).slice(0, 600);
+      const jobType = clampStr(readTag('type'), 40).toLowerCase();
+      const contractType: NormalizedFeedJob['contractType'] = jobType.includes('contract')
+        ? 'Contract'
+        : jobType.includes('part')
+          ? 'Part-time'
+          : 'Full-time';
+
+      jobs.push({
+        id: `feed_wwr_${i}_${title.slice(0, 14).replace(/[^a-z0-9]/gi, '')}`,
+        title,
+        company: companyName,
+        country: /anywhere|worldwide/i.test(region) ? 'Worldwide' : region,
+        city: /anywhere|worldwide/i.test(region) ? 'Remote (Worldwide)' : region,
+        workMode: 'Remote',
+        contractType,
+        experienceLevel: /senior|lead|staff|principal|manager|director/i.test(title) ? 'Senior' : 'Mid-level',
+        degreeRequired: 'Relevant experience',
+        salaryRange: 'See official listing',
+        languages: ['English'],
+        skills: category ? [category] : ['Remote'],
+        publishedDate: parsedDate,
+        sourceName: 'We Work Remotely Official RSS',
+        sourceUrl: link,
+        verificationStatus: 'Verified',
+        verificationSummary: 'Live job opportunity retrieved directly from the official We Work Remotely RSS feed.',
+        description: desc || `${title} at ${companyName}.`,
+        recruiterHint: `Hiring Team · ${companyName}`,
+        visaSponsorship: /anywhere|worldwide/i.test(region) ? 'Worldwide Remote' : `Region: ${region}`,
+      });
+    }
+    return jobs;
+  } catch (err) {
+    recordSourceCall('weworkremotely_rss', false, err instanceof Error ? err.message : String(err));
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function fetchAggregatedLiveJobFeeds(filters: {
   query?: string;
   country?: string;
   city?: string;
   workMode?: string;
   contractType?: string;
+  excludedCompanies?: string[];
 }): Promise<{ jobs: NormalizedFeedJob[]; activeProviders: string[]; filteredOutCount: number }> {
   const q = clampStr(filters.query, 120).toLowerCase();
   const ctryTokens = clampStr(filters.country, 120)
@@ -1496,32 +1643,50 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
   const cty = clampStr(filters.city, 80).toLowerCase();
   const mode = clampStr(filters.workMode, 30);
   const contract = clampStr(filters.contractType, 30);
+  const excludedTokens = (Array.isArray(filters.excludedCompanies) ? filters.excludedCompanies : [])
+    .map((x) => String(x || '').toLowerCase().replace(/[^a-z0-9]/g, ''))
+    .filter((x) => x.length >= 2);
 
   const verifiedAts = loadVerifiedAtsJobsFromDb();
   const jobicyGeoKey = mapCountryToJobicyGeo(ctryTokens) || 'global';
   const adzunaKey = mapCountryToAdzunaCode(ctryTokens);
-  const [arbeitnow, remotive, muse, jobicy, himalayas, workingNomads, reliefweb, adzuna, jooble] =
-    await Promise.all([
-      withProviderFeedCache('arbeitnow::all', () => fetchArbeitnowJobs()),
-      withProviderFeedCache(`remotive::${q || 'all'}`, () => fetchRemotiveJobs(q)),
-      withProviderFeedCache('themuse::page1', () => fetchMuseJobs()),
-      withProviderFeedCache(`jobicy::${jobicyGeoKey}::${q || 'all'}`, () => fetchJobicyJobs(q, ctryTokens)),
-      withProviderFeedCache('himalayas::all', () => fetchHimalayasJobs()),
-      withProviderFeedCache(`workingnomads::${q || 'all'}`, () => fetchWorkingNomadsJobs(q)),
-      withProviderFeedCache(`reliefweb::${ctryTokens[0] || 'all'}::${q || 'all'}`, () =>
-        fetchReliefWebJobs(q, ctryTokens)
-      ),
-      withProviderFeedCache(`adzuna::${adzunaKey}::${q || 'all'}`, () => fetchAdzunaJobs(q, ctryTokens)),
-      withProviderFeedCache(`jooble::${ctryTokens[0] || 'all'}::${q || 'all'}`, () =>
-        fetchJoobleJobs(q, ctryTokens)
-      ),
-    ]);
+  const [
+    arbeitnow,
+    remotive,
+    muse,
+    jobicy,
+    himalayas,
+    workingNomads,
+    remoteOk,
+    wwrRss,
+    reliefweb,
+    adzuna,
+    jooble,
+  ] = await Promise.all([
+    withProviderFeedCache('arbeitnow::all', () => fetchArbeitnowJobs()),
+    withProviderFeedCache(`remotive::${q || 'all'}`, () => fetchRemotiveJobs(q)),
+    withProviderFeedCache('themuse::page1', () => fetchMuseJobs()),
+    withProviderFeedCache(`jobicy::${jobicyGeoKey}::${q || 'all'}`, () => fetchJobicyJobs(q, ctryTokens)),
+    withProviderFeedCache('himalayas::all', () => fetchHimalayasJobs()),
+    withProviderFeedCache(`workingnomads::${q || 'all'}`, () => fetchWorkingNomadsJobs(q)),
+    withProviderFeedCache('remoteok::all', () => fetchRemoteOkJobs()),
+    withProviderFeedCache('weworkremotely::rss', () => fetchWeWorkRemotelyRss()),
+    withProviderFeedCache(`reliefweb::${ctryTokens[0] || 'all'}::${q || 'all'}`, () =>
+      fetchReliefWebJobs(q, ctryTokens)
+    ),
+    withProviderFeedCache(`adzuna::${adzunaKey}::${q || 'all'}`, () => fetchAdzunaJobs(q, ctryTokens)),
+    withProviderFeedCache(`jooble::${ctryTokens[0] || 'all'}::${q || 'all'}`, () =>
+      fetchJoobleJobs(q, ctryTokens)
+    ),
+  ]);
 
   const activeProviders: string[] = [];
-  if (verifiedAts.length) activeProviders.push('Official ATS (Greenhouse/Lever/Ashby/Workday/SmartRecruiters)');
+  if (verifiedAts.length) activeProviders.push('Official ATS (Greenhouse/Lever/Ashby/Workday/SmartRecruiters/Recruitee/Workable)');
   if (reliefweb.length) activeProviders.push('ReliefWeb UN OCHA (Multi-Sector Global)');
   if (adzuna.length) activeProviders.push('Adzuna Multi-Sector');
   if (jooble.length) activeProviders.push('Jooble International');
+  if (remoteOk.length) activeProviders.push('RemoteOK Public API');
+  if (wwrRss.length) activeProviders.push('We Work Remotely RSS');
   if (workingNomads.length) activeProviders.push('Working Nomads Multi-Sector');
   if (himalayas.length) activeProviders.push('Himalayas Global');
   if (jobicy.length) activeProviders.push('Jobicy International');
@@ -1535,6 +1700,8 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
     ...reliefweb,
     ...adzuna,
     ...jooble,
+    ...remoteOk,
+    ...wwrRss,
     ...workingNomads,
     ...himalayas,
     ...jobicy,
@@ -1551,6 +1718,14 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
     if (!job.sourceUrl) {
       filteredOutCount++;
       continue;
+    }
+    if (excludedTokens.length > 0) {
+      const compNorm = job.company.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const urlNorm = job.sourceUrl.toLowerCase();
+      if (excludedTokens.some((ex) => (compNorm && (compNorm === ex || compNorm.includes(ex))) || urlNorm.includes(ex))) {
+        filteredOutCount++;
+        continue;
+      }
     }
     if (isDeadlineExpired(job.applicationDeadline) || isStaleListing(job.publishedDate)) {
       filteredOutCount++;
@@ -1599,8 +1774,9 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
   });
 
   return {
-    jobs: scored.slice(0, 160).map((s) => s.job),
+    jobs: scored.slice(0, 180).map((s) => s.job),
     activeProviders,
     filteredOutCount,
   };
 }
+

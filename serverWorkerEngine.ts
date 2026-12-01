@@ -15,10 +15,12 @@ import {
   enqueueBackgroundJob,
   failBackgroundJob,
   getAppMeta,
+  getAuthUserByUid,
   getBillingSubscription,
   getCompanyById,
   getDailyAiUsageSummary,
   isSourceEnabled,
+  listActiveAutomatedCampaigns,
   listActiveCandidateSubscriptions,
   listAllActiveCareerJobs,
   listCompanies,
@@ -1188,6 +1190,31 @@ async function executeJob(job: BackgroundJobRecord): Promise<Record<string, any>
         duplicatesPrevented: res.run.duplicatesPrevented,
       };
     }
+    case 'run_campaign_cycle': {
+      const campaignId = String(job.payload.campaignId || '').trim();
+      const uid = String(job.payload.uid || '').trim();
+      const email = String(job.payload.email || '').trim();
+      if (!campaignId || !uid) {
+        throw new Error('Missing campaignId or uid for run_campaign_cycle job.');
+      }
+      const { runDualEngineCampaignCycle } = await import('./serverCampaignEngine.ts');
+      const authRecord = getAuthUserByUid(uid);
+      const res = await runDualEngineCampaignCycle({
+        campaignId,
+        authUser: { uid, email: email || authRecord?.email || '', emailVerified: true },
+        trigger: job.payload.trigger === 'cron' ? 'cron' : 'worker',
+        allowWebSearch: job.payload.allowWebSearch !== false,
+      });
+      return {
+        campaignId,
+        runId: res.run.id,
+        status: res.run.status,
+        apiDiscovered: res.run.apiDiscoveredCount,
+        hiddenDiscovered: res.run.hiddenDiscoveredCount,
+        sentCount: res.run.sentCount,
+        actionRequiredCount: res.run.actionRequiredCount,
+      };
+    }
     default:
       throw new Error(`Unsupported background job type: ${job.jobType}`);
   }
@@ -1228,6 +1255,26 @@ export async function runWorkerTick(maxJobs = 3): Promise<{
           jobType: 'monitor_career_page',
           dedupKey: `recurring_career_${c.id}`,
           payload: { companyId: c.id },
+          createdBy: 'scheduler',
+        });
+        if (!deduplicated) scheduledRecurring++;
+      }
+    }
+
+    // 1B. Schedule active automated paid campaigns whose hourly interval has elapsed (offline execution)
+    const activeCampaigns = listActiveAutomatedCampaigns(30);
+    for (const cmp of activeCampaigns) {
+      const sub = getBillingSubscription(cmp.userId);
+      const isPaidPremium =
+        sub && sub.planId === 'candidate_premium' && (sub.status === 'active' || sub.status === 'trialing');
+      if (!isPaidPremium) continue;
+      const lastMs = cmp.lastRunAt ? Date.parse(cmp.lastRunAt) : 0;
+      if (!lastMs || nowMs - lastMs >= 60 * 60_000) {
+        const hourKey = new Date(nowMs).toISOString().slice(0, 13);
+        const { deduplicated } = enqueueBackgroundJob({
+          jobType: 'run_campaign_cycle',
+          dedupKey: `campaign_cycle_${cmp.id}_${hourKey}`,
+          payload: { campaignId: cmp.id, uid: cmp.userId, email: sub.email || '', trigger: 'worker' },
           createdBy: 'scheduler',
         });
         if (!deduplicated) scheduledRecurring++;
@@ -1388,6 +1435,26 @@ export async function runCronBatch(options?: {
           jobType: 'run_candidate_auto_apply',
           dedupKey: `auto_apply_${aa.uid}_${hourKey}`,
           payload: { uid: aa.uid, email: sub.email || '' },
+          createdBy: options?.trigger || 'hostinger_cron',
+        });
+        if (!deduplicated) scheduledRecurring++;
+      }
+    }
+
+    // 2C. Schedule recurring dual-engine runs for active automated paid campaigns (runs even while user is offline)
+    const activeCampaigns = listActiveAutomatedCampaigns(40);
+    for (const cmp of activeCampaigns) {
+      const sub = getBillingSubscription(cmp.userId);
+      if (!sub || sub.planId !== 'candidate_premium' || (sub.status !== 'active' && sub.status !== 'trialing')) {
+        continue;
+      }
+      const lastRunMs = cmp.lastRunAt ? Date.parse(cmp.lastRunAt) : 0;
+      if (!lastRunMs || nowMs - lastRunMs >= 60 * 60_000) {
+        const hourKey = new Date(nowMs).toISOString().slice(0, 13);
+        const { deduplicated } = enqueueBackgroundJob({
+          jobType: 'run_campaign_cycle',
+          dedupKey: `campaign_cycle_${cmp.id}_${hourKey}`,
+          payload: { campaignId: cmp.id, uid: cmp.userId, email: sub.email || '', trigger: 'cron' },
           createdBy: options?.trigger || 'hostinger_cron',
         });
         if (!deduplicated) scheduledRecurring++;

@@ -372,6 +372,102 @@ async function fetchSmartRecruitersJobs(
   }
 }
 
+async function fetchRecruiteeJobs(
+  token: string,
+  fallbackCountry: string
+): Promise<NormalizedCareerJob[]> {
+  if (!isSourceEnabled('recruitee_api')) {
+    throw new Error('Source recruitee_api is paused or rate-limited by administrator.');
+  }
+  const url = `https://${encodeURIComponent(token)}.recruitee.com/api/offers/`;
+  try {
+    const res = await fetchWithTimeout(url);
+    if (!res.ok) {
+      recordSourceCall('recruitee_api', false, `HTTP ${res.status} for ${token}`);
+      throw new Error(`Recruitee API returned HTTP ${res.status} for "${token}"`);
+    }
+    const data = (await res.json()) as { offers?: any[] };
+    recordSourceCall('recruitee_api', true);
+    const items = Array.isArray(data.offers) ? data.offers.slice(0, 100) : [];
+    return items.map((j) => {
+      const title = clampStr(j.title || 'Open Role', 180);
+      const location = clampStr(j.location || j.city || fallbackCountry || 'Global', 120);
+      const country = clampStr(j.country || inferCountryFromLocation(location, fallbackCountry), 80);
+      const department = clampStr(j.department || '', 100);
+      const jobUrl = sanitizeHttpUrl(j.careers_url || j.careers_apply_url);
+      const workMode: 'Remote' | 'Hybrid' | 'On-site' = j.remote
+        ? 'Remote'
+        : j.hybrid
+          ? 'Hybrid'
+          : inferWorkMode(location, title);
+      const plainDesc = stripHtml(j.description || '').slice(0, 2000);
+      return {
+        externalId: `rec_${String(j.id || j.slug)}`,
+        title,
+        department,
+        location,
+        country,
+        workMode,
+        contractType: clampStr(j.employment_type_code || 'Full-time', 60),
+        skills: extractSkillsFromText(`${title} ${department} ${plainDesc}`),
+        url: jobUrl,
+        atsSource: 'Recruitee Official API',
+        contentHash: computeJobHash({ title, department, location, workMode, url: jobUrl }),
+      };
+    });
+  } catch (err) {
+    recordSourceCall('recruitee_api', false, err instanceof Error ? err.message : String(err));
+    throw err;
+  }
+}
+
+async function fetchWorkableJobs(
+  token: string,
+  fallbackCountry: string
+): Promise<NormalizedCareerJob[]> {
+  if (!isSourceEnabled('workable_api')) {
+    throw new Error('Source workable_api is paused or rate-limited by administrator.');
+  }
+  const url = `https://apply.workable.com/api/v1/widget/accounts/${encodeURIComponent(token)}`;
+  try {
+    const res = await fetchWithTimeout(url);
+    if (!res.ok) {
+      recordSourceCall('workable_api', false, `HTTP ${res.status} for ${token}`);
+      throw new Error(`Workable API returned HTTP ${res.status} for "${token}"`);
+    }
+    const data = (await res.json()) as { jobs?: any[] };
+    recordSourceCall('workable_api', true);
+    const items = Array.isArray(data.jobs) ? data.jobs.slice(0, 100) : [];
+    return items.map((j) => {
+      const title = clampStr(j.title || 'Open Role', 180);
+      const city = j.city || '';
+      const country = j.country || fallbackCountry || 'Global';
+      const location = clampStr([city, country].filter(Boolean).join(', ') || fallbackCountry || 'Global', 120);
+      const department = clampStr(j.department || '', 100);
+      const jobUrl = sanitizeHttpUrl(j.url || j.application_url);
+      const workMode: 'Remote' | 'Hybrid' | 'On-site' = j.telecommuting
+        ? 'Remote'
+        : inferWorkMode(location, title);
+      return {
+        externalId: `wk_${String(j.shortcode || j.id)}`,
+        title,
+        department,
+        location,
+        country: clampStr(country, 80),
+        workMode,
+        contractType: clampStr(j.employment_type || 'Full-time', 60),
+        skills: extractSkillsFromText(`${title} ${department}`),
+        url: jobUrl,
+        atsSource: 'Workable Official Widget API',
+        contentHash: computeJobHash({ title, department, location, workMode, url: jobUrl }),
+      };
+    });
+  } catch (err) {
+    recordSourceCall('workable_api', false, err instanceof Error ? err.message : String(err));
+    throw err;
+  }
+}
+
 async function isRobotsAllowed(targetUrl: string): Promise<boolean> {
   try {
     const parsed = new URL(targetUrl);
@@ -479,16 +575,96 @@ async function fetchCustomCareerJsonLd(
         // ignore malformed json-ld blocks
       }
     }
+
+    // If no Schema.org JSON-LD found, safely inspect the HTML for an embedded official ATS board URL
+    if (jobs.length === 0) {
+      const atsUrlMatches = html.match(
+        /https?:\/\/(?:boards\.greenhouse\.io|job-boards\.greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com|jobs\.smartrecruiters\.com|apply\.workable\.com|[a-z0-9-]+\.recruitee\.com)\/[a-zA-Z0-9._/?=&-]+/gi
+      );
+      if (atsUrlMatches && atsUrlMatches.length > 0) {
+        for (const candidateUrl of Array.from(new Set(atsUrlMatches)).slice(0, 3)) {
+          const detected = detectAtsFromCareersUrl(candidateUrl);
+          if (detected.provider === 'none' || detected.provider === 'custom_jsonld' || !detected.token) {
+            continue;
+          }
+          try {
+            let embeddedJobs: NormalizedCareerJob[] = [];
+            if (detected.provider === 'greenhouse') embeddedJobs = await fetchGreenhouseJobs(detected.token, fallbackCountry);
+            else if (detected.provider === 'lever') embeddedJobs = await fetchLeverJobs(detected.token, fallbackCountry);
+            else if (detected.provider === 'ashby') embeddedJobs = await fetchAshbyJobs(detected.token, fallbackCountry);
+            else if (detected.provider === 'smartrecruiters') embeddedJobs = await fetchSmartRecruitersJobs(detected.token, fallbackCountry);
+            else if (detected.provider === 'recruitee') embeddedJobs = await fetchRecruiteeJobs(detected.token, fallbackCountry);
+            else if (detected.provider === 'workable') embeddedJobs = await fetchWorkableJobs(detected.token, fallbackCountry);
+            if (embeddedJobs.length > 0) {
+              return { jobs: embeddedJobs.slice(0, 100) };
+            }
+          } catch {
+            // Try next embedded ATS link if any
+          }
+        }
+      }
+    }
+
     return {
       jobs: jobs.slice(0, 100),
       warning:
         jobs.length === 0
-          ? 'Page accessible (HTTP 200) mais aucun bloc structuré Schema.org JobPosting détecté. Utilisez l’URL ATS officielle (Greenhouse, Lever ou Ashby) pour une extraction complète.'
+          ? 'Page accessible (HTTP 200) mais aucun bloc structuré Schema.org JobPosting ni tableau ATS embarqué détecté.'
           : undefined,
     };
   } catch (err) {
     recordSourceCall('custom_career_jsonld', false, err instanceof Error ? err.message : String(err));
     throw err;
+  }
+}
+
+/**
+ * Public, robots.txt-compliant & SSRF-checked helper for the JOBFOUNDS Hidden Job Discovery Engine.
+ * Fetches live openings directly from an arbitrary verified company career page or public ATS board URL.
+ */
+export async function discoverPublicJobsFromCareerUrl(
+  targetUrl: string,
+  fallbackCountry = 'International'
+): Promise<{ jobs: NormalizedCareerJob[]; sourceLabel: string; warning?: string }> {
+  const cleanUrl = sanitizeHttpUrl(targetUrl);
+  if (!cleanUrl || !isSafePublicHttpUrl(cleanUrl)) {
+    return { jobs: [], sourceLabel: 'Invalid URL', warning: 'Unsafe or invalid public URL' };
+  }
+  const detected = detectAtsFromCareersUrl(cleanUrl);
+  try {
+    if (detected.provider === 'greenhouse' && detected.token) {
+      return { jobs: await fetchGreenhouseJobs(detected.token, fallbackCountry), sourceLabel: `Greenhouse (${detected.token})` };
+    }
+    if (detected.provider === 'lever' && detected.token) {
+      return { jobs: await fetchLeverJobs(detected.token, fallbackCountry), sourceLabel: `Lever (${detected.token})` };
+    }
+    if (detected.provider === 'ashby' && detected.token) {
+      return { jobs: await fetchAshbyJobs(detected.token, fallbackCountry), sourceLabel: `Ashby (${detected.token})` };
+    }
+    if (detected.provider === 'workday' && detected.token) {
+      return { jobs: await fetchWorkdayJobs(detected.token, fallbackCountry), sourceLabel: 'Workday CXS' };
+    }
+    if (detected.provider === 'smartrecruiters' && detected.token) {
+      return { jobs: await fetchSmartRecruitersJobs(detected.token, fallbackCountry), sourceLabel: `SmartRecruiters (${detected.token})` };
+    }
+    if (detected.provider === 'recruitee' && detected.token) {
+      return { jobs: await fetchRecruiteeJobs(detected.token, fallbackCountry), sourceLabel: `Recruitee (${detected.token})` };
+    }
+    if (detected.provider === 'workable' && detected.token) {
+      return { jobs: await fetchWorkableJobs(detected.token, fallbackCountry), sourceLabel: `Workable (${detected.token})` };
+    }
+    const custom = await fetchCustomCareerJsonLd(cleanUrl, fallbackCountry);
+    return {
+      jobs: custom.jobs,
+      sourceLabel: 'Official Career Page (JSON-LD / Embedded ATS)',
+      warning: custom.warning,
+    };
+  } catch (err) {
+    return {
+      jobs: [],
+      sourceLabel: detected.provider || 'custom_jsonld',
+      warning: err instanceof Error ? err.message : String(err),
+    };
   }
 }
 
@@ -523,6 +699,10 @@ export async function monitorCompanyCareerPage(companyId: string): Promise<Caree
     fetchedJobs = await fetchWorkdayJobs(token, company.country);
   } else if (atsProvider === 'smartrecruiters' && token) {
     fetchedJobs = await fetchSmartRecruitersJobs(token, company.country);
+  } else if (atsProvider === 'recruitee' && token) {
+    fetchedJobs = await fetchRecruiteeJobs(token, company.country);
+  } else if (atsProvider === 'workable' && token) {
+    fetchedJobs = await fetchWorkableJobs(token, company.country);
   } else if (company.careersUrl && isSafePublicHttpUrl(company.careersUrl)) {
     const custom = await fetchCustomCareerJsonLd(company.careersUrl, company.country);
     fetchedJobs = custom.jobs;

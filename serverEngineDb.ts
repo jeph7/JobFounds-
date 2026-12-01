@@ -22,6 +22,8 @@ export type AtsProvider =
   | 'ashby'
   | 'workday'
   | 'smartrecruiters'
+  | 'recruitee'
+  | 'workable'
   | 'custom_jsonld'
   | 'none';
 export type SignalType =
@@ -49,7 +51,8 @@ export type BackgroundJobType =
   | 'discover_hr_contacts'
   | 'evaluate_candidate_matches'
   | 'dispatch_notifications'
-  | 'run_candidate_auto_apply';
+  | 'run_candidate_auto_apply'
+  | 'run_campaign_cycle';
 
 export interface CompanyRecord {
   id: string;
@@ -893,7 +896,131 @@ export function getEngineDb(): DatabaseSync {
       source TEXT NOT NULL DEFAULT 'homepage',
       created_at TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS campaigns (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'draft',
+      professions_json TEXT NOT NULL DEFAULT '[]',
+      job_titles_json TEXT NOT NULL DEFAULT '[]',
+      sectors_json TEXT NOT NULL DEFAULT '[]',
+      skills_json TEXT NOT NULL DEFAULT '[]',
+      countries_json TEXT NOT NULL DEFAULT '[]',
+      cities_json TEXT NOT NULL DEFAULT '[]',
+      radius_km INTEGER NOT NULL DEFAULT 50,
+      work_modes_json TEXT NOT NULL DEFAULT '[]',
+      contract_types_json TEXT NOT NULL DEFAULT '[]',
+      salary_min INTEGER NOT NULL DEFAULT 0,
+      salary_max INTEGER NOT NULL DEFAULT 0,
+      experience_level TEXT NOT NULL DEFAULT '',
+      languages_json TEXT NOT NULL DEFAULT '[]',
+      target_companies_json TEXT NOT NULL DEFAULT '[]',
+      excluded_companies_json TEXT NOT NULL DEFAULT '[]',
+      email_signature TEXT NOT NULL DEFAULT '',
+      auto_apply_enabled INTEGER NOT NULL DEFAULT 0,
+      consent_granted INTEGER NOT NULL DEFAULT 0,
+      consent_timestamp TEXT,
+      min_match_score INTEGER NOT NULL DEFAULT 65,
+      last_run_at TEXT,
+      next_run_at TEXT,
+      stats_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_campaigns_user ON campaigns(user_id, updated_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_campaigns_status ON campaigns(status, auto_apply_enabled);
+
+    CREATE TABLE IF NOT EXISTS campaign_opportunities (
+      id TEXT PRIMARY KEY,
+      campaign_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      engine_source TEXT NOT NULL DEFAULT 'api_discovery',
+      source_name TEXT NOT NULL DEFAULT '',
+      company_id TEXT NOT NULL DEFAULT '',
+      company_name TEXT NOT NULL,
+      role_title TEXT NOT NULL,
+      location TEXT NOT NULL DEFAULT '',
+      country TEXT NOT NULL DEFAULT '',
+      work_mode TEXT NOT NULL DEFAULT 'Hybrid',
+      contract_type TEXT NOT NULL DEFAULT 'Full-time',
+      salary_range TEXT NOT NULL DEFAULT '',
+      official_url TEXT NOT NULL,
+      published_date TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL DEFAULT '',
+      skills_json TEXT NOT NULL DEFAULT '[]',
+      match_score INTEGER NOT NULL DEFAULT 0,
+      verification_status TEXT NOT NULL DEFAULT 'Verified',
+      dedup_hash TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'discovered',
+      submission_id TEXT NOT NULL DEFAULT '',
+      tailored_cv_note TEXT NOT NULL DEFAULT '',
+      cover_letter_preview TEXT NOT NULL DEFAULT '',
+      delivery_method TEXT NOT NULL DEFAULT '',
+      error_message TEXT NOT NULL DEFAULT '',
+      events_json TEXT NOT NULL DEFAULT '[]',
+      discovered_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(campaign_id, dedup_hash)
+    );
+    CREATE INDEX IF NOT EXISTS idx_campaign_opps_campaign ON campaign_opportunities(campaign_id, match_score DESC);
+    CREATE INDEX IF NOT EXISTS idx_campaign_opps_user ON campaign_opportunities(user_id, status);
+
+    CREATE TABLE IF NOT EXISTS campaign_runs (
+      id TEXT PRIMARY KEY,
+      campaign_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      trigger TEXT NOT NULL DEFAULT 'manual',
+      status TEXT NOT NULL DEFAULT 'running',
+      api_providers_json TEXT NOT NULL DEFAULT '[]',
+      hidden_sources_json TEXT NOT NULL DEFAULT '[]',
+      api_discovered_count INTEGER NOT NULL DEFAULT 0,
+      hidden_discovered_count INTEGER NOT NULL DEFAULT 0,
+      verified_count INTEGER NOT NULL DEFAULT 0,
+      matched_count INTEGER NOT NULL DEFAULT 0,
+      excluded_filtered_count INTEGER NOT NULL DEFAULT 0,
+      duplicates_removed_count INTEGER NOT NULL DEFAULT 0,
+      companies_identified_count INTEGER NOT NULL DEFAULT 0,
+      prepared_count INTEGER NOT NULL DEFAULT 0,
+      sent_count INTEGER NOT NULL DEFAULT 0,
+      action_required_count INTEGER NOT NULL DEFAULT 0,
+      failed_count INTEGER NOT NULL DEFAULT 0,
+      engine_a_error TEXT NOT NULL DEFAULT '',
+      engine_b_error TEXT NOT NULL DEFAULT '',
+      started_at TEXT NOT NULL,
+      finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_campaign_runs_campaign ON campaign_runs(campaign_id, started_at DESC);
+
+    CREATE TABLE IF NOT EXISTS user_excluded_companies (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      company_name TEXT NOT NULL,
+      normalized_key TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      UNIQUE(user_id, normalized_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_excluded_user ON user_excluded_companies(user_id);
   `);
+
+  // Safe additive migration for expanded plan_quota_configs columns
+  const quotaCols = new Set(
+    (
+      db.prepare('PRAGMA table_info(plan_quota_configs)').all() as Array<{ name: string }>
+    ).map((c) => c.name)
+  );
+  const ensureQuotaCol = (name: string, ddl: string) => {
+    if (!quotaCols.has(name)) {
+      db.exec(`ALTER TABLE plan_quota_configs ADD COLUMN ${name} ${ddl}`);
+    }
+  };
+  ensureQuotaCol('monthly_searches', 'INTEGER NOT NULL DEFAULT 100');
+  ensureQuotaCol('max_active_campaigns', 'INTEGER NOT NULL DEFAULT 1');
+  ensureQuotaCol('max_target_companies', 'INTEGER NOT NULL DEFAULT 25');
+  ensureQuotaCol('monthly_cv_generations', 'INTEGER NOT NULL DEFAULT 5');
+  ensureQuotaCol('monthly_cover_letters', 'INTEGER NOT NULL DEFAULT 5');
+  ensureQuotaCol('monthly_ai_actions', 'INTEGER NOT NULL DEFAULT 20');
 
   // Safe idempotent migration for account_directory if created with earlier draft columns
   const dirColsInitial = new Set(
@@ -959,17 +1086,23 @@ export function getEngineDb(): DatabaseSync {
     { id: 'ashby_api', name: 'Ashby Public Job Board API', category: 'ats', rateLimitPerHour: 120 },
     { id: 'workday_api', name: 'Workday Official CXS Careers API', category: 'ats', rateLimitPerHour: 90 },
     { id: 'smartrecruiters_api', name: 'SmartRecruiters Official Postings API', category: 'ats', rateLimitPerHour: 120 },
-    { id: 'custom_career_jsonld', name: 'Official Career Page JSON-LD Checker', category: 'ats', rateLimitPerHour: 60 },
+    { id: 'recruitee_api', name: 'Recruitee Official Public Offers API', category: 'ats', rateLimitPerHour: 120 },
+    { id: 'workable_api', name: 'Workable Official Public Widget API', category: 'ats', rateLimitPerHour: 120 },
+    { id: 'custom_career_jsonld', name: 'Official Career Page JSON-LD & Embedded ATS Checker', category: 'ats', rateLimitPerHour: 90 },
+    { id: 'hidden_career_crawler', name: 'Hidden Discovery — Official Sitemap & Career Pages', category: 'ats', rateLimitPerHour: 90 },
     { id: 'arbeitnow_api', name: 'Arbeitnow Public Job Feed', category: 'job_feed', rateLimitPerHour: 300 },
     { id: 'remotive_api', name: 'Remotive Remote Job Feed', category: 'job_feed', rateLimitPerHour: 300 },
     { id: 'themuse_api', name: 'The Muse Public Job API', category: 'job_feed', rateLimitPerHour: 300 },
     { id: 'jobicy_api', name: 'Jobicy International Job Feed', category: 'job_feed', rateLimitPerHour: 300 },
     { id: 'himalayas_api', name: 'Himalayas Global Job Feed', category: 'job_feed', rateLimitPerHour: 300 },
     { id: 'workingnomads_api', name: 'Working Nomads Multi-Sector Global Feed', category: 'job_feed', rateLimitPerHour: 300 },
+    { id: 'remoteok_api', name: 'RemoteOK Public JSON Job Feed', category: 'job_feed', rateLimitPerHour: 300 },
+    { id: 'weworkremotely_rss', name: 'We Work Remotely Official RSS Feed', category: 'job_feed', rateLimitPerHour: 300 },
     { id: 'reliefweb_api', name: 'ReliefWeb UN OCHA v2 Global Jobs (requires RELIEFWEB_APPNAME)', category: 'job_feed', rateLimitPerHour: 300 },
     { id: 'adzuna_api', name: 'Adzuna Global Multi-Sector Job API', category: 'job_feed', rateLimitPerHour: 240 },
     { id: 'jooble_api', name: 'Jooble International Multi-Sector API', category: 'job_feed', rateLimitPerHour: 240 },
     { id: 'gemini_google_search', name: 'Official Web Search & Signal Indexing', category: 'ai_search', rateLimitPerHour: 100 },
+    { id: 'hidden_web_discovery', name: 'Hidden Discovery — Public Career & ATS Web Search', category: 'ai_search', rateLimitPerHour: 80 },
     { id: 'dns_mx_verifier', name: 'DNS MX Corporate Domain Verifier', category: 'verification', rateLimitPerHour: 240 },
     { id: 'gmail_api', name: 'Gmail Read-Only Recruiter Reply Sync', category: 'verification', rateLimitPerHour: 120 },
     { id: 'resend_email', name: 'Transactional Email Relay (Resend)', category: 'notification', rateLimitPerHour: 100 },
@@ -1239,6 +1372,18 @@ export function detectAtsFromCareersUrl(careersUrl: string): {
       const token = parts[0];
       if (token && /^[a-zA-Z0-9._-]+$/.test(token)) {
         return { provider: 'smartrecruiters', token };
+      }
+    }
+    if (host.endsWith('.recruitee.com')) {
+      const token = host.replace(/\.recruitee\.com$/i, '').split('.').pop() || '';
+      if (token && /^[a-zA-Z0-9_-]+$/.test(token)) {
+        return { provider: 'recruitee', token: token.toLowerCase() };
+      }
+    }
+    if ((host === 'apply.workable.com' || host.endsWith('.workable.com')) && parts.length > 0) {
+      const token = parts[0];
+      if (token && /^[a-zA-Z0-9_-]+$/.test(token) && token.toLowerCase() !== 'j') {
+        return { provider: 'workable', token: token.toLowerCase() };
       }
     }
     return { provider: 'custom_jsonld', token: '' };
@@ -5080,8 +5225,14 @@ export type QuotaPlanId = 'free' | 'candidate_starter' | 'candidate_premium';
 
 export interface PlanQuotaConfigRecord {
   planId: QuotaPlanId;
+  monthlySearches: number; // -1 = unlimited
   monthlyManualApplications: number; // -1 = unlimited
   monthlyAutoApplications: number; // 0 = disabled, -1 = unlimited
+  maxActiveCampaigns: number; // -1 = unlimited
+  maxTargetCompanies: number; // -1 = unlimited
+  monthlyCvGenerations: number; // -1 = unlimited
+  monthlyCoverLetters: number; // -1 = unlimited
+  monthlyAiActions: number; // -1 = unlimited
   monthlyInterviewSimulations: number; // -1 = unlimited
   allowProCvTemplates: boolean;
   allowCvBoostAdvanced: boolean;
@@ -5094,8 +5245,14 @@ export interface PlanQuotaConfigRecord {
 const DEFAULT_PLAN_QUOTAS: Record<QuotaPlanId, Omit<PlanQuotaConfigRecord, 'updatedBy' | 'updatedAt'>> = {
   free: {
     planId: 'free',
+    monthlySearches: 60,
     monthlyManualApplications: 5,
     monthlyAutoApplications: 0,
+    maxActiveCampaigns: 1,
+    maxTargetCompanies: 25,
+    monthlyCvGenerations: 3,
+    monthlyCoverLetters: 3,
+    monthlyAiActions: 10,
     monthlyInterviewSimulations: 3,
     allowProCvTemplates: false,
     allowCvBoostAdvanced: false,
@@ -5104,8 +5261,14 @@ const DEFAULT_PLAN_QUOTAS: Record<QuotaPlanId, Omit<PlanQuotaConfigRecord, 'upda
   },
   candidate_starter: {
     planId: 'candidate_starter',
+    monthlySearches: 500,
     monthlyManualApplications: 50,
     monthlyAutoApplications: 0,
+    maxActiveCampaigns: 3,
+    maxTargetCompanies: 150,
+    monthlyCvGenerations: 25,
+    monthlyCoverLetters: 25,
+    monthlyAiActions: 80,
     monthlyInterviewSimulations: 15,
     allowProCvTemplates: false,
     allowCvBoostAdvanced: false,
@@ -5114,8 +5277,14 @@ const DEFAULT_PLAN_QUOTAS: Record<QuotaPlanId, Omit<PlanQuotaConfigRecord, 'upda
   },
   candidate_premium: {
     planId: 'candidate_premium',
+    monthlySearches: -1,
     monthlyManualApplications: 250,
     monthlyAutoApplications: 100,
+    maxActiveCampaigns: 10,
+    maxTargetCompanies: 1000,
+    monthlyCvGenerations: 200,
+    monthlyCoverLetters: 200,
+    monthlyAiActions: 500,
     monthlyInterviewSimulations: 100,
     allowProCvTemplates: true,
     allowCvBoostAdvanced: true,
@@ -5145,12 +5314,19 @@ export function getDefaultPlanQuotaConfig(planId: QuotaPlanId): PlanQuotaConfigR
 }
 
 function mapPlanQuotaRow(row: any, fallbackPlanId: QuotaPlanId): PlanQuotaConfigRecord {
+  const def = DEFAULT_PLAN_QUOTAS[fallbackPlanId] || DEFAULT_PLAN_QUOTAS.free;
   if (!row) return getDefaultPlanQuotaConfig(fallbackPlanId);
   return {
     planId: normalizeQuotaPlanId(row.plan_id),
-    monthlyManualApplications: Number(row.monthly_manual_applications ?? 5),
-    monthlyAutoApplications: Number(row.monthly_auto_applications ?? 0),
-    monthlyInterviewSimulations: Number(row.monthly_interview_simulations ?? 3),
+    monthlySearches: Number(row.monthly_searches ?? def.monthlySearches),
+    monthlyManualApplications: Number(row.monthly_manual_applications ?? def.monthlyManualApplications),
+    monthlyAutoApplications: Number(row.monthly_auto_applications ?? def.monthlyAutoApplications),
+    maxActiveCampaigns: Number(row.max_active_campaigns ?? def.maxActiveCampaigns),
+    maxTargetCompanies: Number(row.max_target_companies ?? def.maxTargetCompanies),
+    monthlyCvGenerations: Number(row.monthly_cv_generations ?? def.monthlyCvGenerations),
+    monthlyCoverLetters: Number(row.monthly_cover_letters ?? def.monthlyCoverLetters),
+    monthlyAiActions: Number(row.monthly_ai_actions ?? def.monthlyAiActions),
+    monthlyInterviewSimulations: Number(row.monthly_interview_simulations ?? def.monthlyInterviewSimulations),
     allowProCvTemplates: Boolean(row.allow_pro_cv_templates),
     allowCvBoostAdvanced: Boolean(row.allow_cv_boost_advanced),
     allowCandiboostAdvanced: Boolean(row.allow_candiboost_advanced),
@@ -5191,6 +5367,7 @@ export function updatePlanQuotaConfig(
 
   const next: PlanQuotaConfigRecord = {
     planId,
+    monthlySearches: clampQuota(patch.monthlySearches, current.monthlySearches),
     monthlyManualApplications: clampQuota(
       patch.monthlyManualApplications,
       current.monthlyManualApplications
@@ -5199,6 +5376,11 @@ export function updatePlanQuotaConfig(
       patch.monthlyAutoApplications,
       current.monthlyAutoApplications
     ),
+    maxActiveCampaigns: clampQuota(patch.maxActiveCampaigns, current.maxActiveCampaigns, 500),
+    maxTargetCompanies: clampQuota(patch.maxTargetCompanies, current.maxTargetCompanies, 50_000),
+    monthlyCvGenerations: clampQuota(patch.monthlyCvGenerations, current.monthlyCvGenerations),
+    monthlyCoverLetters: clampQuota(patch.monthlyCoverLetters, current.monthlyCoverLetters),
+    monthlyAiActions: clampQuota(patch.monthlyAiActions, current.monthlyAiActions),
     monthlyInterviewSimulations: clampQuota(
       patch.monthlyInterviewSimulations,
       current.monthlyInterviewSimulations
@@ -5224,13 +5406,21 @@ export function updatePlanQuotaConfig(
   const db = getEngineDb();
   db.prepare(
     `INSERT INTO plan_quota_configs (
-      plan_id, monthly_manual_applications, monthly_auto_applications,
-      monthly_interview_simulations, allow_pro_cv_templates, allow_cv_boost_advanced,
-      allow_candiboost_advanced, allow_auto_apply, updated_by, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      plan_id, monthly_searches, monthly_manual_applications, monthly_auto_applications,
+      max_active_campaigns, max_target_companies, monthly_cv_generations,
+      monthly_cover_letters, monthly_ai_actions, monthly_interview_simulations,
+      allow_pro_cv_templates, allow_cv_boost_advanced, allow_candiboost_advanced,
+      allow_auto_apply, updated_by, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(plan_id) DO UPDATE SET
+      monthly_searches = excluded.monthly_searches,
       monthly_manual_applications = excluded.monthly_manual_applications,
       monthly_auto_applications = excluded.monthly_auto_applications,
+      max_active_campaigns = excluded.max_active_campaigns,
+      max_target_companies = excluded.max_target_companies,
+      monthly_cv_generations = excluded.monthly_cv_generations,
+      monthly_cover_letters = excluded.monthly_cover_letters,
+      monthly_ai_actions = excluded.monthly_ai_actions,
       monthly_interview_simulations = excluded.monthly_interview_simulations,
       allow_pro_cv_templates = excluded.allow_pro_cv_templates,
       allow_cv_boost_advanced = excluded.allow_cv_boost_advanced,
@@ -5240,8 +5430,14 @@ export function updatePlanQuotaConfig(
       updated_at = excluded.updated_at`
   ).run(
     next.planId,
+    next.monthlySearches,
     next.monthlyManualApplications,
     next.monthlyAutoApplications,
+    next.maxActiveCampaigns,
+    next.maxTargetCompanies,
+    next.monthlyCvGenerations,
+    next.monthlyCoverLetters,
+    next.monthlyAiActions,
     next.monthlyInterviewSimulations,
     next.allowProCvTemplates ? 1 : 0,
     next.allowCvBoostAdvanced ? 1 : 0,
@@ -5259,8 +5455,14 @@ export function updatePlanQuotaConfig(
     targetType: 'plan_quota',
     targetId: next.planId,
     details: {
+      monthlySearches: next.monthlySearches,
       monthlyManualApplications: next.monthlyManualApplications,
       monthlyAutoApplications: next.monthlyAutoApplications,
+      maxActiveCampaigns: next.maxActiveCampaigns,
+      maxTargetCompanies: next.maxTargetCompanies,
+      monthlyCvGenerations: next.monthlyCvGenerations,
+      monthlyCoverLetters: next.monthlyCoverLetters,
+      monthlyAiActions: next.monthlyAiActions,
       monthlyInterviewSimulations: next.monthlyInterviewSimulations,
       allowProCvTemplates: next.allowProCvTemplates,
       allowCvBoostAdvanced: next.allowCvBoostAdvanced,
@@ -5509,6 +5711,1139 @@ export function countUserInterviewsInCurrentMonth(userId: string): number {
     )
     .get(cleanUid, monthStart) as { cnt?: number } | undefined;
   return Number(row?.cnt || 0);
+}
+
+// =============================================================================
+// Smart Campaigns, Dual-Engine Discovery Opportunities & Excluded Companies
+// =============================================================================
+
+export type CampaignStatus = 'draft' | 'active' | 'paused' | 'completed';
+export type CampaignEngineSource = 'api_discovery' | 'hidden_discovery' | 'employer_direct';
+export type CampaignOpportunityStatus =
+  | 'discovered'
+  | 'verified'
+  | 'prepared'
+  | 'sent'
+  | 'action_required'
+  | 'reply_received'
+  | 'interview'
+  | 'offer'
+  | 'rejected'
+  | 'failed'
+  | 'excluded';
+
+export interface CampaignStatsSnapshot {
+  apisQueried: number;
+  hiddenSourcesExplored: number;
+  offersDiscovered: number;
+  apiDiscovered: number;
+  hiddenDiscovered: number;
+  verifiedOffers: number;
+  matchedOffers: number;
+  companiesIdentified: number;
+  preparedCount: number;
+  sentCount: number;
+  repliesReceived: number;
+  actionRequiredCount: number;
+  failedCount: number;
+  excludedFiltered: number;
+}
+
+export interface CampaignRecord {
+  id: string;
+  userId: string;
+  name: string;
+  status: CampaignStatus;
+  professions: string[];
+  jobTitles: string[];
+  sectors: string[];
+  skills: string[];
+  countries: string[];
+  cities: string[];
+  radiusKm: number;
+  workModes: string[];
+  contractTypes: string[];
+  salaryMin: number;
+  salaryMax: number;
+  experienceLevel: string;
+  languages: string[];
+  targetCompanies: string[];
+  excludedCompanies: string[];
+  emailSignature: string;
+  autoApplyEnabled: boolean;
+  consentGranted: boolean;
+  consentTimestamp: string | null;
+  minMatchScore: number;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  stats: CampaignStatsSnapshot;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CampaignOpportunityEvent {
+  at: string;
+  status: string;
+  note: string;
+}
+
+export interface CampaignOpportunityRecord {
+  id: string;
+  campaignId: string;
+  userId: string;
+  engineSource: CampaignEngineSource;
+  sourceName: string;
+  companyId: string;
+  companyName: string;
+  roleTitle: string;
+  location: string;
+  country: string;
+  workMode: string;
+  contractType: string;
+  salaryRange: string;
+  officialUrl: string;
+  publishedDate: string;
+  description: string;
+  skills: string[];
+  matchScore: number;
+  verificationStatus: string;
+  dedupHash: string;
+  status: CampaignOpportunityStatus;
+  submissionId: string;
+  tailoredCvNote: string;
+  coverLetterPreview: string;
+  deliveryMethod: string;
+  errorMessage: string;
+  events: CampaignOpportunityEvent[];
+  discoveredAt: string;
+  updatedAt: string;
+}
+
+export interface CampaignRunRecord {
+  id: string;
+  campaignId: string;
+  userId: string;
+  trigger: 'manual' | 'worker' | 'cron';
+  status: 'running' | 'completed' | 'partial' | 'failed';
+  apiProviders: string[];
+  hiddenSources: string[];
+  apiDiscoveredCount: number;
+  hiddenDiscoveredCount: number;
+  verifiedCount: number;
+  matchedCount: number;
+  excludedFilteredCount: number;
+  duplicatesRemovedCount: number;
+  companiesIdentifiedCount: number;
+  preparedCount: number;
+  sentCount: number;
+  actionRequiredCount: number;
+  failedCount: number;
+  engineAError: string;
+  engineBError: string;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface UserExcludedCompanyRecord {
+  id: string;
+  userId: string;
+  companyName: string;
+  normalizedKey: string;
+  reason: string;
+  createdAt: string;
+}
+
+function safeJsonArray(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((x) => clampStr(String(x || ''), 120)).filter(Boolean);
+  }
+  try {
+    const parsed = JSON.parse(String(raw || '[]'));
+    return Array.isArray(parsed)
+      ? parsed.map((x) => clampStr(String(x || ''), 120)).filter(Boolean)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function defaultCampaignStats(): CampaignStatsSnapshot {
+  return {
+    apisQueried: 0,
+    hiddenSourcesExplored: 0,
+    offersDiscovered: 0,
+    apiDiscovered: 0,
+    hiddenDiscovered: 0,
+    verifiedOffers: 0,
+    matchedOffers: 0,
+    companiesIdentified: 0,
+    preparedCount: 0,
+    sentCount: 0,
+    repliesReceived: 0,
+    actionRequiredCount: 0,
+    failedCount: 0,
+    excludedFiltered: 0,
+  };
+}
+
+function mapCampaignRow(row: any): CampaignRecord {
+  let stats = defaultCampaignStats();
+  try {
+    const parsed = JSON.parse(String(row.stats_json || '{}'));
+    if (parsed && typeof parsed === 'object') {
+      stats = { ...stats, ...parsed };
+    }
+  } catch {
+    // keep default
+  }
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    name: String(row.name || 'Campaign'),
+    status: (['draft', 'active', 'paused', 'completed'].includes(String(row.status))
+      ? String(row.status)
+      : 'draft') as CampaignStatus,
+    professions: safeJsonArray(row.professions_json),
+    jobTitles: safeJsonArray(row.job_titles_json),
+    sectors: safeJsonArray(row.sectors_json),
+    skills: safeJsonArray(row.skills_json),
+    countries: safeJsonArray(row.countries_json),
+    cities: safeJsonArray(row.cities_json),
+    radiusKm: Number(row.radius_km || 50),
+    workModes: safeJsonArray(row.work_modes_json),
+    contractTypes: safeJsonArray(row.contract_types_json),
+    salaryMin: Number(row.salary_min || 0),
+    salaryMax: Number(row.salary_max || 0),
+    experienceLevel: String(row.experience_level || ''),
+    languages: safeJsonArray(row.languages_json),
+    targetCompanies: safeJsonArray(row.target_companies_json),
+    excludedCompanies: safeJsonArray(row.excluded_companies_json),
+    emailSignature: String(row.email_signature || ''),
+    autoApplyEnabled: Boolean(row.auto_apply_enabled),
+    consentGranted: Boolean(row.consent_granted),
+    consentTimestamp: row.consent_timestamp ? String(row.consent_timestamp) : null,
+    minMatchScore: Number(row.min_match_score || 65),
+    lastRunAt: row.last_run_at ? String(row.last_run_at) : null,
+    nextRunAt: row.next_run_at ? String(row.next_run_at) : null,
+    stats,
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+function mapCampaignOpportunityRow(row: any): CampaignOpportunityRecord {
+  let events: CampaignOpportunityEvent[] = [];
+  try {
+    const parsed = JSON.parse(String(row.events_json || '[]'));
+    if (Array.isArray(parsed)) events = parsed;
+  } catch {
+    events = [];
+  }
+  return {
+    id: String(row.id),
+    campaignId: String(row.campaign_id),
+    userId: String(row.user_id),
+    engineSource: (['api_discovery', 'hidden_discovery', 'employer_direct'].includes(String(row.engine_source))
+      ? String(row.engine_source)
+      : 'api_discovery') as CampaignEngineSource,
+    sourceName: String(row.source_name || ''),
+    companyId: String(row.company_id || ''),
+    companyName: String(row.company_name || ''),
+    roleTitle: String(row.role_title || ''),
+    location: String(row.location || ''),
+    country: String(row.country || ''),
+    workMode: String(row.work_mode || 'Hybrid'),
+    contractType: String(row.contract_type || 'Full-time'),
+    salaryRange: String(row.salary_range || ''),
+    officialUrl: String(row.official_url || ''),
+    publishedDate: String(row.published_date || ''),
+    description: String(row.description || ''),
+    skills: safeJsonArray(row.skills_json),
+    matchScore: Number(row.match_score || 0),
+    verificationStatus: String(row.verification_status || 'Verified'),
+    dedupHash: String(row.dedup_hash || ''),
+    status: String(row.status || 'discovered') as CampaignOpportunityStatus,
+    submissionId: String(row.submission_id || ''),
+    tailoredCvNote: String(row.tailored_cv_note || ''),
+    coverLetterPreview: String(row.cover_letter_preview || ''),
+    deliveryMethod: String(row.delivery_method || ''),
+    errorMessage: String(row.error_message || ''),
+    events,
+    discoveredAt: String(row.discovered_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+function mapCampaignRunRow(row: any): CampaignRunRecord {
+  return {
+    id: String(row.id),
+    campaignId: String(row.campaign_id),
+    userId: String(row.user_id),
+    trigger: (['manual', 'worker', 'cron'].includes(String(row.trigger))
+      ? String(row.trigger)
+      : 'manual') as CampaignRunRecord['trigger'],
+    status: (['running', 'completed', 'partial', 'failed'].includes(String(row.status))
+      ? String(row.status)
+      : 'completed') as CampaignRunRecord['status'],
+    apiProviders: safeJsonArray(row.api_providers_json),
+    hiddenSources: safeJsonArray(row.hidden_sources_json),
+    apiDiscoveredCount: Number(row.api_discovered_count || 0),
+    hiddenDiscoveredCount: Number(row.hidden_discovered_count || 0),
+    verifiedCount: Number(row.verified_count || 0),
+    matchedCount: Number(row.matched_count || 0),
+    excludedFilteredCount: Number(row.excluded_filtered_count || 0),
+    duplicatesRemovedCount: Number(row.duplicates_removed_count || 0),
+    companiesIdentifiedCount: Number(row.companies_identified_count || 0),
+    preparedCount: Number(row.prepared_count || 0),
+    sentCount: Number(row.sent_count || 0),
+    actionRequiredCount: Number(row.action_required_count || 0),
+    failedCount: Number(row.failed_count || 0),
+    engineAError: String(row.engine_a_error || ''),
+    engineBError: String(row.engine_b_error || ''),
+    startedAt: String(row.started_at || ''),
+    finishedAt: row.finished_at ? String(row.finished_at) : null,
+  };
+}
+
+export function normalizeExclusionKey(companyNameOrDomain: string): string {
+  return normalizeCanonicalName(
+    String(companyNameOrDomain || '')
+      .replace(/^https?:\/\//i, '')
+      .replace(/^www\./i, '')
+      .split('/')[0] || ''
+  );
+}
+
+export function listUserExcludedCompanies(userId: string): UserExcludedCompanyRecord[] {
+  const cleanUid = clampStr(userId, 128);
+  if (!cleanUid) return [];
+  const db = getEngineDb();
+  const rows = db
+    .prepare('SELECT * FROM user_excluded_companies WHERE user_id = ? ORDER BY created_at DESC')
+    .all(cleanUid) as any[];
+  return rows.map((r) => ({
+    id: String(r.id),
+    userId: String(r.user_id),
+    companyName: String(r.company_name),
+    normalizedKey: String(r.normalized_key),
+    reason: String(r.reason || ''),
+    createdAt: String(r.created_at || ''),
+  }));
+}
+
+export function addUserExcludedCompany(input: {
+  userId: string;
+  companyName: string;
+  reason?: string;
+}): UserExcludedCompanyRecord {
+  const cleanUid = clampStr(input.userId, 128);
+  const companyName = clampStr(input.companyName, 140);
+  const normalizedKey = normalizeExclusionKey(companyName);
+  if (!cleanUid || !companyName || !normalizedKey) {
+    throw new Error('Company name is required for exclusion.');
+  }
+  const db = getEngineDb();
+  const id = `excl_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO user_excluded_companies (id, user_id, company_name, normalized_key, reason, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, normalized_key) DO UPDATE SET
+       company_name = excluded.company_name,
+       reason = excluded.reason`
+  ).run(id, cleanUid, companyName, normalizedKey, clampStr(input.reason || '', 240), now);
+
+  const row = db
+    .prepare('SELECT * FROM user_excluded_companies WHERE user_id = ? AND normalized_key = ? LIMIT 1')
+    .get(cleanUid, normalizedKey) as any;
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    companyName: String(row.company_name),
+    normalizedKey: String(row.normalized_key),
+    reason: String(row.reason || ''),
+    createdAt: String(row.created_at || now),
+  };
+}
+
+export function removeUserExcludedCompany(userId: string, exclusionIdOrName: string): boolean {
+  const cleanUid = clampStr(userId, 128);
+  const cleanTarget = clampStr(exclusionIdOrName, 140);
+  if (!cleanUid || !cleanTarget) return false;
+  const db = getEngineDb();
+  const norm = normalizeExclusionKey(cleanTarget);
+  const res = db
+    .prepare('DELETE FROM user_excluded_companies WHERE user_id = ? AND (id = ? OR normalized_key = ?)')
+    .run(cleanUid, cleanTarget, norm);
+  return Number(res.changes || 0) > 0;
+}
+
+export function buildExcludedCompanyMatcher(
+  userId: string,
+  extraExcluded: string[] = []
+): (companyName: string, url?: string) => boolean {
+  const globalItems = listUserExcludedCompanies(userId).map((x) => x.normalizedKey);
+  const extraKeys = extraExcluded.map(normalizeExclusionKey).filter(Boolean);
+  const keySet = new Set<string>([...globalItems, ...extraKeys].filter((k) => k.length >= 2));
+  if (keySet.size === 0) return () => false;
+
+  const keys = Array.from(keySet);
+  return (companyName: string, url = ''): boolean => {
+    const compKey = normalizeExclusionKey(companyName);
+    const domain = url ? extractDomainFromUrl(url) : '';
+    const domainKey = domain ? normalizeExclusionKey(domain.split('.')[0] || domain) : '';
+    for (const k of keys) {
+      if (compKey && (compKey === k || compKey.includes(k) || (k.length >= 4 && k.includes(compKey)))) {
+        return true;
+      }
+      if (domainKey && domainKey.length >= 3 && (domainKey === k || domainKey.includes(k))) {
+        return true;
+      }
+    }
+    return false;
+  };
+}
+
+export function createCampaign(input: {
+  userId: string;
+  name: string;
+  status?: CampaignStatus;
+  professions?: string[];
+  jobTitles?: string[];
+  sectors?: string[];
+  skills?: string[];
+  countries?: string[];
+  cities?: string[];
+  radiusKm?: number;
+  workModes?: string[];
+  contractTypes?: string[];
+  salaryMin?: number;
+  salaryMax?: number;
+  experienceLevel?: string;
+  languages?: string[];
+  targetCompanies?: string[];
+  excludedCompanies?: string[];
+  emailSignature?: string;
+  autoApplyEnabled?: boolean;
+  consentGranted?: boolean;
+  minMatchScore?: number;
+}): CampaignRecord {
+  const db = getEngineDb();
+  const id = `cmp_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const now = new Date().toISOString();
+  const cleanList = (arr?: string[], limit = 40) =>
+    Array.from(
+      new Set((Array.isArray(arr) ? arr : []).map((x) => clampStr(String(x || ''), 120)).filter(Boolean))
+    ).slice(0, limit);
+
+  const consentGranted = Boolean(input.consentGranted);
+  const autoApplyEnabled = Boolean(input.autoApplyEnabled && consentGranted);
+  const status: CampaignStatus = input.status || 'active';
+  const nextRunAt = autoApplyEnabled ? now : null;
+
+  db.prepare(
+    `INSERT INTO campaigns (
+      id, user_id, name, status, professions_json, job_titles_json, sectors_json,
+      skills_json, countries_json, cities_json, radius_km, work_modes_json,
+      contract_types_json, salary_min, salary_max, experience_level, languages_json,
+      target_companies_json, excluded_companies_json, email_signature,
+      auto_apply_enabled, consent_granted, consent_timestamp, min_match_score,
+      last_run_at, next_run_at, stats_json, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`
+  ).run(
+    id,
+    clampStr(input.userId, 128),
+    clampStr(input.name || 'Smart Job Search Campaign', 160),
+    status,
+    JSON.stringify(cleanList(input.professions, 20)),
+    JSON.stringify(cleanList(input.jobTitles, 25)),
+    JSON.stringify(cleanList(input.sectors, 30)),
+    JSON.stringify(cleanList(input.skills, 40)),
+    JSON.stringify(cleanList(input.countries, 25)),
+    JSON.stringify(cleanList(input.cities, 25)),
+    Math.max(0, Math.min(500, Math.round(Number(input.radiusKm) || 50))),
+    JSON.stringify(cleanList(input.workModes, 10)),
+    JSON.stringify(cleanList(input.contractTypes, 15)),
+    Math.max(0, Math.round(Number(input.salaryMin) || 0)),
+    Math.max(0, Math.round(Number(input.salaryMax) || 0)),
+    clampStr(input.experienceLevel || '', 80),
+    JSON.stringify(cleanList(input.languages, 15)),
+    JSON.stringify(cleanList(input.targetCompanies, 200)),
+    JSON.stringify(cleanList(input.excludedCompanies, 200)),
+    clampStr(input.emailSignature || '', 1200),
+    autoApplyEnabled ? 1 : 0,
+    consentGranted ? 1 : 0,
+    consentGranted ? now : null,
+    Math.max(40, Math.min(95, Math.round(Number(input.minMatchScore) || 65))),
+    nextRunAt,
+    JSON.stringify(defaultCampaignStats()),
+    now,
+    now
+  );
+
+  return getCampaignById(id)!;
+}
+
+export function getCampaignById(id: string): CampaignRecord | null {
+  const db = getEngineDb();
+  const row = db.prepare('SELECT * FROM campaigns WHERE id = ? LIMIT 1').get(clampStr(id, 128)) as any;
+  return row ? mapCampaignRow(row) : null;
+}
+
+export function listUserCampaigns(userId: string): CampaignRecord[] {
+  const cleanUid = clampStr(userId, 128);
+  if (!cleanUid) return [];
+  const db = getEngineDb();
+  const rows = db
+    .prepare('SELECT * FROM campaigns WHERE user_id = ? ORDER BY updated_at DESC')
+    .all(cleanUid) as any[];
+  return rows.map(mapCampaignRow);
+}
+
+export function countUserActiveCampaigns(userId: string): number {
+  const cleanUid = clampStr(userId, 128);
+  if (!cleanUid) return 0;
+  const db = getEngineDb();
+  const row = db
+    .prepare("SELECT COUNT(*) AS cnt FROM campaigns WHERE user_id = ? AND status IN ('active', 'draft')")
+    .get(cleanUid) as { cnt?: number } | undefined;
+  return Number(row?.cnt || 0);
+}
+
+export function listActiveAutomatedCampaigns(limit = 50): CampaignRecord[] {
+  const db = getEngineDb();
+  const rows = db
+    .prepare(
+      `SELECT * FROM campaigns
+       WHERE status = 'active' AND auto_apply_enabled = 1 AND consent_granted = 1
+       ORDER BY COALESCE(last_run_at, '1970-01-01') ASC
+       LIMIT ?`
+    )
+    .all(Math.max(1, Math.min(200, limit))) as any[];
+  return rows.map(mapCampaignRow);
+}
+
+export function updateCampaign(
+  id: string,
+  userId: string,
+  patch: Partial<{
+    name: string;
+    status: CampaignStatus;
+    professions: string[];
+    jobTitles: string[];
+    sectors: string[];
+    skills: string[];
+    countries: string[];
+    cities: string[];
+    radiusKm: number;
+    workModes: string[];
+    contractTypes: string[];
+    salaryMin: number;
+    salaryMax: number;
+    experienceLevel: string;
+    languages: string[];
+    targetCompanies: string[];
+    excludedCompanies: string[];
+    emailSignature: string;
+    autoApplyEnabled: boolean;
+    consentGranted: boolean;
+    minMatchScore: number;
+    lastRunAt: string | null;
+    nextRunAt: string | null;
+    stats: CampaignStatsSnapshot;
+  }>
+): CampaignRecord | null {
+  const existing = getCampaignById(id);
+  if (!existing || existing.userId !== userId) return null;
+
+  const cleanList = (arr: string[] | undefined, fallback: string[], limit = 40) =>
+    arr === undefined
+      ? fallback
+      : Array.from(new Set(arr.map((x) => clampStr(String(x || ''), 120)).filter(Boolean))).slice(0, limit);
+
+  const now = new Date().toISOString();
+  const nextConsent =
+    patch.consentGranted !== undefined ? Boolean(patch.consentGranted) : existing.consentGranted;
+  const nextAuto =
+    patch.autoApplyEnabled !== undefined
+      ? Boolean(patch.autoApplyEnabled && nextConsent)
+      : existing.autoApplyEnabled && nextConsent;
+  const nextStatus: CampaignStatus = patch.status || existing.status;
+
+  const db = getEngineDb();
+  db.prepare(
+    `UPDATE campaigns SET
+      name = ?, status = ?, professions_json = ?, job_titles_json = ?, sectors_json = ?,
+      skills_json = ?, countries_json = ?, cities_json = ?, radius_km = ?, work_modes_json = ?,
+      contract_types_json = ?, salary_min = ?, salary_max = ?, experience_level = ?,
+      languages_json = ?, target_companies_json = ?, excluded_companies_json = ?,
+      email_signature = ?, auto_apply_enabled = ?, consent_granted = ?, consent_timestamp = ?,
+      min_match_score = ?, last_run_at = ?, next_run_at = ?, stats_json = ?, updated_at = ?
+     WHERE id = ? AND user_id = ?`
+  ).run(
+    patch.name !== undefined ? clampStr(patch.name, 160) : existing.name,
+    nextStatus,
+    JSON.stringify(cleanList(patch.professions, existing.professions, 20)),
+    JSON.stringify(cleanList(patch.jobTitles, existing.jobTitles, 25)),
+    JSON.stringify(cleanList(patch.sectors, existing.sectors, 30)),
+    JSON.stringify(cleanList(patch.skills, existing.skills, 40)),
+    JSON.stringify(cleanList(patch.countries, existing.countries, 25)),
+    JSON.stringify(cleanList(patch.cities, existing.cities, 25)),
+    patch.radiusKm !== undefined
+      ? Math.max(0, Math.min(500, Math.round(Number(patch.radiusKm) || 50)))
+      : existing.radiusKm,
+    JSON.stringify(cleanList(patch.workModes, existing.workModes, 10)),
+    JSON.stringify(cleanList(patch.contractTypes, existing.contractTypes, 15)),
+    patch.salaryMin !== undefined ? Math.max(0, Math.round(Number(patch.salaryMin) || 0)) : existing.salaryMin,
+    patch.salaryMax !== undefined ? Math.max(0, Math.round(Number(patch.salaryMax) || 0)) : existing.salaryMax,
+    patch.experienceLevel !== undefined ? clampStr(patch.experienceLevel, 80) : existing.experienceLevel,
+    JSON.stringify(cleanList(patch.languages, existing.languages, 15)),
+    JSON.stringify(cleanList(patch.targetCompanies, existing.targetCompanies, 200)),
+    JSON.stringify(cleanList(patch.excludedCompanies, existing.excludedCompanies, 200)),
+    patch.emailSignature !== undefined ? clampStr(patch.emailSignature, 1200) : existing.emailSignature,
+    nextAuto ? 1 : 0,
+    nextConsent ? 1 : 0,
+    nextConsent && !existing.consentTimestamp ? now : existing.consentTimestamp,
+    patch.minMatchScore !== undefined
+      ? Math.max(40, Math.min(95, Math.round(Number(patch.minMatchScore) || 65)))
+      : existing.minMatchScore,
+    patch.lastRunAt !== undefined ? patch.lastRunAt : existing.lastRunAt,
+    patch.nextRunAt !== undefined ? patch.nextRunAt : existing.nextRunAt,
+    JSON.stringify(patch.stats || existing.stats),
+    now,
+    existing.id,
+    userId
+  );
+
+  return getCampaignById(existing.id);
+}
+
+export function deleteCampaign(id: string, userId: string): boolean {
+  const existing = getCampaignById(id);
+  if (!existing || existing.userId !== userId) return false;
+  const db = getEngineDb();
+  db.prepare('DELETE FROM campaign_opportunities WHERE campaign_id = ? AND user_id = ?').run(id, userId);
+  db.prepare('DELETE FROM campaign_runs WHERE campaign_id = ? AND user_id = ?').run(id, userId);
+  const res = db.prepare('DELETE FROM campaigns WHERE id = ? AND user_id = ?').run(id, userId);
+  return Number(res.changes || 0) > 0;
+}
+
+export function createCampaignRun(input: {
+  campaignId: string;
+  userId: string;
+  trigger: 'manual' | 'worker' | 'cron';
+}): CampaignRunRecord {
+  const db = getEngineDb();
+  const id = `crun_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO campaign_runs (id, campaign_id, user_id, trigger, status, started_at)
+     VALUES (?, ?, ?, ?, 'running', ?)`
+  ).run(id, input.campaignId, input.userId, input.trigger, now);
+  const row = db.prepare('SELECT * FROM campaign_runs WHERE id = ?').get(id) as any;
+  return mapCampaignRunRow(row);
+}
+
+export function finishCampaignRun(
+  runId: string,
+  data: {
+    status: 'completed' | 'partial' | 'failed';
+    apiProviders: string[];
+    hiddenSources: string[];
+    apiDiscoveredCount: number;
+    hiddenDiscoveredCount: number;
+    verifiedCount: number;
+    matchedCount: number;
+    excludedFilteredCount: number;
+    duplicatesRemovedCount: number;
+    companiesIdentifiedCount: number;
+    preparedCount: number;
+    sentCount: number;
+    actionRequiredCount: number;
+    failedCount: number;
+    engineAError?: string;
+    engineBError?: string;
+  }
+): CampaignRunRecord | null {
+  const db = getEngineDb();
+  const now = new Date().toISOString();
+  db.prepare(
+    `UPDATE campaign_runs SET
+      status = ?, api_providers_json = ?, hidden_sources_json = ?,
+      api_discovered_count = ?, hidden_discovered_count = ?,
+      verified_count = ?, matched_count = ?, excluded_filtered_count = ?,
+      duplicates_removed_count = ?, companies_identified_count = ?,
+      prepared_count = ?, sent_count = ?, action_required_count = ?,
+      failed_count = ?, engine_a_error = ?, engine_b_error = ?, finished_at = ?
+     WHERE id = ?`
+  ).run(
+    data.status,
+    JSON.stringify(data.apiProviders.slice(0, 30)),
+    JSON.stringify(data.hiddenSources.slice(0, 30)),
+    data.apiDiscoveredCount,
+    data.hiddenDiscoveredCount,
+    data.verifiedCount,
+    data.matchedCount,
+    data.excludedFilteredCount,
+    data.duplicatesRemovedCount,
+    data.companiesIdentifiedCount,
+    data.preparedCount,
+    data.sentCount,
+    data.actionRequiredCount,
+    data.failedCount,
+    clampStr(data.engineAError || '', 400),
+    clampStr(data.engineBError || '', 400),
+    now,
+    runId
+  );
+  const row = db.prepare('SELECT * FROM campaign_runs WHERE id = ?').get(runId) as any;
+  return row ? mapCampaignRunRow(row) : null;
+}
+
+export function listCampaignRuns(campaignId: string, userId: string, limit = 12): CampaignRunRecord[] {
+  const db = getEngineDb();
+  const rows = db
+    .prepare(
+      `SELECT * FROM campaign_runs
+       WHERE campaign_id = ? AND user_id = ?
+       ORDER BY started_at DESC
+       LIMIT ?`
+    )
+    .all(campaignId, userId, Math.max(1, Math.min(50, limit))) as any[];
+  return rows.map(mapCampaignRunRow);
+}
+
+export function computeOpportunityDedupHash(companyName: string, roleTitle: string, officialUrl: string): string {
+  const normComp = normalizeCanonicalName(companyName);
+  const normRole = normalizeCanonicalName(roleTitle);
+  const cleanUrl = sanitizeHttpUrl(officialUrl).split('?')[0].toLowerCase();
+  return crypto
+    .createHash('sha256')
+    .update(`${normComp}::${normRole}::${cleanUrl}`)
+    .digest('hex')
+    .slice(0, 24);
+}
+
+export function upsertCampaignOpportunity(input: {
+  campaignId: string;
+  userId: string;
+  engineSource: CampaignEngineSource;
+  sourceName: string;
+  companyId?: string;
+  companyName: string;
+  roleTitle: string;
+  location?: string;
+  country?: string;
+  workMode?: string;
+  contractType?: string;
+  salaryRange?: string;
+  officialUrl: string;
+  publishedDate?: string;
+  description?: string;
+  skills?: string[];
+  matchScore: number;
+  verificationStatus?: string;
+  status?: CampaignOpportunityStatus;
+  submissionId?: string;
+  tailoredCvNote?: string;
+  coverLetterPreview?: string;
+  deliveryMethod?: string;
+  errorMessage?: string;
+  eventNote?: string;
+}): { record: CampaignOpportunityRecord; inserted: boolean } {
+  const db = getEngineDb();
+  const now = new Date().toISOString();
+  const dedupHash = computeOpportunityDedupHash(input.companyName, input.roleTitle, input.officialUrl);
+  const existing = db
+    .prepare('SELECT * FROM campaign_opportunities WHERE campaign_id = ? AND dedup_hash = ? LIMIT 1')
+    .get(input.campaignId, dedupHash) as any;
+
+  if (existing) {
+    const prev = mapCampaignOpportunityRow(existing);
+    const progressedOrder: Record<string, number> = {
+      discovered: 1,
+      verified: 2,
+      prepared: 3,
+      action_required: 4,
+      sent: 5,
+      reply_received: 6,
+      interview: 7,
+      offer: 8,
+      rejected: 8,
+      failed: 3,
+      excluded: 9,
+    };
+    const nextStatus: CampaignOpportunityStatus =
+      input.status && (progressedOrder[input.status] || 0) >= (progressedOrder[prev.status] || 0)
+        ? input.status
+        : prev.status;
+
+    const events = [...prev.events];
+    if (input.eventNote && nextStatus !== prev.status) {
+      events.push({ at: now, status: nextStatus, note: clampStr(input.eventNote, 300) });
+    }
+
+    db.prepare(
+      `UPDATE campaign_opportunities SET
+        match_score = ?, status = ?, submission_id = ?, tailored_cv_note = ?,
+        cover_letter_preview = ?, delivery_method = ?, error_message = ?,
+        events_json = ?, updated_at = ?
+       WHERE id = ?`
+    ).run(
+      Math.max(prev.matchScore, Math.min(99, Math.max(0, Math.round(input.matchScore)))),
+      nextStatus,
+      input.submissionId || prev.submissionId,
+      input.tailoredCvNote ? clampStr(input.tailoredCvNote, 600) : prev.tailoredCvNote,
+      input.coverLetterPreview ? clampStr(input.coverLetterPreview, 2500) : prev.coverLetterPreview,
+      input.deliveryMethod || prev.deliveryMethod,
+      input.errorMessage !== undefined ? clampStr(input.errorMessage, 400) : prev.errorMessage,
+      JSON.stringify(events.slice(-20)),
+      now,
+      prev.id
+    );
+    const updatedRow = db.prepare('SELECT * FROM campaign_opportunities WHERE id = ?').get(prev.id) as any;
+    return { record: mapCampaignOpportunityRow(updatedRow), inserted: false };
+  }
+
+  const id = `copp_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const status: CampaignOpportunityStatus = input.status || 'verified';
+  const initialEvents: CampaignOpportunityEvent[] = [
+    {
+      at: now,
+      status,
+      note: clampStr(
+        input.eventNote ||
+          `Discovered via ${
+            input.engineSource === 'hidden_discovery' ? 'Hidden Job Discovery' : 'API Discovery'
+          } (${input.sourceName})`,
+        300
+      ),
+    },
+  ];
+
+  db.prepare(
+    `INSERT INTO campaign_opportunities (
+      id, campaign_id, user_id, engine_source, source_name, company_id,
+      company_name, role_title, location, country, work_mode, contract_type,
+      salary_range, official_url, published_date, description, skills_json,
+      match_score, verification_status, dedup_hash, status, submission_id,
+      tailored_cv_note, cover_letter_preview, delivery_method, error_message,
+      events_json, discovered_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    input.campaignId,
+    input.userId,
+    input.engineSource,
+    clampStr(input.sourceName, 120),
+    clampStr(input.companyId || '', 120),
+    clampStr(input.companyName, 160),
+    clampStr(input.roleTitle, 200),
+    clampStr(input.location || '', 140),
+    clampStr(input.country || '', 100),
+    clampStr(input.workMode || 'Hybrid', 40),
+    clampStr(input.contractType || 'Full-time', 60),
+    clampStr(input.salaryRange || '', 100),
+    sanitizeHttpUrl(input.officialUrl),
+    clampStr(input.publishedDate || now.slice(0, 10), 40),
+    clampStr(input.description || '', 2000),
+    JSON.stringify((input.skills || []).map((s) => clampStr(s, 60)).filter(Boolean).slice(0, 15)),
+    Math.min(99, Math.max(0, Math.round(input.matchScore))),
+    clampStr(input.verificationStatus || 'Verified', 40),
+    dedupHash,
+    status,
+    clampStr(input.submissionId || '', 120),
+    clampStr(input.tailoredCvNote || '', 600),
+    clampStr(input.coverLetterPreview || '', 2500),
+    clampStr(input.deliveryMethod || '', 60),
+    clampStr(input.errorMessage || '', 400),
+    JSON.stringify(initialEvents),
+    now,
+    now
+  );
+
+  const row = db.prepare('SELECT * FROM campaign_opportunities WHERE id = ?').get(id) as any;
+  return { record: mapCampaignOpportunityRow(row), inserted: true };
+}
+
+export function listCampaignOpportunities(params: {
+  campaignId: string;
+  userId: string;
+  engineSource?: string;
+  status?: string;
+  limit?: number;
+}): CampaignOpportunityRecord[] {
+  const db = getEngineDb();
+  const clauses = ['campaign_id = ?', 'user_id = ?'];
+  const args: any[] = [params.campaignId, params.userId];
+  if (params.engineSource && params.engineSource !== 'all') {
+    clauses.push('engine_source = ?');
+    args.push(params.engineSource);
+  }
+  if (params.status && params.status !== 'all') {
+    clauses.push('status = ?');
+    args.push(params.status);
+  }
+  const safeLimit = Math.max(1, Math.min(300, params.limit || 150));
+  args.push(safeLimit);
+  const rows = db
+    .prepare(
+      `SELECT * FROM campaign_opportunities
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY match_score DESC, updated_at DESC
+       LIMIT ?`
+    )
+    .all(...args) as any[];
+  return rows.map(mapCampaignOpportunityRow);
+}
+
+export function updateCampaignOpportunityStatus(params: {
+  campaignId: string;
+  opportunityId: string;
+  userId: string;
+  status: CampaignOpportunityStatus;
+  note?: string;
+  submissionId?: string;
+}): CampaignOpportunityRecord | null {
+  const db = getEngineDb();
+  const row = db
+    .prepare(
+      'SELECT * FROM campaign_opportunities WHERE id = ? AND campaign_id = ? AND user_id = ? LIMIT 1'
+    )
+    .get(params.opportunityId, params.campaignId, params.userId) as any;
+  if (!row) return null;
+  const existing = mapCampaignOpportunityRow(row);
+  const now = new Date().toISOString();
+  const nextEvents = [
+    ...existing.events,
+    { at: now, status: params.status, note: clampStr(params.note || `Status updated to ${params.status}`, 300) },
+  ].slice(-25);
+
+  db.prepare(
+    `UPDATE campaign_opportunities
+     SET status = ?, submission_id = ?, events_json = ?, updated_at = ?
+     WHERE id = ? AND user_id = ?`
+  ).run(
+    params.status,
+    params.submissionId || existing.submissionId,
+    JSON.stringify(nextEvents),
+    now,
+    existing.id,
+    params.userId
+  );
+
+  refreshCampaignStatsFromDb(params.campaignId, params.userId);
+  const updated = db.prepare('SELECT * FROM campaign_opportunities WHERE id = ?').get(existing.id) as any;
+  return updated ? mapCampaignOpportunityRow(updated) : null;
+}
+
+export function refreshCampaignStatsFromDb(campaignId: string, userId: string): CampaignStatsSnapshot {
+  const db = getEngineDb();
+  const existing = getCampaignById(campaignId);
+  const baseStats = existing ? existing.stats : defaultCampaignStats();
+
+  const rows = db
+    .prepare(
+      'SELECT engine_source, status, company_name, verification_status, match_score FROM campaign_opportunities WHERE campaign_id = ? AND user_id = ?'
+    )
+    .all(campaignId, userId) as any[];
+
+  const companiesSet = new Set<string>();
+  let apiDiscovered = 0;
+  let hiddenDiscovered = 0;
+  let verifiedOffers = 0;
+  let matchedOffers = 0;
+  let preparedCount = 0;
+  let sentCount = 0;
+  let repliesReceived = 0;
+  let actionRequiredCount = 0;
+  let failedCount = 0;
+
+  for (const r of rows) {
+    const comp = normalizeCanonicalName(String(r.company_name || ''));
+    if (comp) companiesSet.add(comp);
+    if (r.engine_source === 'hidden_discovery') hiddenDiscovered++;
+    else apiDiscovered++;
+    if (String(r.verification_status || '') !== 'Unverified') verifiedOffers++;
+    if (Number(r.match_score || 0) >= (existing?.minMatchScore || 65)) matchedOffers++;
+    const st = String(r.status || '');
+    if (st === 'prepared') preparedCount++;
+    if (['sent', 'reply_received', 'interview', 'offer', 'rejected'].includes(st)) sentCount++;
+    if (['reply_received', 'interview', 'offer', 'rejected'].includes(st)) repliesReceived++;
+    if (st === 'action_required') actionRequiredCount++;
+    if (st === 'failed') failedCount++;
+  }
+
+  const nextStats: CampaignStatsSnapshot = {
+    ...baseStats,
+    offersDiscovered: rows.length,
+    apiDiscovered,
+    hiddenDiscovered,
+    verifiedOffers,
+    matchedOffers,
+    companiesIdentified: companiesSet.size,
+    preparedCount,
+    sentCount,
+    repliesReceived,
+    actionRequiredCount,
+    failedCount,
+  };
+
+  if (existing && existing.userId === userId) {
+    db.prepare('UPDATE campaigns SET stats_json = ?, updated_at = ? WHERE id = ? AND user_id = ?').run(
+      JSON.stringify(nextStats),
+      new Date().toISOString(),
+      campaignId,
+      userId
+    );
+  }
+  return nextStats;
+}
+
+export function countVerifiedCompaniesMatchingFilters(params: {
+  userId?: string;
+  sectors?: string[];
+  countries?: string[];
+  excludedCompanies?: string[];
+}): {
+  verifiedCompanyCount: number;
+  activeCareerJobsCount: number;
+  sampleCompanies: Array<{ id: string; name: string; sector: string; country: string; activeJobsCount: number }>;
+  totalDatabaseCompanies: number;
+} {
+  const companies = listCompanies({ limit: 500 });
+  const isExcluded = params.userId
+    ? buildExcludedCompanyMatcher(params.userId, params.excludedCompanies || [])
+    : (name: string) => {
+        const extra = (params.excludedCompanies || []).map(normalizeExclusionKey).filter(Boolean);
+        const key = normalizeExclusionKey(name);
+        return extra.some((k) => key === k || key.includes(k));
+      };
+
+  const cleanSectors = (params.sectors || []).map((s) => s.toLowerCase().trim()).filter(Boolean);
+  const cleanCountries = (params.countries || []).map((c) => c.toLowerCase().trim()).filter(Boolean);
+
+  const matched = companies.filter((c) => {
+    if (isExcluded(c.officialName, c.officialWebsite)) return false;
+    if (cleanSectors.length > 0) {
+      const compSec = `${c.sector} ${c.officialName}`.toLowerCase();
+      const sectorHit = cleanSectors.some((s) => {
+        const words = s.split(/[\s/&,-]+/).filter((w) => w.length >= 3);
+        return compSec.includes(s) || words.some((w) => compSec.includes(w));
+      });
+      if (!sectorHit) return false;
+    }
+    if (
+      cleanCountries.length > 0 &&
+      !cleanCountries.some((x) => x === 'all' || x === 'worldwide' || x === 'remote')
+    ) {
+      const compLoc = `${c.country} ${c.location}`.toLowerCase();
+      const countryHit =
+        compLoc.includes('global') ||
+        compLoc.includes('remote') ||
+        cleanCountries.some((cc) => compLoc.includes(cc) || cc.includes(compLoc));
+      if (!countryHit) return false;
+    }
+    return true;
+  });
+
+  const activeCareerJobsCount = matched.reduce((acc, c) => acc + Number(c.activeJobsCount || 0), 0);
+  return {
+    verifiedCompanyCount: matched.length,
+    activeCareerJobsCount,
+    sampleCompanies: matched.slice(0, 12).map((c) => ({
+      id: c.id,
+      name: c.officialName,
+      sector: c.sector || 'Multi-sector',
+      country: c.country || 'International',
+      activeJobsCount: Number(c.activeJobsCount || 0),
+    })),
+    totalDatabaseCompanies: companies.length,
+  };
+}
+
+export function countUserMonthlyUsageMetrics(userId: string): {
+  searchesThisMonth: number;
+  aiActionsThisMonth: number;
+  activeCampaigns: number;
+} {
+  const cleanUid = clampStr(userId, 128);
+  if (!cleanUid) return { searchesThisMonth: 0, aiActionsThisMonth: 0, activeCampaigns: 0 };
+  const db = getEngineDb();
+  const monthStart = getCurrentMonthStartIso();
+
+  const runsRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM campaign_runs WHERE user_id = ? AND started_at >= ?')
+    .get(cleanUid, monthStart) as { cnt?: number } | undefined;
+
+  const aiRow = db
+    .prepare("SELECT COUNT(*) AS cnt FROM ai_usage_logs WHERE uid = ? AND status = 'ok' AND created_at >= ?")
+    .get(cleanUid, monthStart) as { cnt?: number } | undefined;
+
+  return {
+    searchesThisMonth: Number(runsRow?.cnt || 0),
+    aiActionsThisMonth: Number(aiRow?.cnt || 0),
+    activeCampaigns: countUserActiveCampaigns(cleanUid),
+  };
+}
+
+export function getAdminCampaignsOverview(limit = 50) {
+  const db = getEngineDb();
+  const campaigns = (
+    db.prepare('SELECT * FROM campaigns ORDER BY updated_at DESC LIMIT ?').all(limit) as any[]
+  ).map(mapCampaignRow);
+
+  const recentRuns = (
+    db.prepare('SELECT * FROM campaign_runs ORDER BY started_at DESC LIMIT 30').all() as any[]
+  ).map(mapCampaignRunRow);
+
+  const totals = db
+    .prepare(
+      `SELECT
+        COUNT(*) AS totalOpps,
+        SUM(CASE WHEN engine_source = 'api_discovery' THEN 1 ELSE 0 END) AS apiOpps,
+        SUM(CASE WHEN engine_source = 'hidden_discovery' THEN 1 ELSE 0 END) AS hiddenOpps,
+        SUM(CASE WHEN engine_source = 'employer_direct' THEN 1 ELSE 0 END) AS employerOpps,
+        SUM(CASE WHEN verification_status != 'Unverified' THEN 1 ELSE 0 END) AS verifiedOpps,
+        SUM(CASE WHEN status IN ('sent', 'reply_received', 'interview', 'offer', 'rejected') THEN 1 ELSE 0 END) AS sentOpps,
+        SUM(CASE WHEN status = 'action_required' THEN 1 ELSE 0 END) AS actionRequiredOpps,
+        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failedOpps
+       FROM campaign_opportunities`
+    )
+    .get() as any;
+
+  const activeCampaignsCount = Number(
+    (db.prepare("SELECT COUNT(*) AS cnt FROM campaigns WHERE status = 'active'").get() as any)?.cnt || 0
+  );
+  const automatedCampaignsCount = Number(
+    (
+      db
+        .prepare("SELECT COUNT(*) AS cnt FROM campaigns WHERE status = 'active' AND auto_apply_enabled = 1")
+        .get() as any
+    )?.cnt || 0
+  );
+  const exclusionsCount = Number(
+    (db.prepare('SELECT COUNT(*) AS cnt FROM user_excluded_companies').get() as any)?.cnt || 0
+  );
+
+  return {
+    summary: {
+      totalCampaigns: campaigns.length,
+      activeCampaigns: activeCampaignsCount,
+      automatedCampaigns: automatedCampaignsCount,
+      totalExclusions: exclusionsCount,
+      totalOpportunities: Number(totals?.totalOpps || 0),
+      apiDiscoveredOpportunities: Number(totals?.apiOpps || 0),
+      hiddenDiscoveredOpportunities: Number(totals?.hiddenOpps || 0),
+      employerDirectOpportunities: Number(totals?.employerOpps || 0),
+      verifiedOpportunities: Number(totals?.verifiedOpps || 0),
+      sentApplications: Number(totals?.sentOpps || 0),
+      actionRequiredCount: Number(totals?.actionRequiredOpps || 0),
+      failedCount: Number(totals?.failedOpps || 0),
+    },
+    campaigns,
+    recentRuns,
+  };
 }
 
 

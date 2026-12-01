@@ -1329,6 +1329,12 @@ export interface PlanQuotaConfig {
   monthlyManualApplications: number;
   monthlyAutoApplications: number;
   monthlyInterviewSimulations: number;
+  monthlySearches: number;
+  maxActiveCampaigns: number;
+  maxTargetCompanies: number;
+  monthlyCvGenerations: number;
+  monthlyCoverLetters: number;
+  monthlyAiActions: number;
   allowProCvTemplates: boolean;
   allowCvBoostAdvanced: boolean;
   allowCandiboostAdvanced: boolean;
@@ -1342,6 +1348,12 @@ export interface UserQuotaSnapshot {
   monthlyManualLimit: number;
   monthlyAutoLimit: number;
   monthlyInterviewLimit: number;
+  monthlySearchesLimit: number;
+  maxActiveCampaigns: number;
+  maxTargetCompanies: number;
+  monthlyCvGenerationsLimit: number;
+  monthlyCoverLettersLimit: number;
+  monthlyAiActionsLimit: number;
   usedManualThisMonth: number;
   usedAutoThisMonth: number;
   usedTotalThisMonth: number;
@@ -1349,6 +1361,9 @@ export interface UserQuotaSnapshot {
   remainingAuto: number | null;
   usedInterviewsThisMonth: number;
   remainingInterviews: number | null;
+  usedSearchesThisMonth: number;
+  activeCampaignsCount: number;
+  usedAiActionsThisMonth: number;
   config: PlanQuotaConfig;
 }
 
@@ -1640,5 +1655,376 @@ export function subscribeNewsletter(email: string, lang: string, source = 'homep
     email: string;
   }>('POST', '/api/newsletter/subscribe', { email, lang, source });
 }
+
+// =============================================================================
+// DUAL-ENGINE INTELLIGENT CAMPAIGNS & EXCLUDED COMPANIES
+// =============================================================================
+export type CampaignStatus = 'draft' | 'active' | 'paused' | 'completed';
+export type CampaignEngineSource = 'api_discovery' | 'hidden_discovery' | 'employer_direct';
+export type CampaignOpportunityStatus =
+  | 'discovered'
+  | 'verified'
+  | 'prepared'
+  | 'sent'
+  | 'action_required'
+  | 'reply_received'
+  | 'interview'
+  | 'offer'
+  | 'rejected'
+  | 'failed'
+  | 'excluded';
+
+export interface CampaignStatsSnapshot {
+  apisQueried: number;
+  hiddenSourcesExplored: number;
+  offersDiscovered: number;
+  apiDiscovered: number;
+  hiddenDiscovered: number;
+  verifiedOffers: number;
+  matchedOffers: number;
+  companiesIdentified: number;
+  preparedCount: number;
+  sentCount: number;
+  repliesReceived: number;
+  actionRequiredCount: number;
+  failedCount: number;
+  excludedFiltered: number;
+}
+
+export interface CampaignRecord {
+  id: string;
+  userId: string;
+  name: string;
+  status: CampaignStatus;
+  professions: string[];
+  jobTitles: string[];
+  sectors: string[];
+  skills: string[];
+  countries: string[];
+  cities: string[];
+  radiusKm: number;
+  workModes: string[];
+  contractTypes: string[];
+  salaryMin: number;
+  salaryMax: number;
+  experienceLevel: string;
+  languages: string[];
+  targetCompanies: string[];
+  excludedCompanies: string[];
+  emailSignature: string;
+  autoApplyEnabled: boolean;
+  consentGranted: boolean;
+  consentTimestamp: string | null;
+  minMatchScore: number;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  stats: CampaignStatsSnapshot;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CampaignOpportunityEvent {
+  at: string;
+  status: string;
+  note: string;
+}
+
+export interface CampaignOpportunityRecord {
+  id: string;
+  campaignId: string;
+  userId: string;
+  engineSource: CampaignEngineSource;
+  sourceName: string;
+  companyId: string;
+  companyName: string;
+  roleTitle: string;
+  location: string;
+  country: string;
+  workMode: string;
+  contractType: string;
+  salaryRange: string;
+  officialUrl: string;
+  publishedDate: string;
+  description: string;
+  skills: string[];
+  matchScore: number;
+  verificationStatus: string;
+  dedupHash: string;
+  status: CampaignOpportunityStatus;
+  submissionId: string;
+  tailoredCvNote: string;
+  coverLetterPreview: string;
+  deliveryMethod: string;
+  errorMessage: string;
+  events: CampaignOpportunityEvent[];
+  discoveredAt: string;
+  updatedAt: string;
+}
+
+export interface CampaignRunRecord {
+  id: string;
+  campaignId: string;
+  userId: string;
+  trigger: 'manual' | 'worker' | 'cron';
+  status: 'running' | 'completed' | 'partial' | 'failed';
+  apiProviders: string[];
+  hiddenSources: string[];
+  apiDiscoveredCount: number;
+  hiddenDiscoveredCount: number;
+  verifiedCount: number;
+  matchedCount: number;
+  excludedFilteredCount: number;
+  duplicatesRemovedCount: number;
+  companiesIdentifiedCount: number;
+  preparedCount: number;
+  sentCount: number;
+  actionRequiredCount: number;
+  failedCount: number;
+  engineAError: string;
+  engineBError: string;
+  startedAt: string;
+  finishedAt: string | null;
+}
+
+export interface UserExcludedCompanyRecord {
+  id: string;
+  userId: string;
+  companyName: string;
+  normalizedKey: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface CompanyEstimateResponse {
+  verifiedCompanyCount: number;
+  activeCareerJobsCount: number;
+  sampleCompanies: Array<{
+    id: string;
+    name: string;
+    sector: string;
+    country: string;
+    activeJobsCount: number;
+  }>;
+  totalDatabaseCompanies: number;
+}
+
+export interface CampaignPayloadInput {
+  name: string;
+  status?: CampaignStatus;
+  professions?: string[];
+  jobTitles?: string[];
+  sectors?: string[];
+  skills?: string[];
+  countries?: string[];
+  cities?: string[];
+  radiusKm?: number;
+  workModes?: string[];
+  contractTypes?: string[];
+  salaryMin?: number;
+  salaryMax?: number;
+  experienceLevel?: string;
+  languages?: string[];
+  targetCompanies?: string[];
+  excludedCompanies?: string[];
+  emailSignature?: string;
+  autoApplyEnabled?: boolean;
+  consentGranted?: boolean;
+  minMatchScore?: number;
+}
+
+export interface AdminCampaignsOverviewResponse {
+  summary: {
+    totalCampaigns: number;
+    activeCampaigns: number;
+    automatedCampaigns: number;
+    totalExclusions: number;
+    totalOpportunities: number;
+    apiDiscoveredOpportunities: number;
+    hiddenDiscoveredOpportunities: number;
+    employerDirectOpportunities: number;
+    verifiedOpportunities: number;
+    sentApplications: number;
+    actionRequiredCount: number;
+    failedCount: number;
+  };
+  campaigns: CampaignRecord[];
+  recentRuns: CampaignRunRecord[];
+}
+
+export function fetchCampaigns() {
+  return requestJson<{
+    campaigns: CampaignRecord[];
+    exclusions: UserExcludedCompanyRecord[];
+    entitlements: BillingEntitlements;
+  }>('GET', '/api/campaigns');
+}
+
+export function estimateCampaignCompanies(payload: {
+  sectors: string[];
+  countries: string[];
+  excludedCompanies: string[];
+}) {
+  return requestJson<CompanyEstimateResponse>('POST', '/api/campaigns/estimate-companies', payload);
+}
+
+export function createCampaignApi(payload: CampaignPayloadInput) {
+  return requestJson<{
+    campaign: CampaignRecord;
+    exclusions: UserExcludedCompanyRecord[];
+  }>('POST', '/api/campaigns', payload);
+}
+
+export function updateCampaignApi(campaignId: string, payload: Partial<CampaignPayloadInput>) {
+  return requestJson<{
+    campaign: CampaignRecord;
+    exclusions: UserExcludedCompanyRecord[];
+  }>('PUT', `/api/campaigns/${encodeURIComponent(campaignId)}`, payload);
+}
+
+export function deleteCampaignApi(campaignId: string) {
+  return requestJson<{ deleted: boolean; id: string }>(
+    'DELETE',
+    `/api/campaigns/${encodeURIComponent(campaignId)}`
+  );
+}
+
+export function runCampaignNowApi(campaignId: string, allowWebSearch = true) {
+  return requestJson<{
+    campaign: CampaignRecord;
+    run: CampaignRunRecord;
+    opportunities: CampaignOpportunityRecord[];
+  }>('POST', `/api/campaigns/${encodeURIComponent(campaignId)}/run`, { allowWebSearch });
+}
+
+export function fetchCampaignOpportunities(
+  campaignId: string,
+  filters?: { engineSource?: string; status?: string }
+) {
+  const qs = new URLSearchParams();
+  if (filters?.engineSource && filters.engineSource !== 'all') {
+    qs.set('engineSource', filters.engineSource);
+  }
+  if (filters?.status && filters.status !== 'all') {
+    qs.set('status', filters.status);
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return requestJson<{
+    campaign: CampaignRecord;
+    opportunities: CampaignOpportunityRecord[];
+    runs: CampaignRunRecord[];
+  }>('GET', `/api/campaigns/${encodeURIComponent(campaignId)}/opportunities${suffix}`);
+}
+
+export function updateCampaignOpportunityStatusApi(
+  campaignId: string,
+  oppId: string,
+  payload: { status: CampaignOpportunityStatus; note?: string; submissionId?: string }
+) {
+  return requestJson<{
+    opportunity: CampaignOpportunityRecord;
+    campaign: CampaignRecord | null;
+  }>(
+    'PATCH',
+    `/api/campaigns/${encodeURIComponent(campaignId)}/opportunities/${encodeURIComponent(oppId)}`,
+    payload
+  );
+}
+
+export function fetchExcludedCompanies() {
+  return requestJson<{ exclusions: UserExcludedCompanyRecord[] }>('GET', '/api/exclusions');
+}
+
+export function addExcludedCompanyApi(companyName: string, reason = '') {
+  return requestJson<{
+    exclusion: UserExcludedCompanyRecord;
+    exclusions: UserExcludedCompanyRecord[];
+  }>('POST', '/api/exclusions', { companyName, reason });
+}
+
+export function removeExcludedCompanyApi(idOrName: string) {
+  return requestJson<{
+    removed: boolean;
+    exclusions: UserExcludedCompanyRecord[];
+  }>('DELETE', `/api/exclusions/${encodeURIComponent(idOrName)}`);
+}
+
+export function fetchAdminCampaignsOverview() {
+  return requestJson<AdminCampaignsOverviewResponse>('GET', '/api/admin/campaigns-overview');
+}
+
+export async function downloadCampaignTailoredCvPdf(
+  campaignId: string,
+  oppId: string,
+  fallbackFilename = 'CV-JOBFOUNDS.pdf'
+): Promise<void> {
+  const token = (await resolveBearerToken()) || '';
+  const res = await fetch(
+    `/api/campaigns/${encodeURIComponent(campaignId)}/opportunities/${encodeURIComponent(oppId)}/tailored-cv.pdf`,
+    {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    }
+  );
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error((err as any)?.error || `Téléchargement du CV PDF refusé (${res.status})`);
+  }
+  const blob = await res.blob();
+  const cd = res.headers.get('Content-Disposition') || '';
+  const match = cd.match(/filename="([^"]+)"/);
+  const filename = match?.[1] || fallbackFilename;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
+export interface AdminDeployReadinessArtifact {
+  path: string;
+  exists: boolean;
+  sizeBytes: number;
+  updatedAt: string | null;
+}
+
+export interface AdminDeployReadinessResponse {
+  readyToDeploy: boolean;
+  artifacts: {
+    frontendBuild: AdminDeployReadinessArtifact;
+    serverBundle: AdminDeployReadinessArtifact;
+    cronWorkerBundle: AdminDeployReadinessArtifact;
+  };
+  database: {
+    verifiedCompaniesCount: number;
+    activeCareerJobsCount: number;
+  };
+  cronCommand: string;
+  domain: string;
+  envChecks: Array<{
+    key: string;
+    label: string;
+    required: boolean;
+    configuredInRuntime: boolean;
+    configuredInDeployVault: boolean;
+  }>;
+}
+
+export function fetchAdminDeployReadiness() {
+  return requestJson<AdminDeployReadinessResponse>('GET', '/api/admin/deploy/readiness');
+}
+
+export function adminSeedVerifiedAtsCatalog() {
+  return requestJson<{
+    totalCatalog: number;
+    insertedCount: number;
+    queuedScans: number;
+  }>('POST', '/api/admin/companies/seed-verified-catalog', {});
+}
+
+
 
 

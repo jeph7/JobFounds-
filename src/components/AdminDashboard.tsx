@@ -57,6 +57,7 @@ import {
   UserAccountDoc,
 } from '../utils/firestoreService';
 import {
+  AdminCampaignsOverviewResponse,
   adminGrantAdminRole,
   adminMergeCompanies,
   adminModerateSubmission,
@@ -75,6 +76,7 @@ import {
   AdminUserDossier,
   createAdminSqliteBackup,
   downloadAdminSqliteBackup,
+  fetchAdminCampaignsOverview,
   fetchAdminEngineOverview,
   fetchAdminPlatformUsers,
   fetchAdminQuotas,
@@ -101,6 +103,7 @@ interface AdminDashboardProps {
 type AdminSubTab =
   | 'users'
   | 'quotas'
+  | 'campaigns'
   | 'submissions'
   | 'engine'
   | 'companies'
@@ -169,6 +172,7 @@ export function AdminDashboard({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [planQuotas, setPlanQuotas] = useState<PlanQuotaConfig[]>([]);
   const [quotasLoading, setQuotasLoading] = useState(false);
+  const [campaignsOverview, setCampaignsOverview] = useState<AdminCampaignsOverviewResponse | null>(null);
 
   const loadPlanQuotas = useCallback(async () => {
     if (!isAdmin) return;
@@ -196,6 +200,12 @@ export function AdminDashboard({
         monthlyManualApplications: cfg.monthlyManualApplications,
         monthlyAutoApplications: cfg.monthlyAutoApplications,
         monthlyInterviewSimulations: cfg.monthlyInterviewSimulations,
+        monthlySearches: cfg.monthlySearches,
+        maxActiveCampaigns: cfg.maxActiveCampaigns,
+        maxTargetCompanies: cfg.maxTargetCompanies,
+        monthlyCvGenerations: cfg.monthlyCvGenerations,
+        monthlyCoverLetters: cfg.monthlyCoverLetters,
+        monthlyAiActions: cfg.monthlyAiActions,
         allowProCvTemplates: cfg.allowProCvTemplates,
         allowCvBoostAdvanced: cfg.allowCvBoostAdvanced,
         allowCandiboostAdvanced: cfg.allowCandiboostAdvanced,
@@ -243,17 +253,19 @@ export function AdminDashboard({
     setEngineLoading(true);
     setEngineError(null);
     try {
-      const [overview, usersRes, subsRes, backupsRes] = await Promise.all([
+      const [overview, usersRes, subsRes, backupsRes, campRes] = await Promise.all([
         fetchAdminEngineOverview(),
         fetchAdminPlatformUsers(),
         fetchAdminSubmissions(),
         fetchAdminSqliteBackups().catch(() => ({ backups: [] as SqliteBackupFileItem[] })),
+        fetchAdminCampaignsOverview().catch(() => null),
       ]);
       setEngineData(overview);
       setPlatformUsers(usersRes.users || []);
       setAdminRoles(usersRes.admins || []);
       setSubmissions(subsRes.submissions || []);
       setSqliteBackups(backupsRes.backups || []);
+      setCampaignsOverview(campRes);
     } catch (err) {
       setEngineError(
         err instanceof Error ? err.message : 'Impossible de charger les données administrateur.'
@@ -1122,6 +1134,7 @@ export function AdminDashboard({
               [
                 ['users', `${lang === 'fr' ? 'Utilisateurs & Admins' : 'Users & Admins'} (${unifiedUsers.length})`],
                 ['quotas', lang === 'fr' ? 'Quotas & Offres' : 'Quotas & Plans'],
+                ['campaigns', `${lang === 'fr' ? 'Campagnes & Moteurs' : 'Campaigns & Engines'} (${campaignsOverview?.summary.totalCampaigns ?? 0})`],
                 ['submissions', `${lang === 'fr' ? 'Candidatures' : 'Applications'} (${submissions.length})`],
                 ['companies', `${lang === 'fr' ? 'Entreprises' : 'Companies'} (${engineData?.companies.length ?? 0})`],
                 ['signals', `${lang === 'fr' ? 'Signaux' : 'Signals'} (${engineData?.signals.length ?? 0})`],
@@ -2633,6 +2646,99 @@ export function AdminDashboard({
                         />
                       </label>
 
+                      <label className="block space-y-1">
+                        <span className="font-medium text-slate-700">
+                          {lang === 'fr'
+                            ? 'Recherches double-moteur / mois (-1 = illimité)'
+                            : 'Dual-engine searches / month (-1 = unlimited)'}
+                        </span>
+                        <input
+                          type="number"
+                          min={-1}
+                          value={cfg.monthlySearches ?? 20}
+                          onChange={(e) =>
+                            updateField({ monthlySearches: Number(e.target.value) })
+                          }
+                          className="w-full px-3 py-1.5 font-mono tabular-nums bg-white border border-jf-border rounded-lg"
+                        />
+                      </label>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <label className="block space-y-1">
+                          <span className="font-medium text-slate-700">
+                            {lang === 'fr' ? 'Campagnes actives max' : 'Max active campaigns'}
+                          </span>
+                          <input
+                            type="number"
+                            min={-1}
+                            value={cfg.maxActiveCampaigns ?? 1}
+                            onChange={(e) =>
+                              updateField({ maxActiveCampaigns: Number(e.target.value) })
+                            }
+                            className="w-full px-3 py-1.5 font-mono tabular-nums bg-white border border-jf-border rounded-lg"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="font-medium text-slate-700">
+                            {lang === 'fr' ? 'Entreprises ciblées max' : 'Max target companies'}
+                          </span>
+                          <input
+                            type="number"
+                            min={-1}
+                            value={cfg.maxTargetCompanies ?? 25}
+                            onChange={(e) =>
+                              updateField({ maxTargetCompanies: Number(e.target.value) })
+                            }
+                            className="w-full px-3 py-1.5 font-mono tabular-nums bg-white border border-jf-border rounded-lg"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2">
+                        <label className="block space-y-1">
+                          <span className="font-medium text-slate-700">
+                            {lang === 'fr' ? 'CV / mois' : 'CVs / mo'}
+                          </span>
+                          <input
+                            type="number"
+                            min={-1}
+                            value={cfg.monthlyCvGenerations ?? 5}
+                            onChange={(e) =>
+                              updateField({ monthlyCvGenerations: Number(e.target.value) })
+                            }
+                            className="w-full px-2.5 py-1.5 font-mono tabular-nums bg-white border border-jf-border rounded-lg"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="font-medium text-slate-700">
+                            {lang === 'fr' ? 'Lettres / mois' : 'Letters / mo'}
+                          </span>
+                          <input
+                            type="number"
+                            min={-1}
+                            value={cfg.monthlyCoverLetters ?? 5}
+                            onChange={(e) =>
+                              updateField({ monthlyCoverLetters: Number(e.target.value) })
+                            }
+                            className="w-full px-2.5 py-1.5 font-mono tabular-nums bg-white border border-jf-border rounded-lg"
+                          />
+                        </label>
+                        <label className="block space-y-1">
+                          <span className="font-medium text-slate-700">
+                            {lang === 'fr' ? 'Actions IA / mois' : 'AI / mo'}
+                          </span>
+                          <input
+                            type="number"
+                            min={-1}
+                            value={cfg.monthlyAiActions ?? 25}
+                            onChange={(e) =>
+                              updateField({ monthlyAiActions: Number(e.target.value) })
+                            }
+                            className="w-full px-2.5 py-1.5 font-mono tabular-nums bg-white border border-jf-border rounded-lg"
+                          />
+                        </label>
+                      </div>
+
                       <div className="pt-2 space-y-2 border-t border-jf-border">
                         {(
                           [
@@ -2671,6 +2777,174 @@ export function AdminDashboard({
                 );
               })}
             </div>
+          </div>
+        )}
+
+        {/* TAB CAMPAIGNS: DUAL-ENGINE MONITORING, DISCOVERY QUALITY & DELIVERY RATES */}
+        {activeSubTab === 'campaigns' && (
+          <div className="space-y-6 text-xs">
+            <div>
+              <h2 className="text-sm font-semibold text-jf-navy">
+                {lang === 'fr'
+                  ? 'Monitoring des campagnes intelligentes & double moteur de découverte'
+                  : 'Smart Campaigns & Dual-Engine Discovery Monitoring'}
+              </h2>
+              <p className="text-slate-600 mt-0.5">
+                {lang === 'fr'
+                  ? 'Suivi temps réel des campagnes actives, de la répartition Moteur A (APIs) vs Moteur B (Offres cachées), des exclusions et des envois réels.'
+                  : 'Real-time oversight of active campaigns, Engine A (APIs) vs Engine B (Hidden Discovery) yield, excluded companies, and verified deliveries.'}
+              </p>
+            </div>
+
+            {campaignsOverview ? (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {[
+                    {
+                      label: lang === 'fr' ? 'Campagnes actives / Auto' : 'Active / Automated',
+                      value: `${campaignsOverview.summary.activeCampaigns} / ${campaignsOverview.summary.automatedCampaigns}`,
+                    },
+                    {
+                      label: lang === 'fr' ? 'Offres API / Cachées' : 'API / Hidden Opps',
+                      value: `${campaignsOverview.summary.apiDiscoveredOpportunities} / ${campaignsOverview.summary.hiddenDiscoveredOpportunities}`,
+                    },
+                    {
+                      label: lang === 'fr' ? 'Vérifiées / Envoyées' : 'Verified / Sent',
+                      value: `${campaignsOverview.summary.verifiedOpportunities} / ${campaignsOverview.summary.sentApplications}`,
+                    },
+                    {
+                      label: lang === 'fr' ? 'Action requise / Échecs / Excl.' : 'Action / Failed / Excl.',
+                      value: `${campaignsOverview.summary.actionRequiredCount} / ${campaignsOverview.summary.failedCount} / ${campaignsOverview.summary.totalExclusions}`,
+                    },
+                  ].map((card) => (
+                    <div
+                      key={card.label}
+                      className="p-4 bg-jf-ice border border-jf-border rounded-xl space-y-1"
+                    >
+                      <div className="text-[11px] text-slate-500">{card.label}</div>
+                      <div className="font-mono text-base font-bold tabular-nums text-jf-navy">
+                        {card.value}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Active Campaigns Table */}
+                <div className="space-y-2">
+                  <h3 className="font-semibold text-jf-navy">
+                    {lang === 'fr' ? 'Campagnes enregistrées' : 'Registered Campaigns'} (
+                    {campaignsOverview.campaigns.length})
+                  </h3>
+                  {campaignsOverview.campaigns.length === 0 ? (
+                    <p className="text-slate-500 py-4 text-center border border-dashed border-jf-border rounded-xl">
+                      {lang === 'fr'
+                        ? 'Aucune campagne créée pour le moment.'
+                        : 'No campaigns created yet.'}
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto border border-jf-border rounded-xl">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="bg-jf-ice border-b border-jf-border text-slate-600">
+                            <th className="py-2 px-3 font-semibold">{lang === 'fr' ? 'Campagne' : 'Campaign'}</th>
+                            <th className="py-2 px-3 font-semibold">UID</th>
+                            <th className="py-2 px-3 font-semibold">{lang === 'fr' ? 'Statut / Mode' : 'Status / Mode'}</th>
+                            <th className="py-2 px-3 font-semibold">API / Hidden</th>
+                            <th className="py-2 px-3 font-semibold">{lang === 'fr' ? 'Envoyées / Action' : 'Sent / Action'}</th>
+                            <th className="py-2 px-3 font-semibold text-right">{lang === 'fr' ? 'Dernier cycle' : 'Last Run'}</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-jf-border">
+                          {campaignsOverview.campaigns.map((camp) => (
+                            <tr key={camp.id}>
+                              <td className="py-2 px-3 font-semibold text-jf-navy">{camp.name}</td>
+                              <td className="py-2 px-3 font-mono text-[11px] text-slate-500">
+                                {camp.userId.slice(0, 14)}
+                              </td>
+                              <td className="py-2 px-3 font-mono text-[11px]">
+                                {camp.status} · {camp.autoApplyEnabled ? 'AUTO' : 'MANUAL'}
+                              </td>
+                              <td className="py-2 px-3 font-mono tabular-nums">
+                                {camp.stats.apiDiscovered} / {camp.stats.hiddenDiscovered}
+                              </td>
+                              <td className="py-2 px-3 font-mono tabular-nums">
+                                {camp.stats.sentCount} / {camp.stats.actionRequiredCount}
+                              </td>
+                              <td className="py-2 px-3 font-mono text-[11px] text-slate-500 text-right whitespace-nowrap">
+                                {camp.lastRunAt ? camp.lastRunAt.slice(0, 16).replace('T', ' ') : '—'}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+
+                {/* Recent Dual-Engine Runs Table */}
+                <div className="space-y-2">
+                  <h3 className="font-semibold text-jf-navy">
+                    {lang === 'fr'
+                      ? 'Dernières exécutions double-moteur'
+                      : 'Recent Dual-Engine Runs'}{' '}
+                    ({campaignsOverview.recentRuns.length})
+                  </h3>
+                  {campaignsOverview.recentRuns.length === 0 ? (
+                    <p className="text-slate-500 py-4 text-center border border-dashed border-jf-border rounded-xl">
+                      {lang === 'fr' ? 'Aucune exécution enregistrée.' : 'No runs recorded yet.'}
+                    </p>
+                  ) : (
+                    <div className="overflow-x-auto border border-jf-border rounded-xl max-h-80 overflow-y-auto">
+                      <table className="w-full text-left border-collapse">
+                        <thead>
+                          <tr className="bg-jf-ice border-b border-jf-border text-slate-600">
+                            <th className="py-2 px-3 font-semibold">Date</th>
+                            <th className="py-2 px-3 font-semibold">Trigger</th>
+                            <th className="py-2 px-3 font-semibold">API / Hidden</th>
+                            <th className="py-2 px-3 font-semibold">Dedup / Excl.</th>
+                            <th className="py-2 px-3 font-semibold">Sent / Action</th>
+                            <th className="py-2 px-3 font-semibold">Status</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-jf-border">
+                          {campaignsOverview.recentRuns.map((run) => (
+                            <tr key={run.id}>
+                              <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">
+                                {run.startedAt.slice(0, 16).replace('T', ' ')}
+                              </td>
+                              <td className="py-2 px-3 font-mono">{run.trigger}</td>
+                              <td className="py-2 px-3 font-mono tabular-nums">
+                                {run.apiDiscoveredCount} / {run.hiddenDiscoveredCount}
+                              </td>
+                              <td className="py-2 px-3 font-mono tabular-nums">
+                                {run.duplicatesRemovedCount} / {run.excludedFilteredCount}
+                              </td>
+                              <td className="py-2 px-3 font-mono tabular-nums">
+                                {run.sentCount} / {run.actionRequiredCount}
+                              </td>
+                              <td className="py-2 px-3 font-mono">
+                                {run.status}
+                                {(run.engineAError || run.engineBError) && (
+                                  <span className="block text-[10px] text-amber-700 truncate max-w-[200px]">
+                                    {run.engineAError || run.engineBError}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              </>
+            ) : (
+              <p className="text-slate-500">
+                {lang === 'fr'
+                  ? 'Chargement des métriques campagnes…'
+                  : 'Loading campaign metrics…'}
+              </p>
+            )}
           </div>
         )}
 

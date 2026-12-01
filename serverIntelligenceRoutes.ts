@@ -1,4 +1,6 @@
 import express from 'express';
+import fs from 'fs';
+import path from 'path';
 import { z } from 'zod';
 import {
   type BackgroundJobRecord,
@@ -6,23 +8,33 @@ import {
   type CareerJobRecord,
   type CompanyRecord,
   type CompanySignalRecord,
+  addUserExcludedCompany,
   applyInboundRecruiterReplyToSubmission,
   closeEmployerJobByOwner,
   confirmPortalSubmission,
+  countUserActiveCampaigns,
+  countVerifiedCompaniesMatchingFilters,
+  createCampaign,
   createEmployerJob,
   createEngineDbBackup,
   createNotification,
+  deleteCampaign,
   enqueueBackgroundJob,
+  getAdminCampaignsOverview,
   getAuthUserByEmail,
+  getCampaignById,
   getCandidateSubscription,
   getCompanyById,
   getEngineDb,
   getEngineOverviewMetrics,
   getSubmissionAttachmentForActor,
+  getUserWorkspaceData,
   type HrContactRecord,
   listAllActiveCareerJobs,
   listAuditLogs,
   listBackgroundJobs,
+  listCampaignOpportunities,
+  listCampaignRuns,
   listCompanies,
   listCompanyCareerChanges,
   listCompanyCareerJobs,
@@ -34,11 +46,14 @@ import {
   listRuntimeErrors,
   listSignals,
   listUserApplicationSubmissions,
+  listUserCampaigns,
+  listUserExcludedCompanies,
   listUserNotifications,
   markNotificationRead,
   mergeCompanies,
   type NotificationRecord,
   recordCrmEmailSyncEvent,
+  removeUserExcludedCompany,
   resolveEngineBackupFilePath,
   respondToEmployerApplication,
   retryFailedJob,
@@ -47,6 +62,8 @@ import {
   setSourceEnabled,
   type SourceConfigRecord,
   subscribeNewsletterEmail,
+  updateCampaign,
+  updateCampaignOpportunityStatus,
   updateCompanyMonitored,
   upsertCandidateSubscription,
   upsertCompany,
@@ -62,6 +79,7 @@ import {
   getUserEntitlements,
   requirePremiumPlan,
 } from './serverBillingEngine.ts';
+import { runDualEngineCampaignCycle } from './serverCampaignEngine.ts';
 import { monitorCompanyCareerPage } from './serverCareerMonitor.ts';
 import {
   classifyRecruiterEmailReply,
@@ -90,14 +108,16 @@ import {
   checkLiveDomainHealth,
   getDeployDashboardState,
   getDeployRunById,
+  getHostingerConfigView,
   getLatestBundlePath,
+  listDeployEnvVarsView,
   saveDeployEnvVars,
   saveHostingerConfig,
   startHostingerDeployment,
   testHostingerConnection,
 } from './serverDeployEngine.ts';
-import fs from 'node:fs';
-import path from 'node:path';
+import { generateTailoredPdfCv } from './serverPdfCvGenerator.ts';
+import { seedVerifiedAtsCatalog } from './serverVerifiedAtsCatalog.ts';
 
 // -----------------------------------------------------------------------------
 // API Serializers (align SQLite / Worker records 1:1 with Frontend Contracts)
@@ -2159,5 +2179,530 @@ export function createIntelligenceRouter() {
     }
   });
 
+  // ===========================================================================
+  // SMART CAMPAIGNS, DUAL-ENGINE DISCOVERY & EXCLUDED COMPANIES (USER ISOLATED)
+  // ===========================================================================
+  const CampaignPayloadSchema = z.object({
+    name: z.string().trim().min(2).max(160),
+    status: z.enum(['draft', 'active', 'paused', 'completed']).optional(),
+    professions: z.array(z.string().trim().max(120)).max(20).optional().default([]),
+    jobTitles: z.array(z.string().trim().max(120)).max(25).optional().default([]),
+    sectors: z.array(z.string().trim().max(120)).max(30).optional().default([]),
+    skills: z.array(z.string().trim().max(80)).max(40).optional().default([]),
+    countries: z.array(z.string().trim().max(80)).max(25).optional().default([]),
+    cities: z.array(z.string().trim().max(80)).max(25).optional().default([]),
+    radiusKm: z.number().int().min(0).max(500).optional().default(50),
+    workModes: z.array(z.string().trim().max(40)).max(10).optional().default([]),
+    contractTypes: z.array(z.string().trim().max(40)).max(15).optional().default([]),
+    salaryMin: z.number().min(0).max(5_000_000).optional().default(0),
+    salaryMax: z.number().min(0).max(5_000_000).optional().default(0),
+    experienceLevel: z.string().trim().max(80).optional().default(''),
+    languages: z.array(z.string().trim().max(50)).max(15).optional().default([]),
+    targetCompanies: z.array(z.string().trim().max(120)).max(200).optional().default([]),
+    excludedCompanies: z.array(z.string().trim().max(120)).max(200).optional().default([]),
+    emailSignature: z.string().trim().max(1200).optional().default(''),
+    autoApplyEnabled: z.boolean().optional().default(false),
+    consentGranted: z.boolean().optional().default(false),
+    minMatchScore: z.number().int().min(40).max(95).optional().default(65),
+  });
+
+  const CampaignUpdateSchema = CampaignPayloadSchema.partial();
+
+  const EstimateCompaniesSchema = z.object({
+    sectors: z.array(z.string().trim().max(120)).max(30).optional().default([]),
+    countries: z.array(z.string().trim().max(80)).max(25).optional().default([]),
+    excludedCompanies: z.array(z.string().trim().max(120)).max(200).optional().default([]),
+  });
+
+  const ExclusionCreateSchema = z.object({
+    companyName: z.string().trim().min(2).max(140),
+    reason: z.string().trim().max(240).optional().default(''),
+  });
+
+  const OpportunityPatchSchema = z.object({
+    status: z.enum([
+      'discovered',
+      'verified',
+      'prepared',
+      'sent',
+      'action_required',
+      'reply_received',
+      'interview',
+      'offer',
+      'rejected',
+      'failed',
+      'excluded',
+    ]),
+    note: z.string().trim().max(300).optional(),
+    submissionId: z.string().trim().max(120).optional(),
+  });
+
+  router.get('/campaigns', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
+    const uid = req.authUser!.uid;
+    const campaigns = listUserCampaigns(uid);
+    const exclusions = listUserExcludedCompanies(uid);
+    const entitlements = getUserEntitlements(req.authUser);
+    res.json({
+      campaigns,
+      exclusions,
+      entitlements,
+    });
+  });
+
+  router.post(
+    '/campaigns/estimate-companies',
+    requireFirebaseAuth,
+    standardLimiter,
+    (req: AuthedRequest, res) => {
+      const parsed = EstimateCompaniesSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Filtres d’estimation invalides.' });
+        return;
+      }
+      const estimate = countVerifiedCompaniesMatchingFilters({
+        userId: req.authUser!.uid,
+        sectors: parsed.data.sectors,
+        countries: parsed.data.countries,
+        excludedCompanies: parsed.data.excludedCompanies,
+      });
+      res.json(estimate);
+    }
+  );
+
+  router.post('/campaigns', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
+    const parsed = CampaignPayloadSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({
+        error: 'Configuration de campagne invalide.',
+        details: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const uid = req.authUser!.uid;
+    const entitlements = getUserEntitlements(req.authUser);
+    const data = parsed.data;
+
+    // Enforce Free vs Paid: Automated campaigns require Premium plan (or admin)
+    if (data.autoApplyEnabled && !entitlements.isPremium && !entitlements.isAdmin) {
+      res.status(403).json({
+        error:
+          'Les campagnes automatisées avec candidatures automatiques sont réservées au Plan Premium (39,99 $ / mois). Vous pouvez toutefois créer une campagne de découverte et postuler manuellement avec votre compte gratuit.',
+        code: 'PREMIUM_REQUIRED',
+        requiredPlan: 'candidate_premium',
+        currentPlan: entitlements.effectivePlanId,
+      });
+      return;
+    }
+
+    if (data.autoApplyEnabled && !data.consentGranted) {
+      res.status(400).json({
+        error: 'Votre consentement explicite est requis pour activer l’envoi automatisé.',
+        code: 'CONSENT_REQUIRED',
+      });
+      return;
+    }
+
+    // Enforce maxActiveCampaigns quota
+    const activeCount = countUserActiveCampaigns(uid);
+    const maxCampaigns = entitlements.quotas?.maxActiveCampaigns ?? 1;
+    if (!entitlements.isAdmin && maxCampaigns >= 0 && activeCount >= maxCampaigns) {
+      res.status(429).json({
+        error: `Limite de campagnes actives atteinte (${activeCount}/${maxCampaigns}) pour votre formule actuelle.`,
+        code: 'CAMPAIGN_LIMIT_REACHED',
+        maxActiveCampaigns: maxCampaigns,
+      });
+      return;
+    }
+
+    // Enforce maxTargetCompanies quota
+    const maxTargets = entitlements.quotas?.maxTargetCompanies ?? 25;
+    if (!entitlements.isAdmin && maxTargets >= 0 && data.targetCompanies.length > maxTargets) {
+      res.status(400).json({
+        error: `Votre formule autorise jusqu’à ${maxTargets} entreprises ciblées par campagne.`,
+        code: 'TARGET_COMPANIES_LIMIT_REACHED',
+      });
+      return;
+    }
+
+    // Sync any campaign-level excluded companies into the user's persistent exclusion list too
+    for (const exName of data.excludedCompanies) {
+      try {
+        addUserExcludedCompany({ userId: uid, companyName: exName, reason: `Exclue via campagne ${data.name}` });
+      } catch {
+        // ignore invalid empty tokens
+      }
+    }
+
+    const campaign = createCampaign({
+      userId: uid,
+      ...data,
+      autoApplyEnabled: Boolean(data.autoApplyEnabled && (entitlements.isPremium || entitlements.isAdmin)),
+    });
+
+    writeAuditLog({
+      actorUid: uid,
+      actorEmail: req.authUser!.email || '',
+      actorRole: 'user',
+      action: 'campaign_created',
+      targetType: 'campaign',
+      targetId: campaign.id,
+      details: {
+        name: campaign.name,
+        autoApplyEnabled: campaign.autoApplyEnabled,
+        sectorsCount: campaign.sectors.length,
+        excludedCount: campaign.excludedCompanies.length,
+      },
+      ipAddress: extractClientIp(req),
+    });
+
+    res.status(201).json({ campaign, exclusions: listUserExcludedCompanies(uid) });
+  });
+
+  router.put('/campaigns/:id', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
+    const campaignId = String(req.params.id || '').trim();
+    const uid = req.authUser!.uid;
+    const existing = getCampaignById(campaignId);
+    if (!existing || existing.userId !== uid) {
+      res.status(404).json({ error: 'Campagne introuvable.' });
+      return;
+    }
+
+    const parsed = CampaignUpdateSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Mise à jour de campagne invalide.' });
+      return;
+    }
+
+    const entitlements = getUserEntitlements(req.authUser);
+    if (parsed.data.autoApplyEnabled === true && !entitlements.isPremium && !entitlements.isAdmin) {
+      res.status(403).json({
+        error:
+          'Les candidatures automatiques en arrière-plan nécessitent le Plan Premium (39,99 $ / mois).',
+        code: 'PREMIUM_REQUIRED',
+      });
+      return;
+    }
+
+    if (
+      parsed.data.autoApplyEnabled === true &&
+      parsed.data.consentGranted !== true &&
+      !existing.consentGranted
+    ) {
+      res.status(400).json({
+        error: 'Confirmez votre consentement explicite avant d’activer l’automatisation.',
+        code: 'CONSENT_REQUIRED',
+      });
+      return;
+    }
+
+    if (Array.isArray(parsed.data.excludedCompanies)) {
+      for (const exName of parsed.data.excludedCompanies) {
+        try {
+          addUserExcludedCompany({ userId: uid, companyName: exName, reason: `Exclue via campagne ${existing.name}` });
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const updated = updateCampaign(campaignId, uid, parsed.data);
+    if (!updated) {
+      res.status(404).json({ error: 'Campagne introuvable.' });
+      return;
+    }
+    res.json({ campaign: updated, exclusions: listUserExcludedCompanies(uid) });
+  });
+
+  router.delete('/campaigns/:id', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
+    const campaignId = String(req.params.id || '').trim();
+    const deleted = deleteCampaign(campaignId, req.authUser!.uid);
+    if (!deleted) {
+      res.status(404).json({ error: 'Campagne introuvable.' });
+      return;
+    }
+    res.json({ deleted: true, id: campaignId });
+  });
+
+  router.post('/campaigns/:id/run', requireFirebaseAuth, scanLimiter, async (req: AuthedRequest, res) => {
+    const campaignId = String(req.params.id || '').trim();
+    const existing = getCampaignById(campaignId);
+    if (!existing || existing.userId !== req.authUser!.uid) {
+      res.status(404).json({ error: 'Campagne introuvable.' });
+      return;
+    }
+
+    try {
+      const allowWebSearch = req.body?.allowWebSearch !== false;
+      const result = await runDualEngineCampaignCycle({
+        campaignId,
+        authUser: req.authUser!,
+        trigger: 'manual',
+        allowWebSearch,
+      });
+      res.json(result);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Échec de l’exécution de la campagne.';
+      if (msg.startsWith('SEARCH_QUOTA_REACHED')) {
+        res.status(429).json({ error: msg, code: 'SEARCH_QUOTA_REACHED' });
+        return;
+      }
+      if (msg === 'CAMPAIGN_NOT_FOUND') {
+        res.status(404).json({ error: 'Campagne introuvable.' });
+        return;
+      }
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  router.get(
+    '/campaigns/:id/opportunities',
+    requireFirebaseAuth,
+    standardLimiter,
+    (req: AuthedRequest, res) => {
+      const campaignId = String(req.params.id || '').trim();
+      const uid = req.authUser!.uid;
+      const campaign = getCampaignById(campaignId);
+      if (!campaign || campaign.userId !== uid) {
+        res.status(404).json({ error: 'Campagne introuvable.' });
+        return;
+      }
+      const engineSource = String(req.query.engineSource || 'all');
+      const status = String(req.query.status || 'all');
+      const opportunities = listCampaignOpportunities({
+        campaignId,
+        userId: uid,
+        engineSource,
+        status,
+        limit: 200,
+      });
+      const runs = listCampaignRuns(campaignId, uid, 10);
+      res.json({ campaign, opportunities, runs });
+    }
+  );
+
+  router.patch(
+    '/campaigns/:id/opportunities/:oppId',
+    requireFirebaseAuth,
+    standardLimiter,
+    (req: AuthedRequest, res) => {
+      const campaignId = String(req.params.id || '').trim();
+      const opportunityId = String(req.params.oppId || '').trim();
+      const parsed = OpportunityPatchSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Statut d’opportunité invalide.' });
+        return;
+      }
+      const updated = updateCampaignOpportunityStatus({
+        campaignId,
+        opportunityId,
+        userId: req.authUser!.uid,
+        status: parsed.data.status,
+        note: parsed.data.note,
+        submissionId: parsed.data.submissionId,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Opportunité introuvable.' });
+        return;
+      }
+      const campaign = getCampaignById(campaignId);
+      res.json({ opportunity: updated, campaign });
+    }
+  );
+
+  // Global Excluded Companies Management (enforced across BOTH engines + Auto-Apply)
+  router.get('/exclusions', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
+    res.json({ exclusions: listUserExcludedCompanies(req.authUser!.uid) });
+  });
+
+  router.post('/exclusions', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
+    const parsed = ExclusionCreateSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Nom d’entreprise requis pour l’exclusion.' });
+      return;
+    }
+    try {
+      const record = addUserExcludedCompany({
+        userId: req.authUser!.uid,
+        companyName: parsed.data.companyName,
+        reason: parsed.data.reason,
+      });
+      res.status(201).json({ exclusion: record, exclusions: listUserExcludedCompanies(req.authUser!.uid) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Impossible d’ajouter l’exclusion.' });
+    }
+  });
+
+  router.delete('/exclusions/:id', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
+    const target = String(req.params.id || '').trim();
+    const removed = removeUserExcludedCompany(req.authUser!.uid, target);
+    if (!removed) {
+      res.status(404).json({ error: 'Exclusion introuvable.' });
+      return;
+    }
+    res.json({ removed: true, exclusions: listUserExcludedCompanies(req.authUser!.uid) });
+  });
+
+  // Tailored ATS PDF CV download per discovered campaign opportunity (strict user isolation)
+  router.get(
+    '/campaigns/:id/opportunities/:oppId/tailored-cv.pdf',
+    requireFirebaseAuth,
+    standardLimiter,
+    (req: AuthedRequest, res) => {
+      const campaignId = String(req.params.id || '').trim();
+      const oppId = String(req.params.oppId || '').trim();
+      const uid = req.authUser!.uid;
+
+      const campaign = getCampaignById(campaignId);
+      if (!campaign || campaign.userId !== uid) {
+        res.status(404).json({ error: 'Campagne introuvable.' });
+        return;
+      }
+
+      const opportunities = listCampaignOpportunities({
+        campaignId,
+        userId: uid,
+        limit: 500,
+      });
+      const opp = opportunities.find((o) => o.id === oppId);
+      if (!opp) {
+        res.status(404).json({ error: 'Opportunité introuvable.' });
+        return;
+      }
+
+      const workspace = getUserWorkspaceData(uid);
+      const profile = (workspace?.profile || {}) as Record<string, any>;
+      const primaryCv =
+        Array.isArray(workspace?.cvs) && workspace.cvs.length > 0 ? workspace.cvs[0] : null;
+      const candidateName =
+        String(profile.fullName || req.authUser?.email?.split('@')[0] || 'Candidat').trim();
+      const candidateEmail = String(req.authUser?.email || profile.email || '').trim();
+
+      const pdf = generateTailoredPdfCv({
+        candidateName,
+        candidateEmail,
+        profile,
+        cv: primaryCv,
+        emailSignature: campaign.emailSignature,
+        targetOffer: {
+          companyName: opp.companyName,
+          roleTitle: opp.roleTitle,
+          location: opp.location,
+          requiredSkills: opp.skills,
+        },
+      });
+
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${pdf.filename}"`);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.send(pdf.buffer);
+    }
+  );
+
+  // Admin: Seed verified 66+ global ATS company catalog on demand
+  router.post(
+    '/admin/companies/seed-verified-catalog',
+    requireAdminAuth,
+    standardLimiter,
+    (req: AuthedRequest, res) => {
+      const result = seedVerifiedAtsCatalog({ enqueueScans: true, maxQueuedScans: 25 });
+      writeAuditLog({
+        actorUid: req.authUser!.uid,
+        actorEmail: req.authUser!.email || '',
+        actorRole: 'admin',
+        action: 'admin_seed_verified_ats_catalog',
+        targetType: 'companies',
+        targetId: 'global_catalog',
+        details: result,
+        ipAddress: extractClientIp(req),
+      });
+      res.json(result);
+    }
+  );
+
+  // Admin: Production Hostinger Readiness Diagnostics (bundles, cron command, env status — never exposes secrets)
+  router.get(
+    '/admin/deploy/readiness',
+    requireAdminAuth,
+    standardLimiter,
+    (_req: AuthedRequest, res) => {
+      const root = process.cwd();
+      const checkArtifact = (relPath: string) => {
+        const full = path.join(root, relPath);
+        try {
+          const stat = fs.statSync(full);
+          return {
+            path: relPath,
+            exists: stat.isFile() && stat.size > 0,
+            sizeBytes: stat.size,
+            updatedAt: stat.mtime.toISOString(),
+          };
+        } catch {
+          return { path: relPath, exists: false, sizeBytes: 0, updatedAt: null };
+        }
+      };
+
+      const artifacts = {
+        frontendBuild: checkArtifact('dist/index.html'),
+        serverBundle: checkArtifact('dist-server/server.mjs'),
+        cronWorkerBundle: checkArtifact('dist-server/cron-worker.mjs'),
+      };
+
+      const cfg = getHostingerConfigView();
+      const envVault = listDeployEnvVarsView();
+      const envByKey = new Map(envVault.map((e) => [e.key, e.configured]));
+
+      const envKeys = [
+        { key: 'GEMINI_API_KEY', label: 'Gemini AI & Hidden Web Search', required: true },
+        { key: 'RESEND_API_KEY', label: 'Resend Transactional Emails', required: true },
+        { key: 'NOTIFICATION_FROM_EMAIL', label: 'Verified Sender Email', required: true },
+        { key: 'STRIPE_SECRET_KEY', label: 'Stripe Production Secret Key', required: true },
+        { key: 'STRIPE_WEBHOOK_SECRET', label: 'Stripe Webhook Signing Secret', required: true },
+        { key: 'STRIPE_PRICE_CANDIDATE_STARTER', label: 'Stripe Starter Price ID', required: true },
+        { key: 'STRIPE_PRICE_CANDIDATE_PREMIUM', label: 'Stripe Premium Price ID', required: true },
+        { key: 'ADZUNA_APP_ID', label: 'Adzuna Multi-Country App ID', required: false },
+        { key: 'ADZUNA_APP_KEY', label: 'Adzuna Multi-Country App Key', required: false },
+        { key: 'JOOBLE_API_KEY', label: 'Jooble International API Key', required: false },
+        { key: 'INBOUND_EMAIL_WEBHOOK_SECRET', label: 'Inbound Recruiter Reply Webhook', required: false },
+      ].map((item) => ({
+        ...item,
+        configuredInRuntime: Boolean((process.env[item.key] || '').trim()),
+        configuredInDeployVault: Boolean(envByKey.get(item.key)),
+      }));
+
+      const companiesCount = listCompanies({ limit: 500 }).length;
+      const activeCareerJobsCount = listAllActiveCareerJobs(500).length;
+      const remotePath = cfg.remotePath || '~/domains/jobfounds.com/nodejs';
+      const cronCommand = `*/30 * * * * cd ${remotePath} && /usr/bin/env node dist-server/cron-worker.mjs >> logs/cron.log 2>&1`;
+
+      res.json({
+        readyToDeploy:
+          artifacts.frontendBuild.exists &&
+          artifacts.serverBundle.exists &&
+          artifacts.cronWorkerBundle.exists,
+        artifacts,
+        database: {
+          verifiedCompaniesCount: companiesCount,
+          activeCareerJobsCount,
+        },
+        cronCommand,
+        domain: cfg.domain || 'jobfounds.com',
+        envChecks: envKeys,
+      });
+    }
+  );
+
+  // Admin Monitoring: Active Campaigns, Dual-Engine Discovery Quality & Delivery Rates
+  router.get(
+    '/admin/campaigns-overview',
+    requireAdminAuth,
+    standardLimiter,
+    (_req: AuthedRequest, res) => {
+      res.json(getAdminCampaignsOverview(60));
+    }
+  );
+
   return router;
 }
+
+

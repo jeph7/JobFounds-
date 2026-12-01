@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCheck,
   CheckCircle2,
   Clock,
+  Copy,
+  Database,
   Download,
   Globe,
   KeyRound,
@@ -29,8 +32,11 @@ import {
   Lang,
 } from '../types';
 import {
+  AdminDeployReadinessResponse,
+  adminSeedVerifiedAtsCatalog,
   checkAdminLiveDomain,
   downloadAdminDeployBundle,
+  fetchAdminDeployReadiness,
   fetchAdminDeployRun,
   fetchAdminDeployState,
   saveAdminDeployConfig,
@@ -91,6 +97,9 @@ export function HostingerDeployPanel({ lang, onNotify }: HostingerDeployPanelPro
 
   // Active / inspected deployment run
   const [selectedRun, setSelectedRun] = useState<DeployRunRecord | null>(null);
+  const [readiness, setReadiness] = useState<AdminDeployReadinessResponse | null>(null);
+  const [seedingCatalog, setSeedingCatalog] = useState(false);
+  const [copiedCron, setCopiedCron] = useState(false);
 
   const hydrateFromState = useCallback((data: DeployDashboardState) => {
     setState(data);
@@ -122,8 +131,12 @@ export function HostingerDeployPanel({ lang, onNotify }: HostingerDeployPanelPro
     setLoading(true);
     setError(null);
     try {
-      const data = await fetchAdminDeployState();
+      const [data, readyData] = await Promise.all([
+        fetchAdminDeployState(),
+        fetchAdminDeployReadiness().catch(() => null),
+      ]);
       hydrateFromState(data);
+      if (readyData) setReadiness(readyData);
     } catch (err) {
       setError(
         err instanceof Error
@@ -366,6 +379,41 @@ export function HostingerDeployPanel({ lang, onNotify }: HostingerDeployPanelPro
     }
   };
 
+  const handleSeedVerifiedCatalog = async () => {
+    setSeedingCatalog(true);
+    setError(null);
+    try {
+      const res = await adminSeedVerifiedAtsCatalog();
+      const readyData = await fetchAdminDeployReadiness().catch(() => null);
+      if (readyData) setReadiness(readyData);
+      onNotify(
+        lang === 'fr'
+          ? `Catalogue ATS vérifié synchronisé : ${res.insertedCount} ajoutée(s) sur ${res.totalCatalog} entreprises, ${res.queuedScans} scan(s) planifié(s).`
+          : `Verified ATS catalog synced: ${res.insertedCount} inserted out of ${res.totalCatalog} companies, ${res.queuedScans} scan(s) queued.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Synchronisation du catalogue ATS impossible.');
+    } finally {
+      setSeedingCatalog(false);
+    }
+  };
+
+  const handleCopyCronCommand = async () => {
+    if (!readiness?.cronCommand) return;
+    try {
+      await navigator.clipboard.writeText(readiness.cronCommand);
+      setCopiedCron(true);
+      onNotify(
+        lang === 'fr'
+          ? 'Commande Cron Hostinger copiée dans le presse-papiers.'
+          : 'Hostinger Cron command copied to clipboard.'
+      );
+      window.setTimeout(() => setCopiedCron(false), 2200);
+    } catch {
+      setError(lang === 'fr' ? 'Copie dans le presse-papiers refusée.' : 'Clipboard copy denied.');
+    }
+  };
+
   const configuredEnvCount = useMemo(
     () => (state?.envVars ? state.envVars.filter((v) => v.configured).length : 0),
     [state]
@@ -590,6 +638,148 @@ export function HostingerDeployPanel({ lang, onNotify }: HostingerDeployPanelPro
           </div>
         </div>
       </div>
+
+      {/* Production Hostinger Readiness Checklist & Cron Setup */}
+      {readiness && (
+        <section className="p-5 bg-white border border-jf-border rounded-xl space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-jf-border">
+            <div className="space-y-0.5">
+              <h3 className="text-sm font-semibold text-jf-navy flex items-center gap-2">
+                <ShieldCheck
+                  className={`w-4 h-4 ${
+                    readiness.readyToDeploy ? 'text-emerald-600' : 'text-amber-600'
+                  }`}
+                />
+                <span>Checklist de mise en production Hostinger</span>
+              </h3>
+              <p className="text-xs text-slate-600">
+                Bundles compilés, catalogue d’entreprises ATS vérifiées, commande Cron worker et statut des clés (sans exposer aucun secret).
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={seedingCatalog}
+                onClick={() => void handleSeedVerifiedCatalog()}
+                className="px-3 py-1.5 text-xs font-semibold text-jf-navy bg-jf-ice border border-jf-border hover:border-jf-blue disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {seedingCatalog ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Database className="w-3.5 h-3.5 text-jf-blue" />
+                )}
+                <span>Synchroniser catalogue ATS vérifié (70+ entreprises)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void loadState()}
+                className="p-1.5 text-slate-500 hover:text-jf-navy border border-jf-border rounded-lg cursor-pointer"
+                title="Actualiser le diagnostic"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            {[
+              { label: 'Frontend Vite', item: readiness.artifacts.frontendBuild },
+              { label: 'Serveur Node.js', item: readiness.artifacts.serverBundle },
+              { label: 'Cron Worker', item: readiness.artifacts.cronWorkerBundle },
+            ].map(({ label, item }) => (
+              <div
+                key={item.path}
+                className="p-3 bg-jf-ice border border-jf-border rounded-lg space-y-1"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-jf-navy">{label}</span>
+                  {item.exists ? (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                  )}
+                </div>
+                <div className="font-mono text-[11px] text-slate-600 truncate">{item.path}</div>
+                <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                  {item.exists
+                    ? `${Math.max(1, Math.round(item.sizeBytes / 1024))} Ko`
+                    : 'Non compilé (lancez npm run build && npm run build:server)'}
+                </div>
+              </div>
+            ))}
+
+            <div className="p-3 bg-jf-ice border border-jf-border rounded-lg space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-jf-navy">Base ATS vérifiée</span>
+                <Database className="w-3.5 h-3.5 text-jf-blue shrink-0" />
+              </div>
+              <div className="font-mono text-sm font-bold text-jf-navy tabular-nums">
+                {readiness.database.verifiedCompaniesCount} entreprises
+              </div>
+              <div className="text-[11px] text-slate-500 tabular-nums">
+                {readiness.database.activeCareerJobsCount} offres ATS indexées en SQLite
+              </div>
+            </div>
+          </div>
+
+          {/* Copy-Ready Hostinger Cron Command */}
+          <div className="p-3.5 bg-jf-ice border border-jf-border rounded-lg space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-jf-navy flex items-center gap-1.5">
+                <Terminal className="w-3.5 h-3.5 text-jf-blue" />
+                <span>Tâche Cron Hostinger (à coller dans hPanel → Avancé → Tâches Cron)</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void handleCopyCronCommand()}
+                className="px-2.5 py-1 text-[11px] font-semibold text-jf-navy bg-white border border-jf-border hover:border-jf-blue rounded-md inline-flex items-center gap-1 cursor-pointer"
+              >
+                {copiedCron ? (
+                  <CheckCheck className="w-3.5 h-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5 text-slate-500" />
+                )}
+                <span>{copiedCron ? 'Copiée' : 'Copier'}</span>
+              </button>
+            </div>
+            <pre className="p-2.5 bg-jf-navy text-jf-sky rounded-md font-mono text-[11px] overflow-x-auto">
+              {readiness.cronCommand}
+            </pre>
+          </div>
+
+          {/* Environment Readiness Matrix (booleans only, zero secrets) */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+            {readiness.envChecks.map((envItem) => {
+              const ready = envItem.configuredInRuntime || envItem.configuredInDeployVault;
+              return (
+                <div
+                  key={envItem.key}
+                  className="px-3 py-2 border border-jf-border rounded-lg flex items-center justify-between gap-2 bg-white"
+                >
+                  <div className="min-w-0">
+                    <div className="font-mono text-[11px] font-semibold text-jf-navy truncate">
+                      {envItem.key}
+                    </div>
+                    <div className="text-[10px] text-slate-500 truncate">{envItem.label}</div>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 text-[10px] font-semibold rounded border shrink-0 ${
+                      ready
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : envItem.required
+                          ? 'bg-amber-50 text-amber-800 border-amber-200'
+                          : 'bg-slate-50 text-slate-600 border-slate-200'
+                    }`}
+                  >
+                    {ready ? 'Prêt' : envItem.required ? 'Requis' : 'Optionnel'}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Live Connection Test & Domain Verification Banners */}
       {(connResult || domainResult) && (

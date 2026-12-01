@@ -58,6 +58,7 @@ import {
 } from './serverEngineDb.ts';
 import { getResendConfigStatus } from './serverWorkerEngine.ts';
 import { createIntelligenceRouter } from './serverIntelligenceRoutes.ts';
+import { seedVerifiedAtsCatalog } from './serverVerifiedAtsCatalog.ts';
 import {
   getWorkerMode,
   startBackgroundWorkerLoop,
@@ -280,40 +281,10 @@ export function createJobfoundsExpressApp(options: {
   // Initialize persistent SQLite intelligence engine & autonomous background worker
   getEngineDb();
 
-  // On a fresh production database (e.g. first deploy on Hostinger), register official ATS starter targets
-  // and enqueue immediate career scans so live jobs populate automatically without manual CLI setup.
-  if (options.seedStarterTargets !== false && listCompanies({ limit: 1 }).length === 0) {
-    const starterTargets = [
-      { officialName: 'Stripe', officialWebsite: 'https://stripe.com', careersUrl: 'https://boards.greenhouse.io/stripe', country: 'Ireland / United States / Global', location: 'Dublin · San Francisco · Paris · Singapore · Remote', sector: 'FinTech & Payments Infrastructure', estimatedSize: '5000+' },
-      { officialName: 'Datadog', officialWebsite: 'https://www.datadoghq.com', careersUrl: 'https://boards.greenhouse.io/datadog', country: 'France / United States / Japan / Australia', location: 'Paris · New York · Tokyo · Sydney · Madrid', sector: 'Cloud Observability & Security SaaS', estimatedSize: '5000+' },
-      { officialName: 'Celonis', officialWebsite: 'https://www.celonis.com', careersUrl: 'https://boards.greenhouse.io/celonis', country: 'Germany / United States / Japan', location: 'Munich · Madrid · London · New York · Tokyo', sector: 'Enterprise AI & Process Intelligence', estimatedSize: '1000-5000' },
-      { officialName: 'Adyen', officialWebsite: 'https://www.adyen.com', careersUrl: 'https://boards.greenhouse.io/adyen', country: 'Netherlands / Brazil / Singapore / Australia', location: 'Amsterdam · São Paulo · Singapore · Sydney · Paris', sector: 'FinTech & Global Payments', estimatedSize: '1000-5000' },
-      { officialName: 'Algolia', officialWebsite: 'https://www.algolia.com', careersUrl: 'https://boards.greenhouse.io/algolia', country: 'France / United States / United Kingdom', location: 'Paris · London · San Francisco · Remote', sector: 'AI Search & Developer SaaS', estimatedSize: '500-1000' },
-      { officialName: 'Alan', officialWebsite: 'https://alan.com', careersUrl: 'https://jobs.ashbyhq.com/alan', country: 'France / Belgium / Spain / Canada', location: 'Paris · Brussels · Madrid · Montreal · Remote', sector: 'InsurTech & Digital Health', estimatedSize: '500-1000' },
-      { officialName: 'Linear', officialWebsite: 'https://linear.app', careersUrl: 'https://jobs.ashbyhq.com/linear', country: 'United States / Europe', location: 'Remote (Europe & North America)', sector: 'Developer Tools & Productivity SaaS', estimatedSize: '50-200' },
-      { officialName: 'Nubank', officialWebsite: 'https://nubank.com.br', careersUrl: 'https://boards.greenhouse.io/nubank', country: 'Brazil / Mexico / Colombia', location: 'São Paulo · Mexico City · Bogotá', sector: 'Digital Banking & FinTech (Latin America)', estimatedSize: '5000+' },
-      { officialName: 'Visa', officialWebsite: 'https://www.visa.com', careersUrl: 'https://jobs.smartrecruiters.com/Visa', country: 'Global (Africa, Caribbean, LatAm, Europe, Asia, Oceania, North America)', location: 'Miami · Lagos · Nairobi · Dubai · Singapore · Sydney · London · São Paulo', sector: 'Global Financial Payments Network', estimatedSize: '10000+' },
-      { officialName: 'Canva', officialWebsite: 'https://www.canva.com', careersUrl: 'https://jobs.smartrecruiters.com/Canva', country: 'Australia / Oceania / Asia / Europe / United States', location: 'Sydney · Melbourne · Manila · London · Austin', sector: 'Visual Communication & Design SaaS', estimatedSize: '1000-5000' },
-      { officialName: 'Wise', officialWebsite: 'https://wise.com', careersUrl: 'https://boards.greenhouse.io/wise', country: 'United Kingdom / Singapore / Brazil / Australia / United States', location: 'London · Singapore · São Paulo · Sydney · Tallinn', sector: 'Cross-Border Payments & FinTech', estimatedSize: '5000+' },
-      { officialName: 'GitLab', officialWebsite: 'https://about.gitlab.com', careersUrl: 'https://boards.greenhouse.io/gitlab', country: 'Global / Worldwide Remote', location: 'Worldwide Remote (Europe, Americas, Africa, APAC)', sector: 'DevSecOps & Cloud Platform', estimatedSize: '1000-5000' },
-      { officialName: 'Deel', officialWebsite: 'https://www.deel.com', careersUrl: 'https://jobs.ashbyhq.com/deel', country: 'Global / Worldwide Remote (Africa, Caribbean, LatAm, Europe, Asia, Oceania)', location: 'Worldwide Remote', sector: 'Global HR, Payroll & Compliance SaaS', estimatedSize: '1000-5000' },
-    ];
-    const monitorIntervalMinutes = Number(process.env.ENGINE_DEFAULT_MONITOR_MINUTES) || 720;
-    for (const target of starterTargets) {
-      const { company } = upsertCompany({
-        ...target,
-        monitored: true,
-        monitorIntervalMinutes,
-        verificationStatus: 'Partially Verified',
-        sourceName: 'Official Corporate ATS Portal',
-      });
-      enqueueBackgroundJob({
-        jobType: 'monitor_career_page',
-        dedupKey: `monitor:${company.id}`,
-        payload: { companyId: company.id },
-        createdBy: 'system_bootstrap',
-      });
-    }
+  // Idempotently seed the verified 66+ global ATS company catalog (covers all 16 sectors & global regions)
+  // so fresh or existing deployments immediately have real verified companies & ATS scans queued.
+  if (options.seedStarterTargets !== false) {
+    seedVerifiedAtsCatalog({ enqueueScans: true, maxQueuedScans: 15 });
   }
 
   if (options.startWorker !== false) {
