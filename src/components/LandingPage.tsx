@@ -855,7 +855,15 @@ export function LandingPage({
             <button
               type="button"
               onClick={() => setMobileNavOpen((v) => !v)}
-              aria-label={mobileNavOpen ? 'Fermer le menu' : 'Ouvrir le menu'}
+              aria-label={
+                mobileNavOpen
+                  ? isFr
+                    ? 'Fermer le menu'
+                    : 'Close menu'
+                  : isFr
+                    ? 'Ouvrir le menu'
+                    : 'Open menu'
+              }
               className="lg:hidden p-2 rounded-full text-[#0B1220] hover:bg-[#F6F9FE] cursor-pointer"
             >
               {mobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}

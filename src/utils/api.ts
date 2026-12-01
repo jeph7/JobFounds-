@@ -1116,7 +1116,7 @@ export function searchGeoPlaces(params: {
   return requestJson<GeoSearchResponse>('GET', `/api/geo/search?${qs.toString()}`);
 }
 
-export function reverseGeoPlace(lat: number, lon: number, lang: Lang = 'fr') {
+export function reverseGeoPlace(lat: number, lon: number, lang: Lang = 'en') {
   const qs = new URLSearchParams({
     lat: String(lat),
     lon: String(lon),
@@ -1125,7 +1125,7 @@ export function reverseGeoPlace(lat: number, lon: number, lang: Lang = 'fr') {
   return requestJson<GeoReverseResponse>('GET', `/api/geo/reverse?${qs.toString()}`);
 }
 
-export function resolveGeoBatch(labels: string[], lang: Lang = 'fr') {
+export function resolveGeoBatch(labels: string[], lang: Lang = 'en') {
   return postJson<{ resolved: Record<string, GeocodedPlace> }>('/api/geo/resolve-batch', {
     labels,
     lang,

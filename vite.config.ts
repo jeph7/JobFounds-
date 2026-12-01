@@ -15,7 +15,7 @@ export default defineConfig(() => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'JOBFOUNDS — Global AI Career Intelligence',
+          name: 'JOBFOUNDS — Global Career & Recruitment Platform',
           short_name: 'JOBFOUNDS',
           description: 'Find Real Jobs. Discover Hidden Opportunities. Connect Globally. Build Your Future.',
           theme_color: '#06132F',

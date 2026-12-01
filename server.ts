@@ -85,7 +85,7 @@ const LANGUAGE_MAP: Record<string, string> = {
 };
 
 function getOutputLanguage(lang?: string): string {
-  return LANGUAGE_MAP[lang || 'fr'] || 'French';
+  return LANGUAGE_MAP[lang || 'en'] || 'English';
 }
 
 function getAiClient(): GoogleGenAI {
@@ -569,7 +569,7 @@ export function createJobfoundsExpressApp(options: {
     try {
       const companyName = clampStr(req.body?.companyName, 140);
       const country = clampStr(req.body?.country, 80);
-      const lang = clampStr(req.body?.lang, 10) || 'fr';
+      const lang = clampStr(req.body?.lang, 10) || 'en';
 
       if (!companyName) {
         res.status(400).json({ error: 'Company name is required.' });
@@ -653,7 +653,7 @@ Return ONLY a valid JSON object in ${outputLang}:
         minSalary = '',
         company = '',
         datePosted = '',
-        lang = 'fr',
+        lang = 'en',
       } = req.body ?? {};
 
       const ai = getAiClient();
@@ -762,7 +762,7 @@ STRICT RULES:
         city = '',
         roleFocus = '',
         companyQuery = '',
-        lang = 'fr',
+        lang = 'en',
       } = req.body ?? {};
 
       const ai = getAiClient();
@@ -846,7 +846,7 @@ Return 6 diverse, factual, verifiable opportunities. Write all narrative text in
       const contactEmail = clampStr(req.body?.contactEmail, 200);
       const salaryOffered = clampStr(req.body?.salaryOffered, 120);
       const jobText = clampStr(req.body?.jobText, 12000);
-      const lang = clampStr(req.body?.lang, 10) || 'fr';
+      const lang = clampStr(req.body?.lang, 10) || 'en';
 
       if (!companyName && !rawJobUrl && !jobText) {
         res.status(400).json({ error: 'Please provide at least a company name, job URL, or offer text.' });
@@ -934,7 +934,7 @@ Return ONLY a valid JSON object:
   // MODULE 4 — NATIVE PDF / DOCX / TXT CV IMPORT
   app.post('/api/cv/import-file', async (req, res) => {
     try {
-      const { fileName = '', mimeType = '', base64Data = '', lang = 'fr' } = req.body ?? {};
+      const { fileName = '', mimeType = '', base64Data = '', lang = 'en' } = req.body ?? {};
       if (!base64Data) {
         res.status(400).json({ error: 'No file data provided.' });
         return;
@@ -1010,7 +1010,7 @@ Return ONLY a valid JSON object:
   // MODULE 4 — AI CV BUILDER (Grammar, Optimization, Tailoring, Cover Letter, Text Parsing)
   app.post('/api/cv/optimize', requireFirebaseAuth, async (req: AuthedRequest, res) => {
     try {
-      const { action, cvData, rawText = '', targetJob = '', lang = 'fr' } = req.body ?? {};
+      const { action, cvData, rawText = '', targetJob = '', lang = 'en' } = req.body ?? {};
       const entitlements = getUserEntitlements(req.authUser);
 
       // Server-side Free vs Starter vs Premium enforcement:
@@ -1145,7 +1145,7 @@ Return ONLY a valid JSON object:
     requirePremiumPlan('analyse approfondie du CV et audit ATS'),
     async (req: AuthedRequest, res) => {
       try {
-        const { cvText = '', jobDescription = '', lang = 'fr' } = req.body ?? {};
+        const { cvText = '', jobDescription = '', lang = 'en' } = req.body ?? {};
       if (!cvText.trim() || !jobDescription.trim()) {
         res.status(400).json({ error: 'Both CV content and job description are required.' });
         return;
@@ -1239,7 +1239,7 @@ ${jobDescription}`,
     requirePremiumPlan('matching avancé sur 9 critères'),
     async (req: AuthedRequest, res) => {
       try {
-        const { profile, job, lang = 'fr' } = req.body ?? {};
+        const { profile, job, lang = 'en' } = req.body ?? {};
       if (!profile || !job) {
         res.status(400).json({ error: 'Candidate profile and job details are required.' });
         return;
@@ -1364,7 +1364,7 @@ ${JSON.stringify(job)}`,
   // RECRUITER & HR DECISION-MAKER DIRECTORY FINDER (Google Search Grounding + Live DNS MX Verification)
   app.post('/api/recruiters/find', async (req, res) => {
     try {
-      const { company = '', country = '', department = '', lang = 'fr' } = req.body ?? {};
+      const { company = '', country = '', department = '', lang = 'en' } = req.body ?? {};
       if (!company.trim()) {
         res.status(400).json({ error: 'Company name is required.' });
         return;
@@ -1509,7 +1509,7 @@ Return ONLY a valid JSON object in ${outputLang}:
         profile = {},
         history = [],
         userAnswer = '',
-        lang = 'fr',
+        lang = 'en',
       } = req.body ?? {};
 
       const ai = getAiClient();
@@ -1574,7 +1574,7 @@ ${questionCount >= 5 ? 'This was the final question. Mark isComplete = true, lea
   // WATCHLIST LIVE SIGNAL CHECK (Google Search Grounding)
   app.post('/api/watchlist/check', async (req, res) => {
     try {
-      const { kind = 'company', label = '', country = '', sector = '', lang = 'fr' } = req.body ?? {};
+      const { kind = 'company', label = '', country = '', sector = '', lang = 'en' } = req.body ?? {};
       if (!label.trim()) {
         res.status(400).json({ error: 'Watchlist label is required.' });
         return;
@@ -1619,7 +1619,7 @@ Return ONLY a valid JSON object in ${outputLang}:
   // CAREER ASSIST — Spontaneous Outreach, Interview Prep, Global Salary & Visa Intelligence
   app.post('/api/career/assist', requireFirebaseAuth, async (req: AuthedRequest, res) => {
     try {
-      const { mode, payload = {}, lang = 'fr' } = req.body ?? {};
+      const { mode, payload = {}, lang = 'en' } = req.body ?? {};
       const entitlements = getUserEntitlements(req.authUser);
       if (mode === 'outreach' && !entitlements.canGenerateCoverLetters) {
         res.status(403).json({
@@ -1755,7 +1755,7 @@ Return ONLY a valid JSON object in ${outputLang}:
   // ===========================================================================
   app.post('/api/profile/analyze', requireFirebaseAuth, aiLimiter, async (req: AuthedRequest, res) => {
     try {
-      const { profile = {}, cv = null, lang = 'fr', deepAi = false } = req.body ?? {};
+      const { profile = {}, cv = null, lang = 'en', deepAi = false } = req.body ?? {};
       const entitlements = getUserEntitlements(req.authUser);
 
       // If client explicitly requests deep AI profile audit without Premium, enforce 403 server-side
@@ -1775,7 +1775,7 @@ Return ONLY a valid JSON object in ${outputLang}:
         uid: req.authUser!.uid,
         profile,
         cv,
-        lang: typeof lang === 'string' ? lang : 'fr',
+        lang: typeof lang === 'string' ? lang : 'en',
         allowDeepAi: entitlements.canRunDeepProfileAnalysis,
       });
 
@@ -1879,7 +1879,7 @@ Return ONLY a valid JSON object in ${outputLang}:
       const q = typeof req.query.q === 'string' ? req.query.q : '';
       const city = typeof req.query.city === 'string' ? req.query.city : '';
       const country = typeof req.query.country === 'string' ? req.query.country : '';
-      const lang = typeof req.query.lang === 'string' ? req.query.lang : 'fr';
+      const lang = typeof req.query.lang === 'string' ? req.query.lang : 'en';
       const limit = Number(req.query.limit) || 6;
 
       if (!q.trim() && !city.trim() && !country.trim()) {
@@ -1899,7 +1899,7 @@ Return ONLY a valid JSON object in ${outputLang}:
     try {
       const lat = Number(req.query.lat);
       const lon = Number(req.query.lon);
-      const lang = typeof req.query.lang === 'string' ? req.query.lang : 'fr';
+      const lang = typeof req.query.lang === 'string' ? req.query.lang : 'en';
 
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
         res.status(400).json({ error: 'Valid lat and lon query parameters are required.' });
@@ -1919,7 +1919,7 @@ Return ONLY a valid JSON object in ${outputLang}:
       const labels = Array.isArray(req.body?.labels)
         ? req.body.labels.filter((item: unknown): item is string => typeof item === 'string')
         : [];
-      const lang = typeof req.body?.lang === 'string' ? req.body.lang : 'fr';
+      const lang = typeof req.body?.lang === 'string' ? req.body.lang : 'en';
       const resolved = await resolveLocationsBatch(labels, lang);
       res.json({ resolved });
     } catch (err) {

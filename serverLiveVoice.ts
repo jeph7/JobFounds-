@@ -30,7 +30,7 @@ interface StartControlPayload {
 }
 
 function buildSystemInstruction(payload: StartControlPayload): string {
-  const outputLang = LANGUAGE_NAMES[payload.lang || 'fr'] || 'French';
+  const outputLang = LANGUAGE_NAMES[payload.lang || 'en'] || 'English';
   const role = clampStr(payload.role, 120) || 'Senior Candidate';
   const company = clampStr(payload.company, 120) || 'Target Company';
   const details = clampStr(payload.details, 600);
@@ -233,7 +233,7 @@ export function attachLiveVoiceBridge(
           }
 
           // Trigger the coach's opening spoken welcome automatically
-          const outputLang = LANGUAGE_NAMES[payload.lang || 'fr'] || 'French';
+          const outputLang = LANGUAGE_NAMES[payload.lang || 'en'] || 'English';
           session.sendRealtimeInput({
             text: `Start the live voice session now in ${outputLang} with a brief greeting and your opening question.`,
           });

@@ -50,19 +50,19 @@ async function sendBillingLifecycleEmail(params: {
   const appUrl = (process.env.APP_URL || 'https://jobfounds.com').trim();
   const safeAppUrl = /^https?:\/\//i.test(appUrl) ? escapeHtmlBasic(appUrl) : 'https://jobfounds.com';
   const html = `<!doctype html>
-<html lang="fr">
+<html lang="en">
   <body style="margin:0;padding:24px;background-color:#F4F8FC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#06132F;">
     <table width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #D9E6F2;border-radius:14px;overflow:hidden;">
       <tr>
         <td style="background:#06132F;padding:20px 28px;color:#FFFFFF;">
-          <div style="font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#A9D8F5;font-weight:700;">JOBFOUNDS · Facturation</div>
+          <div style="font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#A9D8F5;font-weight:700;">JOBFOUNDS · Billing</div>
           <div style="font-size:18px;font-weight:700;margin-top:6px;">${escapeHtmlBasic(params.headline)}</div>
         </td>
       </tr>
       <tr>
         <td style="padding:26px 28px;font-size:14px;line-height:1.65;color:#1E293B;">
           <p style="margin:0 0 18px;">${escapeHtmlBasic(params.bodyText).replace(/\n/g, '<br />')}</p>
-          <a href="${safeAppUrl}" style="display:inline-block;padding:10px 18px;background:#0F2C59;color:#FFFFFF;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">Gérer mon abonnement</a>
+          <a href="${safeAppUrl}" style="display:inline-block;padding:10px 18px;background:#0F2C59;color:#FFFFFF;text-decoration:none;border-radius:8px;font-size:13px;font-weight:600;">Manage My Subscription</a>
         </td>
       </tr>
     </table>

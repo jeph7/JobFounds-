@@ -511,10 +511,10 @@ function buildApplicationEmailHtml(params: {
   const safeBody = escapeHtml(params.coverLetter).replace(/\n/g, '<br />');
   const headerBadge =
     params.opportunityType === 'hidden_opportunity'
-      ? 'Candidature spontanée ciblée'
-      : 'Candidature professionnelle';
+      ? 'Targeted Spontaneous Application'
+      : 'Professional Application';
   return `<!doctype html>
-<html lang="fr">
+<html lang="en">
   <body style="margin:0;padding:24px;background-color:#F8FAFC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0F172A;">
     <table width="100%" cellpadding="0" cellspacing="0" style="max-width:640px;margin:0 auto;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;overflow:hidden;">
       <tr>
@@ -530,9 +530,9 @@ function buildApplicationEmailHtml(params: {
       </tr>
       <tr>
         <td style="padding:16px 24px;background:#F8FAFC;border-top:1px solid #E2E8F0;font-size:12px;color:#475569;">
-          <div><strong>Candidat :</strong> ${escapeHtml(params.candidateName)} (${escapeHtml(params.candidateEmail)})</div>
-          ${params.attachmentsCount > 0 ? `<div style="margin-top:4px;"><strong>Pièces jointes :</strong> ${params.attachmentsCount} document(s) joint(s) à cet e-mail.</div>` : ''}
-          <div style="margin-top:8px;font-size:11px;color:#64748B;">Transmis avec l’autorisation explicite du candidat via JOBFOUNDS. Pour répondre directement au candidat, utilisez la fonction « Répondre » (Reply-To configuré sur ${escapeHtml(params.candidateEmail)}).</div>
+          <div><strong>Candidate:</strong> ${escapeHtml(params.candidateName)} (${escapeHtml(params.candidateEmail)})</div>
+          ${params.attachmentsCount > 0 ? `<div style="margin-top:4px;"><strong>Attachments:</strong> ${params.attachmentsCount} file(s) attached to this email.</div>` : ''}
+          <div style="margin-top:8px;font-size:11px;color:#64748B;">Sent with the candidate's explicit authorization via JOBFOUNDS. To reply directly to the candidate, simply reply to this email (Reply-To set to ${escapeHtml(params.candidateEmail)}).</div>
         </td>
       </tr>
     </table>

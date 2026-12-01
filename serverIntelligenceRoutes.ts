@@ -1059,7 +1059,7 @@ export function createIntelligenceRouter() {
           countries: parsed.data.countries,
           sector: parsed.data.sector,
           keywords: parsed.data.keywords,
-          lang: parsed.data.lang || 'fr',
+          lang: parsed.data.lang || 'en',
           actorUid: req.authUser!.uid,
         });
         writeAuditLog({

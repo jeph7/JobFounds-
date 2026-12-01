@@ -133,7 +133,7 @@ const STORAGE_KEYS = {
   cvs: 'jobfonds_cvs_v1',
   apps: 'jobfonds_apps_v1',
   watchlist: 'jobfonds_watchlist_v1',
-  lang: 'jobfonds_lang_v1',
+  lang: 'jobfonds_lang_v2',
   role: 'jobfonds_role_v1',
 };
 
@@ -178,7 +178,7 @@ function mapCompanyJobToListing(cj: CompanyJobDoc): JobListing {
 }
 
 export default function App() {
-  const [lang, setLang] = useState<Lang>(() => loadStored<Lang>(STORAGE_KEYS.lang, 'fr'));
+  const [lang, setLang] = useState<Lang>(() => loadStored<Lang>(STORAGE_KEYS.lang, 'en'));
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -297,7 +297,9 @@ export default function App() {
         if (ws.accountRole === 'candidate' || ws.accountRole === 'recruiter') {
           setAccountRole(ws.accountRole);
         }
-        if (ws.lang && ['fr', 'en', 'es', 'de', 'ar'].includes(ws.lang)) {
+        // Respect the user's explicit local language choice; default stays English unless explicitly switched.
+        const hasExplicitLocalLang = Boolean(localStorage.getItem(STORAGE_KEYS.lang));
+        if (!hasExplicitLocalLang && ws.lang && ['en', 'es', 'de', 'pt', 'ar'].includes(ws.lang)) {
           setLang(ws.lang as Lang);
         }
         setDiscoverable(Boolean(ws.discoverable));
@@ -362,14 +364,13 @@ export default function App() {
     }, 3200);
   };
 
-  // Document language + RTL sync
+  // Document language + RTL sync (persist to localStorage only when user explicitly changes language)
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.lang, JSON.stringify(lang));
       document.documentElement.lang = lang;
       document.documentElement.dir = isRtlLang(lang) ? 'rtl' : 'ltr';
     } catch {
-      // ignore storage quota errors
+      // ignore
     }
   }, [lang]);
 
@@ -932,6 +933,11 @@ export default function App() {
   // Persisted Mutations (Local + Firestore when authenticated)
   const handleChangeLang = (nextLang: Lang) => {
     setLang(nextLang);
+    try {
+      localStorage.setItem(STORAGE_KEYS.lang, JSON.stringify(nextLang));
+    } catch {
+      // ignore storage quota errors
+    }
     if (authUser) {
       updateUserAccount(authUser.uid, { lang: nextLang }).catch(() => {});
     }

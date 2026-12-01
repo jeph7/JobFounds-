@@ -785,7 +785,7 @@ export function subscribeAllUsersAdmin(onData: (items: UserAccountDoc[]) => void
             email: data.email || '',
             fullName: data.fullName || 'Member',
             accountRole: data.accountRole || 'candidate',
-            lang: data.lang || 'fr',
+            lang: data.lang || 'en',
             discoverable: Boolean(data.discoverable),
             gdprConsent: Boolean(data.gdprConsent),
             companyName: data.companyName || '',

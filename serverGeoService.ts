@@ -300,7 +300,7 @@ export async function searchNominatimPlaces(params: {
   const safeQ = clampStr(params.q, 180);
   const safeCity = clampStr(params.city, 100);
   const safeCountry = clampStr(params.country, 100);
-  const lang = clampStr(params.lang, 10) || 'fr';
+  const lang = clampStr(params.lang, 10) || 'en';
   const limit = Math.max(1, Math.min(8, Number(params.limit) || 6));
 
   const combined = [safeQ, safeCity, safeCountry].filter(Boolean).join(', ').trim();
@@ -406,7 +406,7 @@ export async function reverseNominatimPlace(params: {
   lang?: string;
 }): Promise<GeoReverseResponse> {
   const { lat, lon } = params;
-  const lang = clampStr(params.lang, 10) || 'fr';
+  const lang = clampStr(params.lang, 10) || 'en';
   if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
     return { place: null, source: 'fallback', fallbackUsed: true };
   }
@@ -481,7 +481,7 @@ export async function reverseNominatimPlace(params: {
  */
 export async function resolveLocationsBatch(
   labels: string[],
-  lang = 'fr'
+  lang = 'en'
 ): Promise<Record<string, GeocodedPlace>> {
   const uniqueLabels = Array.from(
     new Set(

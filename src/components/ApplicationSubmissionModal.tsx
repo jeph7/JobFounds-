@@ -89,26 +89,26 @@ interface ApplicationSubmissionModalProps {
   onClose: () => void;
 }
 
-function serializeCvToPlainText(cv: CvDocument): string {
+function serializeCvToPlainText(cv: CvDocument, isFr = false): string {
   const lines: string[] = [
-    cv.fullName || 'Candidat',
+    cv.fullName || (isFr ? 'Candidat' : 'Candidate'),
     cv.headline || '',
     [cv.email, cv.phone, cv.location, cv.linkedin].filter(Boolean).join(' | '),
     '',
-    'RÉSUMÉ PROFESSIONNEL',
+    isFr ? 'RÉSUMÉ PROFESSIONNEL' : 'PROFESSIONAL SUMMARY',
     cv.summary || '',
     '',
-    'EXPÉRIENCES',
+    isFr ? 'EXPÉRIENCES' : 'EXPERIENCE',
     ...cv.experiences.flatMap((exp) => [
       `${exp.role} — ${exp.company} (${exp.location}, ${exp.period})`,
       ...exp.highlights.map((h) => `  • ${h}`),
       '',
     ]),
-    'FORMATION',
+    isFr ? 'FORMATION' : 'EDUCATION',
     ...cv.education.map((edu) => `${edu.degree} — ${edu.institution} (${edu.year})`),
     '',
-    `COMPÉTENCES : ${cv.skills.join(', ')}`,
-    `LANGUES : ${cv.languages.join(', ')}`,
+    `${isFr ? 'COMPÉTENCES' : 'SKILLS'}: ${cv.skills.join(', ')}`,
+    `${isFr ? 'LANGUES' : 'LANGUAGES'}: ${cv.languages.join(', ')}`,
   ];
   return lines.join('\n').trim();
 }
@@ -122,7 +122,7 @@ function toBase64Utf8(text: string): string {
   return btoa(binary);
 }
 
-function fileToBase64(file: File): Promise<string> {
+function fileToBase64(file: File, isFr = false): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -130,16 +130,17 @@ function fileToBase64(file: File): Promise<string> {
       const base64 = result.includes(',') ? result.split(',')[1] : result;
       resolve(base64);
     };
-    reader.onerror = () => reject(new Error('Impossible de lire le fichier.'));
+    reader.onerror = () =>
+      reject(new Error(isFr ? 'Impossible de lire le fichier.' : 'Unable to read file.'));
     reader.readAsDataURL(file);
   });
 }
 
-function formatBytes(bytes?: number): string {
+function formatBytes(bytes?: number, isFr = false): string {
   if (!bytes) return '';
-  if (bytes < 1024) return `${bytes} o`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} Mo`;
+  if (bytes < 1024) return `${bytes} ${isFr ? 'o' : 'B'}`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} ${isFr ? 'Ko' : 'KB'}`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} ${isFr ? 'Mo' : 'MB'}`;
 }
 
 export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProps> = ({
@@ -156,6 +157,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
   onUpgradePlan,
   onClose,
 }) => {
+  const isFr = lang === 'fr';
   const isHidden = target.opportunityType === 'hidden_opportunity';
   const canSubmitApplication = entitlements ? entitlements.canSearchAndApply : true;
   const canOptimizeCv = entitlements ? entitlements.canOptimizeCv : false;
@@ -196,8 +198,12 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
   const [generatingLetter, setGeneratingLetter] = useState(false);
   const [subject, setSubject] = useState(
     isHidden
-      ? `Candidature spontanée — ${target.roleTitle} (${profile.fullName || 'Candidat'})`
-      : `Candidature — ${target.roleTitle} (${profile.fullName || 'Candidat'})`
+      ? isFr
+        ? `Candidature spontanée — ${target.roleTitle} (${profile.fullName || 'Candidat'})`
+        : `Spontaneous Application — ${target.roleTitle} (${profile.fullName || 'Candidate'})`
+      : isFr
+        ? `Candidature — ${target.roleTitle} (${profile.fullName || 'Candidat'})`
+        : `Application — ${target.roleTitle} (${profile.fullName || 'Candidate'})`
   );
   const [coverLetter, setCoverLetter] = useState('');
   const [linkedinNote, setLinkedinNote] = useState('');
@@ -283,7 +289,13 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
       const res = await checkJobAvailability(target.officialUrl);
       setAvailability(res.result);
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Vérification impossible.');
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : isFr
+            ? 'Vérification impossible.'
+            : 'Availability check failed.'
+      );
     } finally {
       setCheckingAvailability(false);
     }
@@ -343,12 +355,18 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
         });
       } else {
         setLiveContactNote(
-          `Aucun contact RH public vérifiable trouvé pour ${target.companyName}. Ne jamais inventer d’adresse e-mail.`
+          isFr
+            ? `Aucun contact RH public vérifiable trouvé pour ${target.companyName}. Ne jamais inventer d’adresse e-mail.`
+            : `No verifiable public HR contact found for ${target.companyName}. Never invent an email address.`
         );
       }
     } catch (err) {
       setLiveContactNote(
-        err instanceof Error ? err.message : 'Recherche de contacts publics indisponible.'
+        err instanceof Error
+          ? err.message
+          : isFr
+            ? 'Recherche de contacts publics indisponible.'
+            : 'Public contact search unavailable.'
       );
     } finally {
       setFindingLiveContacts(false);
@@ -363,7 +381,9 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
     }
     if (!canOptimizeCv) {
       setSubmitError(
-        'L’optimisation automatique du CV selon le poste est réservée au Plan Premium (25 $/mois).'
+        isFr
+          ? 'L’optimisation automatique du CV selon le poste est réservée au Plan Premium (25 $/mois).'
+          : 'Automatic role-based CV tailoring is included in the Premium Plan ($25/month).'
       );
       return;
     }
@@ -372,11 +392,11 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
     setSubmitError(null);
     try {
       const contextText = [
-        `Poste cible : ${target.roleTitle} chez ${target.companyName} (${target.location})`,
+        `Target role: ${target.roleTitle} at ${target.companyName} (${target.location})`,
         target.description || '',
-        target.signalReason ? `Signal détecté : ${target.signalReason}` : '',
+        target.signalReason ? `Detected signal: ${target.signalReason}` : '',
         target.inferredSkills?.length
-          ? `Compétences recherchées : ${target.inferredSkills.join(', ')}`
+          ? `Relevant skills: ${target.inferredSkills.join(', ')}`
           : '',
       ]
         .filter(Boolean)
@@ -392,7 +412,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
       const tailoredCv: CvDocument = {
         ...activeCv,
         id: `cv_tailored_${Date.now()}`,
-        versionName: `${activeCv.versionName} · Adapté ${target.companyName}`,
+        versionName: `${activeCv.versionName} · ${isFr ? 'Adapté' : 'Tailored'} ${target.companyName}`,
         updatedAt: new Date().toISOString().slice(0, 10),
         headline: res?.headline || res?.optimizedCv?.headline || activeCv.headline,
         summary: res?.summary || res?.optimizedCv?.summary || activeCv.summary,
@@ -413,10 +433,18 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
       onSaveTailoredCv?.(tailoredCv);
       setSelectedCvId(tailoredCv.id);
       setTailoredSummaryNote(
-        `CV adapté et sauvegardé (« ${tailoredCv.versionName} »). Vous pouvez le joindre en 1 clic ci-dessous.`
+        isFr
+          ? `CV adapté et sauvegardé (« ${tailoredCv.versionName} »). Vous pouvez le joindre en 1 clic ci-dessous.`
+          : `Tailored CV saved ("${tailoredCv.versionName}"). You can attach it in one click below.`
       );
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Adaptation du CV impossible.');
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : isFr
+            ? 'Adaptation du CV impossible.'
+            : 'Unable to tailor CV.'
+      );
     } finally {
       setTailoringCv(false);
     }
@@ -429,7 +457,9 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
     }
     if (!canGenerateCoverLetter) {
       setSubmitError(
-        'La création automatique de lettres de motivation est réservée au Plan Premium (25 $/mois). Vous pouvez néanmoins rédiger votre message manuellement ci-dessous.'
+        isFr
+          ? 'La création automatique de lettres de motivation est réservée au Plan Premium (25 $/mois). Vous pouvez néanmoins rédiger votre message manuellement ci-dessous.'
+          : 'Automatic cover letter drafting is included in the Premium Plan ($25/month). You can still write your message manually below.'
       );
       return;
     }
@@ -454,7 +484,11 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
           sourceUrl: target.officialUrl || '',
           detectedDate: target.publishedDate || new Date().toISOString().slice(0, 10),
           professionalContact: {
-            nameOrDepartment: recipientName || `Équipe Recrutement ${target.companyName}`,
+            nameOrDepartment:
+              recipientName ||
+              (isFr
+                ? `Équipe Recrutement ${target.companyName}`
+                : `${target.companyName} Recruiting Team`),
             channel: recipientEmail || target.officialUrl || 'Official portal',
             url: target.recommendedContactUrl || target.officialUrl || '',
           },
@@ -468,7 +502,13 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
       setCoverLetter(draft.emailBody || '');
       setLinkedinNote(draft.linkedinNote || '');
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Génération de la lettre impossible.');
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : isFr
+            ? 'Génération de la lettre impossible.'
+            : 'Unable to generate cover letter.'
+      );
     } finally {
       setGeneratingLetter(false);
     }
@@ -478,11 +518,16 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
     if (!activeCv) return;
     setAttachmentError(null);
     if (attachments.length >= 3) {
-      setAttachmentError('Maximum 3 pièces jointes autorisées.');
+      setAttachmentError(
+        isFr ? 'Maximum 3 pièces jointes autorisées.' : 'Maximum 3 attachments allowed.'
+      );
       return;
     }
-    const text = serializeCvToPlainText(activeCv);
-    const safeBase = (activeCv.fullName || 'Candidat').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const text = serializeCvToPlainText(activeCv, isFr);
+    const safeBase = (activeCv.fullName || (isFr ? 'Candidat' : 'Candidate')).replace(
+      /[^a-zA-Z0-9_-]/g,
+      '_'
+    );
     const filename = `CV_${safeBase}_${target.companyName.replace(/[^a-zA-Z0-9_-]/g, '_')}.txt`;
     const base64Content = toBase64Utf8(text);
     setAttachments((prev) => [
@@ -512,19 +557,29 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
     const next: ApplicationAttachmentInput[] = [...attachments];
     for (const f of files) {
       if (next.length >= 3) {
-        setAttachmentError('Maximum 3 pièces jointes autorisées par candidature.');
+        setAttachmentError(
+          isFr
+            ? 'Maximum 3 pièces jointes autorisées par candidature.'
+            : 'Maximum 3 attachments allowed per application.'
+        );
         break;
       }
       if (!allowed.has(f.type)) {
-        setAttachmentError(`Format non accepté (${f.name}). Formats autorisés : PDF, DOCX, DOC, TXT.`);
+        setAttachmentError(
+          isFr
+            ? `Format non accepté (${f.name}). Formats autorisés : PDF, DOCX, DOC, TXT.`
+            : `Unsupported format (${f.name}). Allowed formats: PDF, DOCX, DOC, TXT.`
+        );
         continue;
       }
       if (f.size > 4 * 1024 * 1024) {
-        setAttachmentError(`Le fichier ${f.name} dépasse 4 Mo.`);
+        setAttachmentError(
+          isFr ? `Le fichier ${f.name} dépasse 4 Mo.` : `File ${f.name} exceeds 4 MB.`
+        );
         continue;
       }
       try {
-        const base64Content = await fileToBase64(f);
+        const base64Content = await fileToBase64(f, isFr);
         next.push({
           filename: f.name,
           contentType: f.type,
@@ -532,7 +587,13 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
           sizeBytes: f.size,
         });
       } catch (err) {
-        setAttachmentError(err instanceof Error ? err.message : 'Lecture fichier échouée.');
+        setAttachmentError(
+          err instanceof Error
+            ? err.message
+            : isFr
+              ? 'Lecture fichier échouée.'
+              : 'Failed to read file.'
+        );
       }
     }
     setAttachments(next);
@@ -544,19 +605,35 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
       return;
     }
     if (!explicitAuth) {
-      setSubmitError('Vous devez cocher l’autorisation explicite avant de poursuivre.');
+      setSubmitError(
+        isFr
+          ? 'Vous devez cocher l’autorisation explicite avant de poursuivre.'
+          : 'You must check the explicit authorization box before continuing.'
+      );
       return;
     }
     if (coverLetter.trim().length < 20) {
-      setSubmitError('Rédigez ou générez votre lettre / message de candidature (minimum 20 caractères).');
+      setSubmitError(
+        isFr
+          ? 'Rédigez ou générez votre lettre / message de candidature (minimum 20 caractères).'
+          : 'Write or generate your application letter / message (minimum 20 characters).'
+      );
       return;
     }
     if (channel === 'resend_email' && !recipientEmail.trim()) {
-      setSubmitError('Saisissez ou sélectionnez une adresse e-mail professionnelle vérifiée.');
+      setSubmitError(
+        isFr
+          ? 'Saisissez ou sélectionnez une adresse e-mail professionnelle vérifiée.'
+          : 'Enter or select a verified corporate email address.'
+      );
       return;
     }
     if (channel === 'official_portal' && !target.officialUrl) {
-      setSubmitError('Aucun lien de portail employeur officiel disponible pour cette opportunité.');
+      setSubmitError(
+        isFr
+          ? 'Aucun lien de portail employeur officiel disponible pour cette opportunité.'
+          : 'No official employer portal link is available for this opportunity.'
+      );
       return;
     }
 
@@ -570,7 +647,9 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
           companyName: target.companyName,
           roleTitle: target.roleTitle,
           messageBody: `${subject}\n\n${coverLetter}${
-            activeCv ? `\n\n[CV joint : ${activeCv.versionName}]` : ''
+            activeCv
+              ? `\n\n[${isFr ? 'CV joint' : 'Attached CV'}: ${activeCv.versionName}]`
+              : ''
           }`,
         });
       }
@@ -628,8 +707,10 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
           channel === 'resend_email'
             ? recipientEmail
             : channel === 'jobfounds_direct'
-              ? 'Messagerie Employeur JOBFOUNDS'
-              : target.officialUrl || 'Portail officiel employeur',
+              ? isFr
+                ? 'Messagerie Employeur JOBFOUNDS'
+                : 'JOBFOUNDS Employer Inbox'
+              : target.officialUrl || (isFr ? 'Portail officiel employeur' : 'Official Employer Portal'),
         cvVersionId: activeCv?.id,
         cvVersionName: activeCv?.versionName,
         coverLetterUsed: coverLetter.slice(0, 800),
@@ -639,16 +720,28 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
         deliveryChannel: channel,
         providerMessageId: res.submission.providerMessageId || undefined,
         proofSummary: res.transmitted
-          ? `Reçu ${res.submission.id}${res.submission.providerMessageId ? ` · Provider ${res.submission.providerMessageId}` : ''}`
-          : 'En attente de confirmation portail officiel — aucune transmission fictive',
+          ? `${isFr ? 'Reçu' : 'Receipt'} ${res.submission.id}${res.submission.providerMessageId ? ` · Provider ${res.submission.providerMessageId}` : ''}`
+          : isFr
+            ? 'En attente de confirmation portail officiel — aucune transmission fictive'
+            : 'Awaiting official portal confirmation — not sent yet',
         attachmentNames: res.submission.attachments.map((a) => a.filename),
         nextAction: res.transmitted
-          ? 'Suivre les réponses recruteur et relancer sous 7 jours'
-          : 'Soumettre sur le portail officiel puis confirmer l’envoi',
+          ? isFr
+            ? 'Suivre les réponses recruteur et relancer sous 7 jours'
+            : 'Monitor recruiter replies and follow up in 7 days'
+          : isFr
+            ? 'Soumettre sur le portail officiel puis confirmer l’envoi'
+            : 'Submit on the official employer portal and confirm below',
         notes: res.message,
       });
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Erreur lors de la candidature.');
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : isFr
+            ? 'Erreur lors de la candidature.'
+            : 'Error submitting application.'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -666,9 +759,13 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
       setSubmissionResult({
         submission: res.submission,
         transmitted: true,
-        message: `Soumission sur le portail officiel confirmée par vos soins${
-          res.submission.portalReference ? ` (Réf. ${res.submission.portalReference})` : ''
-        }.`,
+        message: isFr
+          ? `Soumission sur le portail officiel confirmée par vos soins${
+              res.submission.portalReference ? ` (Réf. ${res.submission.portalReference})` : ''
+            }.`
+          : `Official portal submission confirmed${
+              res.submission.portalReference ? ` (Ref. ${res.submission.portalReference})` : ''
+            }.`,
       });
       const today = new Date().toISOString().slice(0, 10);
       onApplicationRecorded({
@@ -691,10 +788,18 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
         deliveryStatus: 'portal_confirmed_by_user',
         deliveryChannel: 'official_portal',
         attachmentNames: res.submission.attachments.map((a) => a.filename),
-        notes: `Confirmé sur le portail officiel${res.submission.portalReference ? ` — Réf: ${res.submission.portalReference}` : ''}`,
+        notes: isFr
+          ? `Confirmé sur le portail officiel${res.submission.portalReference ? ` — Réf: ${res.submission.portalReference}` : ''}`
+          : `Confirmed on official portal${res.submission.portalReference ? ` — Ref: ${res.submission.portalReference}` : ''}`,
       });
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : 'Confirmation impossible.');
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : isFr
+            ? 'Confirmation impossible.'
+            : 'Unable to confirm submission.'
+      );
     } finally {
       setConfirmingPortal(false);
     }
@@ -708,16 +813,28 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
 
   const classificationLabel =
     target.classification === 'confirmed_job'
-      ? 'Offre d’emploi confirmée'
+      ? isFr
+        ? 'Offre d’emploi confirmée'
+        : 'Confirmed Job Opening'
       : target.classification === 'confirmed_hiring_need'
-        ? 'Besoin de recrutement confirmé (sans offre publiée)'
+        ? isFr
+          ? 'Besoin de recrutement confirmé (sans offre publiée)'
+          : 'Confirmed Hiring Need (Unlisted Role)'
         : target.classification === 'probable_hiring_signal'
-          ? 'Signal de recrutement probable — non confirmé comme poste vacant'
+          ? isFr
+            ? 'Signal de recrutement probable — non confirmé comme poste vacant'
+            : 'Probable Hiring Signal — Not Yet Confirmed Open'
           : target.classification === 'potential_opportunity'
-            ? 'Opportunité potentielle exploratoire — aucun poste vacant confirmé'
+            ? isFr
+              ? 'Opportunité potentielle exploratoire — aucun poste vacant confirmé'
+              : 'Exploratory Opportunity — No Confirmed Opening'
             : isHidden
-              ? 'Opportunité cachée (candidature spontanée)'
-              : 'Offre d’emploi publiée';
+              ? isFr
+                ? 'Opportunité cachée (candidature spontanée)'
+                : 'Hidden Opportunity (Spontaneous Application)'
+              : isFr
+                ? 'Offre d’emploi publiée'
+                : 'Published Job Opening';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 overflow-y-auto">
@@ -735,13 +852,15 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
             <p className="mt-0.5 text-xs text-slate-300">
               {target.location}
               {target.sector ? ` · ${target.sector}` : ''}
-              {target.applicationDeadline ? ` · Date limite : ${target.applicationDeadline}` : ''}
+              {target.applicationDeadline
+                ? ` · ${isFr ? 'Date limite' : 'Deadline'}: ${target.applicationDeadline}`
+                : ''}
             </p>
           </div>
           <button
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white transition-colors"
-            aria-label="Fermer"
+            aria-label={isFr ? 'Fermer' : 'Close'}
           >
             <X className="h-5 w-5" />
           </button>
@@ -755,20 +874,30 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                 <AlertTriangle className="h-4 w-4 text-amber-700 mt-0.5 shrink-0" />
                 <div className="text-xs text-slate-800 space-y-1">
                   <p className="font-semibold text-amber-950">
-                    Pourquoi JOBFOUNDS a détecté cette entreprise ({classificationLabel})
+                    {isFr
+                      ? `Pourquoi JOBFOUNDS a détecté cette entreprise (${classificationLabel})`
+                      : `Why JOBFOUNDS detected this company (${classificationLabel})`}
                   </p>
                   {target.signalReason && <p>{target.signalReason}</p>}
                   {target.signalEvidence && (
-                    <p className="text-slate-600">Preuve publique : {target.signalEvidence}</p>
+                    <p className="text-slate-600">
+                      {isFr ? 'Preuve publique' : 'Public evidence'}: {target.signalEvidence}
+                    </p>
                   )}
                   {target.inferredSkills && target.inferredSkills.length > 0 && (
                     <p className="text-slate-700">
-                      <span className="font-medium">Compétences potentiellement recherchées :</span>{' '}
+                      <span className="font-medium">
+                        {isFr
+                          ? 'Compétences potentiellement recherchées :'
+                          : 'Potentially sought skills:'}
+                      </span>{' '}
                       {target.inferredSkills.join(', ')}
                     </p>
                   )}
                   <p className="text-[11px] text-amber-900">
-                    Distinction importante : une opportunité cachée repose sur des signaux publics de croissance et ne constitue pas automatiquement un poste vacant confirmé.
+                    {isFr
+                      ? 'Distinction importante : une opportunité cachée repose sur des signaux publics de croissance et ne constitue pas automatiquement un poste vacant confirmé.'
+                      : 'Important distinction: a hidden opportunity is based on public growth signals and does not automatically represent a confirmed open position.'}
                   </p>
                 </div>
               </div>
@@ -791,16 +920,26 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                 <div className="min-w-0">
                   <div className="font-medium text-slate-900">
                     {checkingAvailability
-                      ? 'Vérification en direct de la disponibilité du poste...'
+                      ? isFr
+                        ? 'Vérification en direct de la disponibilité du poste...'
+                        : 'Checking live job availability...'
                       : availability?.status === 'available'
-                        ? `Offre active vérifiée (HTTP ${availability.httpStatus})`
+                        ? isFr
+                          ? `Offre active vérifiée (HTTP ${availability.httpStatus})`
+                          : `Verified active listing (HTTP ${availability.httpStatus})`
                         : availability?.status === 'expired'
-                          ? 'Offre expirée ou clôturée sur le portail officiel'
+                          ? isFr
+                            ? 'Offre expirée ou clôturée sur le portail officiel'
+                            : 'Listing expired or closed on the official portal'
                           : availability?.status === 'unverifiable'
-                            ? `Portail protégé (HTTP ${availability.httpStatus}) — vérifiez directement sur le lien`
-                            : 'Source officielle disponible'}
+                            ? isFr
+                              ? `Portail protégé (HTTP ${availability.httpStatus}) — vérifiez directement sur le lien`
+                              : `Protected portal (HTTP ${availability.httpStatus}) — verify directly via the link`
+                            : isFr
+                              ? 'Source officielle disponible'
+                              : 'Official source available'}
                     {availability?.applicationDeadline
-                      ? ` · Date limite : ${availability.applicationDeadline}`
+                      ? ` · ${isFr ? 'Date limite' : 'Deadline'}: ${availability.applicationDeadline}`
                       : ''}
                   </div>
                   {availability?.warnings && availability.warnings.length > 0 && (
@@ -816,7 +955,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                   className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${checkingAvailability ? 'animate-spin' : ''}`} />
-                  Revérifier
+                  {isFr ? 'Revérifier' : 'Re-check'}
                 </button>
                 <a
                   href={target.officialUrl}
@@ -824,7 +963,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-[#287BC7] hover:bg-sky-50"
                 >
-                  Source officielle
+                  {isFr ? 'Source officielle' : 'Official Source'}
                   <ExternalLink className="h-3 w-3" />
                 </a>
               </div>
@@ -853,16 +992,22 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                 <div className="space-y-1 text-sm">
                   <p className="font-semibold text-slate-900">
                     {submissionResult.transmitted
-                      ? 'Candidature confirmée et enregistrée'
+                      ? isFr
+                        ? 'Candidature confirmée et enregistrée'
+                        : 'Application Confirmed & Recorded'
                       : submissionResult.submission.deliveryStatus === 'awaiting_portal_confirmation'
-                        ? 'Action requise sur le portail officiel (non encore envoyée)'
-                        : 'Candidature non transmise'}
+                        ? isFr
+                          ? 'Action requise sur le portail officiel (non encore envoyée)'
+                          : 'Action Required on Official Portal (Not Yet Sent)'
+                        : isFr
+                          ? 'Candidature non transmise'
+                          : 'Application Not Transmitted'}
                   </p>
                   <p className="text-xs text-slate-700">{submissionResult.message}</p>
                   <p className="text-[11px] font-mono text-slate-500">
-                    Reçu serveur : {submissionResult.submission.id}
+                    {isFr ? 'Reçu serveur' : 'Server Receipt'}: {submissionResult.submission.id}
                     {submissionResult.submission.providerMessageId
-                      ? ` · Provider ID : ${submissionResult.submission.providerMessageId}`
+                      ? ` · Provider ID: ${submissionResult.submission.providerMessageId}`
                       : ''}
                   </p>
                 </div>
@@ -874,18 +1019,26 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                   <div className="rounded-md border border-sky-200 bg-white p-3.5 space-y-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-medium text-slate-800">
-                        Étape 1 : Soumettez votre dossier sur le formulaire officiel de {target.companyName}
+                        {isFr
+                          ? `Étape 1 : Soumettez votre dossier sur le formulaire officiel de ${target.companyName}`
+                          : `Step 1: Submit your application on ${target.companyName}'s official form`}
                       </span>
                       <div className="flex flex-wrap items-center gap-2">
                         <button
                           type="button"
                           onClick={() => {
                             const fullDossier = [
-                              `OBJET : ${subject}`,
+                              `${isFr ? 'OBJET' : 'SUBJECT'}: ${subject}`,
                               '',
-                              'LETTRE / MESSAGE :',
+                              isFr ? 'LETTRE / MESSAGE :' : 'COVER LETTER / MESSAGE:',
                               coverLetter,
-                              ...(activeCv ? ['', '--- CV ADAPTÉ ---', serializeCvToPlainText(activeCv)] : []),
+                              ...(activeCv
+                                ? [
+                                    '',
+                                    isFr ? '--- CV ADAPTÉ ---' : '--- TAILORED CV ---',
+                                    serializeCvToPlainText(activeCv, isFr),
+                                  ]
+                                : []),
                             ].join('\n');
                             navigator.clipboard?.writeText(fullDossier);
                             setCopiedDossier(true);
@@ -894,19 +1047,25 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                           className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                         >
                           <Copy className="h-3.5 w-3.5" />
-                          {copiedDossier ? 'Dossier copié' : 'Copier dossier'}
+                          {copiedDossier
+                            ? isFr
+                              ? 'Dossier copié'
+                              : 'Dossier Copied'
+                            : isFr
+                              ? 'Copier dossier'
+                              : 'Copy Dossier'}
                         </button>
                         {activeCv && (
                           <button
                             type="button"
                             onClick={() => {
-                              const blob = new Blob([serializeCvToPlainText(activeCv)], {
+                              const blob = new Blob([serializeCvToPlainText(activeCv, isFr)], {
                                 type: 'text/plain;charset=utf-8',
                               });
                               const url = URL.createObjectURL(blob);
                               const a = document.createElement('a');
                               a.href = url;
-                              a.download = `CV_${(activeCv.fullName || 'Candidat').replace(/[^a-zA-Z0-9_-]/g, '_')}_${target.companyName.replace(/[^a-zA-Z0-9_-]/g, '_')}.txt`;
+                              a.download = `CV_${(activeCv.fullName || (isFr ? 'Candidat' : 'Candidate')).replace(/[^a-zA-Z0-9_-]/g, '_')}_${target.companyName.replace(/[^a-zA-Z0-9_-]/g, '_')}.txt`;
                               document.body.appendChild(a);
                               a.click();
                               a.remove();
@@ -915,7 +1074,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                             className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                           >
                             <FileText className="h-3.5 w-3.5" />
-                            Télécharger CV
+                            {isFr ? 'Télécharger CV' : 'Download CV'}
                           </button>
                         )}
                         <a
@@ -924,7 +1083,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1.5 rounded-md bg-[#287BC7] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1e64a4]"
                         >
-                          Ouvrir le formulaire officiel
+                          {isFr ? 'Ouvrir le formulaire officiel' : 'Open Official Form'}
                           <ExternalLink className="h-3.5 w-3.5" />
                         </a>
                       </div>
@@ -934,7 +1093,11 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                         type="text"
                         value={portalRefInput}
                         onChange={(e) => setPortalRefInput(e.target.value)}
-                        placeholder="N° de référence employeur (optionnel)"
+                        placeholder={
+                          isFr
+                            ? 'N° de référence employeur (optionnel)'
+                            : 'Employer reference number (optional)'
+                        }
                         className="flex-1 min-w-[200px] rounded-md border border-slate-300 px-3 py-1.5 text-xs focus:border-[#287BC7] focus:outline-none"
                       />
                       <button
@@ -948,7 +1111,9 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                         ) : (
                           <CheckCircle2 className="h-3.5 w-3.5" />
                         )}
-                        Étape 2 : Confirmer l’envoi effectué
+                        {isFr
+                          ? 'Étape 2 : Confirmer l’envoi effectué'
+                          : 'Step 2: Confirm Submission Completed'}
                       </button>
                     </div>
                   </div>
@@ -961,7 +1126,9 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
             {/* Channel Selector */}
             <div className="rounded-lg border border-slate-200 p-4 space-y-3">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-slate-900">1. Canal réel de candidature</h3>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {isFr ? '1. Canal réel de candidature' : '1. Application Channel'}
+                </h3>
               </div>
 
               <div className="space-y-2">
@@ -976,10 +1143,12 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                     />
                     <div className="text-xs">
                       <div className="font-semibold text-slate-900">
-                        Candidature directe JOBFOUNDS
+                        {isFr ? 'Candidature directe JOBFOUNDS' : 'Direct JOBFOUNDS Application'}
                       </div>
                       <p className="text-slate-600">
-                        Transmission immédiate dans la messagerie employeur vérifiée de {target.companyName}.
+                        {isFr
+                          ? `Transmission immédiate dans la messagerie employeur vérifiée de ${target.companyName}.`
+                          : `Immediate delivery to ${target.companyName}'s verified employer inbox.`}
                       </p>
                     </div>
                   </label>
@@ -996,10 +1165,14 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                     />
                     <div className="text-xs">
                       <div className="font-semibold text-slate-900">
-                        Formulaire officiel de l’employeur (ATS / Carrières)
+                        {isFr
+                          ? 'Formulaire officiel de l’employeur (ATS / Carrières)'
+                          : 'Official Employer Portal (ATS / Careers)'}
                       </div>
                       <p className="text-slate-600">
-                        Prépare votre dossier + lien officiel vérifié, puis enregistre la confirmation une fois soumise.
+                        {isFr
+                          ? 'Prépare votre dossier + lien officiel vérifié, puis enregistre la confirmation une fois soumise.'
+                          : 'Prepares your dossier and verified official link, then records confirmation once submitted.'}
                       </p>
                     </div>
                   </label>
@@ -1015,10 +1188,14 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                   />
                   <div className="text-xs">
                     <div className="font-semibold text-slate-900">
-                      Envoi e-mail professionnel vérifié (avec pièces jointes)
+                      {isFr
+                        ? 'Envoi e-mail professionnel vérifié (avec pièces jointes)'
+                        : 'Verified Corporate Email (with attachments)'}
                     </div>
                     <p className="text-slate-600">
-                      Vérifie le domaine DNS MX de l’entreprise puis transmet réellement l’e-mail avec Reply-To sur votre adresse.
+                      {isFr
+                        ? 'Vérifie le domaine DNS MX de l’entreprise puis transmet réellement l’e-mail avec Reply-To sur votre adresse.'
+                        : 'Verifies the company DNS MX domain and sends the email with Reply-To set to your address.'}
                     </p>
                   </div>
                 </label>
@@ -1028,25 +1205,37 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                 <div className="space-y-2 pt-1">
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Destinataire (RH / Recruteur officiel)
+                      {isFr
+                        ? 'Destinataire (RH / Recruteur officiel)'
+                        : 'Recipient (HR / Official Recruiter)'}
                     </label>
                     <input
                       type="text"
                       value={recipientName}
                       onChange={(e) => setRecipientName(e.target.value)}
-                      placeholder="Ex: Responsable Recrutement / Talent Acquisition"
+                      placeholder={
+                        isFr
+                          ? 'Ex: Responsable Recrutement / Talent Acquisition'
+                          : 'e.g., Talent Acquisition Lead / Hiring Manager'
+                      }
                       className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs focus:border-[#287BC7] focus:outline-none"
                     />
                   </div>
                   <div>
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                      Adresse e-mail officielle vérifiée de l’entreprise
+                      {isFr
+                        ? 'Adresse e-mail officielle vérifiée de l’entreprise'
+                        : 'Verified Official Company Email'}
                     </label>
                     <input
                       type="email"
                       value={recipientEmail}
                       onChange={(e) => setRecipientEmail(e.target.value)}
-                      placeholder="Ex: careers@entreprise.com (jamais d'adresse inventée)"
+                      placeholder={
+                        isFr
+                          ? "Ex: careers@entreprise.com (jamais d'adresse inventée)"
+                          : 'e.g., careers@company.com (never use unverified addresses)'
+                      }
                       className="w-full rounded-md border border-slate-300 px-3 py-1.5 text-xs focus:border-[#287BC7] focus:outline-none"
                     />
                   </div>
@@ -1057,7 +1246,9 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                 <div className="rounded-md border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900 flex items-start gap-2">
                   <AlertTriangle className="h-3.5 w-3.5 mt-0.5 shrink-0" />
                   <span>
-                    Aucun canal d’envoi direct vérifié n’est enregistré pour {target.companyName}. Lancez la recherche de contacts RH publics ci-contre ou saisissez uniquement une adresse publiée officiellement par l’entreprise.
+                    {isFr
+                      ? `Aucun canal d’envoi direct vérifié n’est enregistré pour ${target.companyName}. Lancez la recherche de contacts RH publics ci-contre ou saisissez uniquement une adresse publiée officiellement par l’entreprise.`
+                      : `No verified direct submission channel is stored for ${target.companyName}. Search for public HR contacts on the right or enter only an email officially published by the company.`}
                   </span>
                 </div>
               )}
@@ -1068,7 +1259,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
               <div className="flex items-center justify-between gap-2">
                 <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-1.5">
                   <UserCheck className="h-4 w-4 text-[#287BC7]" />
-                  Contacts RH publics vérifiés
+                  {isFr ? 'Contacts RH publics vérifiés' : 'Verified Public HR Contacts'}
                 </h3>
                 <button
                   type="button"
@@ -1081,13 +1272,14 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                   ) : (
                     <UserCheck className="h-3.5 w-3.5 text-[#287BC7]" />
                   )}
-                  Rechercher RH
+                  {isFr ? 'Rechercher RH' : 'Find HR'}
                 </button>
               </div>
 
               {loadingContacts ? (
                 <div className="flex items-center gap-2 text-xs text-slate-500 py-2">
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Chargement des contacts enregistrés...
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />{' '}
+                  {isFr ? 'Chargement des contacts enregistrés...' : 'Loading saved contacts...'}
                 </div>
               ) : hrContacts.length > 0 ? (
                 <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
@@ -1114,10 +1306,16 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                             }`}
                           >
                             {c.confidenceLevel === 'confirmed'
-                              ? 'Vérifié'
+                              ? isFr
+                                ? 'Vérifié'
+                                : 'Verified'
                               : c.confidenceLevel === 'probable'
-                                ? 'Source publique · À confirmer'
-                                : 'Non vérifié'}
+                                ? isFr
+                                  ? 'Source publique · À confirmer'
+                                  : 'Public Source · To Confirm'
+                                : isFr
+                                  ? 'Non vérifié'
+                                  : 'Unverified'}
                           </span>
                         </div>
                       </div>
@@ -1133,7 +1331,8 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                             }}
                             className="inline-flex items-center gap-1 rounded bg-sky-100 px-2 py-0.5 text-[11px] font-medium text-sky-900 hover:bg-sky-200"
                           >
-                            <Mail className="h-3 w-3" /> Utiliser {c.corporateEmail}
+                            <Mail className="h-3 w-3" /> {isFr ? 'Utiliser' : 'Use'}{' '}
+                            {c.corporateEmail}
                           </button>
                         )}
                         {c.publicUrl && (
@@ -1143,7 +1342,8 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                             rel="noopener noreferrer"
                             className="inline-flex items-center gap-1 text-[11px] font-medium text-[#287BC7] hover:underline"
                           >
-                            Profil public <ExternalLink className="h-3 w-3" />
+                            {isFr ? 'Profil public' : 'Public Profile'}{' '}
+                            <ExternalLink className="h-3 w-3" />
                           </a>
                         )}
                       </div>
@@ -1153,17 +1353,21 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
               ) : (
                 <p className="text-xs text-slate-500">
                   {liveContactNote ||
-                    'Aucun contact RH pré-enregistré. Cliquez sur « Rechercher RH » pour identifier les responsables recrutement publics (sans jamais inventer de coordonnées).'}
+                    (isFr
+                      ? 'Aucun contact RH pré-enregistré. Cliquez sur « Rechercher RH » pour identifier les responsables recrutement publics (sans jamais inventer de coordonnées).'
+                      : 'No saved HR contacts yet. Click "Find HR" to locate public recruiting contacts without ever inventing email addresses.')}
                 </p>
               )}
             </div>
           </div>
 
-          {/* Step 2: CV Selection, AI Adaptation & Real Attachments */}
+          {/* Step 2: CV Selection, Tailoring & Real Attachments */}
           <div className="rounded-lg border border-slate-200 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-slate-900">
-                2. CV adapté & pièces jointes (PDF, DOCX, TXT)
+                {isFr
+                  ? '2. CV adapté & pièces jointes (PDF, DOCX, TXT)'
+                  : '2. Tailored CV & Attachments (PDF, DOCX, TXT)'}
               </h3>
               <div className="flex flex-wrap items-center gap-2">
                 {activeCv && (
@@ -1185,7 +1389,13 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                       ) : (
                         <Lock className="h-3.5 w-3.5 text-amber-600" />
                       )}
-                      {canOptimizeCv ? 'Adapter mon CV à ce poste' : 'Adapter CV (Plan Premium)'}
+                      {canOptimizeCv
+                        ? isFr
+                          ? 'Adapter mon CV à ce poste'
+                          : 'Tailor CV to This Role'
+                        : isFr
+                          ? 'Adapter CV (Plan Premium)'
+                          : 'Tailor CV (Premium Plan)'}
                     </button>
                     <button
                       type="button"
@@ -1193,13 +1403,13 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                       className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
                     >
                       <FileCheck2 className="h-3.5 w-3.5 text-emerald-600" />
-                      Joindre ce CV
+                      {isFr ? 'Joindre ce CV' : 'Attach This CV'}
                     </button>
                   </>
                 )}
                 <label className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer">
                   <Paperclip className="h-3.5 w-3.5" />
-                  Ajouter fichier
+                  {isFr ? 'Ajouter fichier' : 'Add File'}
                   <input
                     type="file"
                     accept=".pdf,.doc,.docx,.txt"
@@ -1214,7 +1424,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
                 <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                  Version de CV JOBFOUNDS
+                  {isFr ? 'Version de CV JOBFOUNDS' : 'JOBFOUNDS CV Version'}
                 </label>
                 <select
                   value={selectedCvId}
@@ -1222,7 +1432,11 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                   className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-[#287BC7] focus:outline-none"
                 >
                   {cvVersions.length === 0 && (
-                    <option value="">Aucun CV enregistré (ajoutez un fichier PDF/DOCX)</option>
+                    <option value="">
+                      {isFr
+                        ? 'Aucun CV enregistré (ajoutez un fichier PDF/DOCX)'
+                        : 'No saved CV (upload a PDF/DOCX file)'}
+                    </option>
                   )}
                   {cvVersions.map((cv) => (
                     <option key={cv.id} value={cv.id}>
@@ -1239,11 +1453,15 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
 
               <div>
                 <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                  Pièces jointes prêtes ({attachments.length}/3)
+                  {isFr
+                    ? `Pièces jointes prêtes (${attachments.length}/3)`
+                    : `Ready Attachments (${attachments.length}/3)`}
                 </label>
                 {attachments.length === 0 ? (
                   <div className="rounded-md border border-dashed border-slate-300 px-3 py-2 text-[11px] text-slate-500">
-                    Aucun document joint. Cliquez sur « Joindre ce CV » ou importez un PDF/DOCX.
+                    {isFr
+                      ? 'Aucun document joint. Cliquez sur « Joindre ce CV » ou importez un PDF/DOCX.'
+                      : 'No documents attached yet. Click "Attach This CV" or upload a PDF/DOCX.'}
                   </div>
                 ) : (
                   <div className="space-y-1.5">
@@ -1257,7 +1475,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                           <span className="truncate">{att.filename}</span>
                           {att.sizeBytes ? (
                             <span className="text-[10px] text-slate-500 tabular-nums">
-                              ({formatBytes(att.sizeBytes)})
+                              ({formatBytes(att.sizeBytes, isFr)})
                             </span>
                           ) : null}
                         </span>
@@ -1267,7 +1485,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                             setAttachments((prev) => prev.filter((_, idx) => idx !== i))
                           }
                           className="text-slate-400 hover:text-red-600"
-                          aria-label="Supprimer pièce jointe"
+                          aria-label={isFr ? 'Supprimer pièce jointe' : 'Remove attachment'}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -1286,7 +1504,14 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
           <div className="rounded-lg border border-slate-200 p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-slate-900">
-                3. {isHidden ? 'Candidature spontanée personnalisée' : 'Lettre de motivation personnalisée'}
+                3.{' '}
+                {isHidden
+                  ? isFr
+                    ? 'Candidature spontanée personnalisée'
+                    : 'Personalized Spontaneous Application'
+                  : isFr
+                    ? 'Lettre de motivation personnalisée'
+                    : 'Personalized Cover Letter'}
               </h3>
               <button
                 type="button"
@@ -1306,13 +1531,19 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                   <Lock className="h-3.5 w-3.5 text-amber-600" />
                 )}
                 {canGenerateCoverLetter
-                  ? 'Générer la lettre'
-                  : 'Lettre automatique (Plan Premium)'}
+                  ? isFr
+                    ? 'Générer la lettre'
+                    : 'Draft Cover Letter'
+                  : isFr
+                    ? 'Lettre automatique (Plan Premium)'
+                    : 'Auto Cover Letter (Premium Plan)'}
               </button>
             </div>
 
             <div>
-              <label className="block text-[11px] font-medium text-slate-600 mb-1">Objet</label>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                {isFr ? 'Objet' : 'Subject'}
+              </label>
               <input
                 type="text"
                 value={subject}
@@ -1323,13 +1554,17 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
 
             <div>
               <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                Corps de la lettre / message
+                {isFr ? 'Corps de la lettre / message' : 'Cover Letter / Message Body'}
               </label>
               <textarea
                 rows={7}
                 value={coverLetter}
                 onChange={(e) => setCoverLetter(e.target.value)}
-                placeholder="Cliquez sur « Générer la lettre » ou rédigez votre lettre de motivation personnalisée..."
+                placeholder={
+                  isFr
+                    ? 'Cliquez sur « Générer la lettre » ou rédigez votre lettre de motivation personnalisée...'
+                    : 'Click "Draft Cover Letter" or write your personalized application message...'
+                }
                 className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs leading-relaxed focus:border-[#287BC7] focus:outline-none"
               />
             </div>
@@ -1338,7 +1573,9 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
               <div className="rounded-md border border-slate-200 bg-slate-50 p-3 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] font-semibold text-slate-700">
-                    Note LinkedIn d’approche (optionnelle)
+                    {isFr
+                      ? 'Note LinkedIn d’approche (optionnelle)'
+                      : 'LinkedIn Outreach Note (optional)'}
                   </span>
                   <button
                     type="button"
@@ -1350,7 +1587,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                     className="inline-flex items-center gap-1 text-[11px] font-medium text-[#287BC7] hover:underline"
                   >
                     <Copy className="h-3 w-3" />
-                    {copiedLinkedin ? 'Copié' : 'Copier'}
+                    {copiedLinkedin ? (isFr ? 'Copié' : 'Copied') : isFr ? 'Copier' : 'Copy'}
                   </button>
                 </div>
                 <p className="text-xs text-slate-700 whitespace-pre-line">{linkedinNote}</p>
@@ -1368,14 +1605,32 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                 className="mt-0.5 h-4 w-4 rounded border-slate-300 accent-[#287BC7]"
               />
               <span className="text-xs text-slate-700 leading-relaxed">
-                <strong className="text-slate-900">Autorisation explicite obligatoire :</strong>{' '}
-                je confirme avoir vérifié le poste/signal, mon CV, ma lettre et mes pièces jointes, et j’autorise JOBFOUNDS à{' '}
-                {channel === 'resend_email'
-                  ? `transmettre réellement cette candidature par e-mail à ${recipientEmail || 'l’adresse indiquée'}`
-                  : channel === 'jobfounds_direct'
-                    ? `transmettre directement cette candidature à l’employeur ${target.companyName}`
-                    : `préparer mon dossier et m’orienter vers le formulaire officiel de ${target.companyName} (l’envoi ne sera confirmé qu’après ma validation sur le portail)`}
-                .
+                <strong className="text-slate-900">
+                  {isFr
+                    ? 'Autorisation explicite obligatoire :'
+                    : 'Mandatory explicit authorization:'}
+                </strong>{' '}
+                {isFr ? (
+                  <>
+                    je confirme avoir vérifié le poste/signal, mon CV, ma lettre et mes pièces jointes, et j’autorise JOBFOUNDS à{' '}
+                    {channel === 'resend_email'
+                      ? `transmettre réellement cette candidature par e-mail à ${recipientEmail || 'l’adresse indiquée'}`
+                      : channel === 'jobfounds_direct'
+                        ? `transmettre directement cette candidature à l’employeur ${target.companyName}`
+                        : `préparer mon dossier et m’orienter vers le formulaire officiel de ${target.companyName} (l’envoi ne sera confirmé qu’après ma validation sur le portail)`}
+                    .
+                  </>
+                ) : (
+                  <>
+                    I confirm that I have reviewed the role/signal, my CV, my cover letter, and my attachments, and I authorize JOBFOUNDS to{' '}
+                    {channel === 'resend_email'
+                      ? `send this application via email to ${recipientEmail || 'the specified address'}`
+                      : channel === 'jobfounds_direct'
+                        ? `deliver this application directly to ${target.companyName}`
+                        : `prepare my dossier and direct me to ${target.companyName}'s official portal (submission will only be confirmed after I complete it on the portal)`}
+                    .
+                  </>
+                )}
               </span>
             </label>
 
@@ -1391,9 +1646,19 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                 <div className="flex items-start gap-2">
                   <Lock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
                   <span>
-                    L’envoi de candidatures nécessite un abonnement actif{' '}
-                    <strong>Plan Starter (10 $/mois)</strong> ou{' '}
-                    <strong>Plan Premium (25 $/mois)</strong>.
+                    {isFr ? (
+                      <>
+                        L’envoi de candidatures nécessite un abonnement actif{' '}
+                        <strong>Plan Starter (10 $/mois)</strong> ou{' '}
+                        <strong>Plan Premium (25 $/mois)</strong>.
+                      </>
+                    ) : (
+                      <>
+                        Submitting applications requires an active{' '}
+                        <strong>Starter Plan ($10/month)</strong> or{' '}
+                        <strong>Premium Plan ($25/month)</strong>.
+                      </>
+                    )}
                   </span>
                 </div>
                 {onUpgradePlan && (
@@ -1405,7 +1670,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                     }}
                     className="px-3 py-1.5 rounded-md bg-jf-navy text-white font-semibold hover:bg-jf-dark whitespace-nowrap"
                   >
-                    Activer un abonnement
+                    {isFr ? 'Activer un abonnement' : 'Activate Plan'}
                   </button>
                 )}
               </div>
@@ -1417,7 +1682,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                 onClick={onClose}
                 className="rounded-md border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                Fermer
+                {isFr ? 'Fermer' : 'Close'}
               </button>
               <button
                 type="button"
@@ -1438,10 +1703,16 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                   <Send className="h-4 w-4" />
                 )}
                 {channel === 'resend_email'
-                  ? 'Envoyer la candidature par e-mail'
+                  ? isFr
+                    ? 'Envoyer la candidature par e-mail'
+                    : 'Send Application by Email'
                   : channel === 'jobfounds_direct'
-                    ? 'Envoyer directement à l’employeur'
-                    : 'Préparer & ouvrir le formulaire officiel'}
+                    ? isFr
+                      ? 'Envoyer directement à l’employeur'
+                      : 'Send Directly to Employer'
+                    : isFr
+                      ? 'Préparer & ouvrir le formulaire officiel'
+                      : 'Prepare & Open Official Portal'}
               </button>
             </div>
           </div>

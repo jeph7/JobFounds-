@@ -286,24 +286,24 @@ export async function sendVerificationCodeEmail(params: {
   }
 
   const isReset = params.purpose === 'reset_password';
-  const safeName = escapeHtml(params.fullName || 'Candidat');
+  const safeName = escapeHtml(params.fullName || 'Candidate');
   const safeCode = escapeHtml(params.code);
   const subject = isReset
-    ? `${params.code} — Réinitialisation de votre mot de passe JOBFOUNDS`
-    : `${params.code} — Votre code de confirmation JOBFOUNDS`;
+    ? `${params.code} — Reset your JOBFOUNDS password`
+    : `${params.code} — Your JOBFOUNDS verification code`;
 
   const headline = isReset
-    ? 'Réinitialisation de votre mot de passe'
-    : 'Confirmez votre adresse e-mail';
+    ? 'Reset your password'
+    : 'Confirm your email address';
   const leadParagraph = isReset
-    ? 'Vous avez demandé à réinitialiser le mot de passe de votre compte JOBFOUNDS. Saisissez le code de sécurité à <strong>5 chiffres</strong> ci-dessous :'
-    : 'Pour valider la création de votre compte JOBFOUNDS et accéder à votre espace personnel, saisissez le code de confirmation à <strong>5 chiffres</strong> ci-dessous :';
+    ? 'You requested to reset the password for your JOBFOUNDS account. Enter the <strong>5-digit</strong> security code below:'
+    : 'To confirm your JOBFOUNDS account and access your workspace, enter the <strong>5-digit</strong> verification code below:';
   const footnote = isReset
-    ? 'Si vous n’êtes pas à l’origine de cette demande, ignorez cet e-mail : votre mot de passe actuel reste inchangé.'
-    : 'Sans la saisie de ce code, votre compte ne sera pas activé. Si vous n’êtes pas à l’origine de cette inscription, ignorez cet e-mail en toute sécurité.';
+    ? 'If you did not request this password reset, you can safely ignore this email: your current password will remain unchanged.'
+    : 'Your account will not be activated without entering this code. If you did not sign up, you can safely ignore this email.';
 
   const html = `<!doctype html>
-<html lang="fr">
+<html lang="en">
   <body style="margin:0;padding:24px;background-color:#F4F8FC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#06132F;">
     <table width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #D9E6F2;border-radius:14px;overflow:hidden;">
       <tr>
@@ -314,18 +314,18 @@ export async function sendVerificationCodeEmail(params: {
       </tr>
       <tr>
         <td style="padding:28px;font-size:14px;line-height:1.65;color:#1E293B;">
-          <p style="margin:0 0 14px;">Bonjour <strong>${safeName}</strong>,</p>
+          <p style="margin:0 0 14px;">Hello <strong>${safeName}</strong>,</p>
           <p style="margin:0 0 18px;">${leadParagraph}</p>
           <div style="margin:22px 0;padding:18px;background:#F0F7FF;border:1px solid #BFDBFE;border-radius:12px;text-align:center;">
             <span style="font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;font-size:34px;font-weight:800;letter-spacing:0.32em;color:#06132F;">${safeCode}</span>
           </div>
-          <p style="margin:0 0 10px;font-size:13px;color:#475569;">Ce code est valable pendant <strong>15 minutes</strong> et ne peut être utilisé qu’une seule fois.</p>
+          <p style="margin:0 0 10px;font-size:13px;color:#475569;">This code is valid for <strong>15 minutes</strong> and can only be used once.</p>
           <p style="margin:0;font-size:12px;color:#64748B;">${footnote}</p>
         </td>
       </tr>
       <tr>
         <td style="padding:14px 28px;background:#F8FAFC;border-top:1px solid #E2E8F0;font-size:11px;color:#64748B;text-align:center;">
-          JOBFOUNDS · Plateforme internationale d’intelligence carrière et recrutement
+          JOBFOUNDS · International Career &amp; Recruitment Platform
         </td>
       </tr>
     </table>
@@ -334,20 +334,20 @@ export async function sendVerificationCodeEmail(params: {
 
   const text = isReset
     ? [
-        `Bonjour ${params.fullName || 'Candidat'},`,
+        `Hello ${params.fullName || 'Candidate'},`,
         '',
-        `Votre code JOBFOUNDS à 5 chiffres pour réinitialiser votre mot de passe est : ${params.code}`,
+        `Your 5-digit JOBFOUNDS password reset code is: ${params.code}`,
         '',
-        'Ce code est valable pendant 15 minutes et ne peut être utilisé qu’une seule fois.',
-        "Si vous n'avez pas demandé cette réinitialisation, ignorez cet e-mail.",
+        'This code is valid for 15 minutes and can only be used once.',
+        'If you did not request this password reset, you can safely ignore this email.',
       ].join('\n')
     : [
-        `Bonjour ${params.fullName || 'Candidat'},`,
+        `Hello ${params.fullName || 'Candidate'},`,
         '',
-        `Votre code de confirmation JOBFOUNDS à 5 chiffres est : ${params.code}`,
+        `Your 5-digit JOBFOUNDS verification code is: ${params.code}`,
         '',
-        'Ce code est valable pendant 15 minutes. Sans ce code, votre compte ne sera pas validé.',
-        "Si vous n'avez pas demandé ce code, ignorez cet e-mail.",
+        'This code is valid for 15 minutes. Your account will not be verified without it.',
+        'If you did not request this code, you can safely ignore this email.',
       ].join('\n');
 
   const controller = new AbortController();
@@ -414,39 +414,39 @@ export async function sendWelcomeEmailIfConfigured(params: {
   if (!apiKey || !fromEmail || !params.to) {
     return { sent: false, reason: 'Resend not configured' };
   }
-  const safeName = escapeHtml(params.fullName || 'Membre JOBFOUNDS');
+  const safeName = escapeHtml(params.fullName || 'JOBFOUNDS Member');
   const appUrl = (process.env.APP_URL || 'https://jobfounds.com').trim();
   const safeAppUrl = /^https?:\/\//i.test(appUrl) ? escapeHtml(appUrl) : 'https://jobfounds.com';
   const roleCopy =
     params.accountRole === 'recruiter'
-      ? 'Votre espace Recruteur est actif : vous pouvez publier vos offres gratuitement et recevoir les candidatures directement sur JOBFOUNDS.'
-      : 'Votre espace Candidat est actif : importez votre CV, complétez votre profil professionnel et lancez vos recherches internationales.';
+      ? 'Your Recruiter workspace is active: you can publish job openings for free and receive candidate applications directly on JOBFOUNDS.'
+      : 'Your Candidate workspace is active: upload your CV, complete your professional profile, and launch your international job search.';
 
-  const subject = 'Bienvenue sur JOBFOUNDS — Votre compte est vérifié';
+  const subject = 'Welcome to JOBFOUNDS — Your Account Is Verified';
   const html = `<!doctype html>
-<html lang="fr">
+<html lang="en">
   <body style="margin:0;padding:24px;background-color:#F4F8FC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#06132F;">
     <table width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#FFFFFF;border:1px solid #D9E6F2;border-radius:14px;overflow:hidden;">
       <tr>
         <td style="background:#06132F;padding:20px 28px;color:#FFFFFF;">
           <div style="font-size:12px;letter-spacing:0.12em;text-transform:uppercase;color:#A9D8F5;font-weight:700;">JOBFOUNDS</div>
-          <div style="font-size:19px;font-weight:700;margin-top:6px;">Bienvenue sur JOBFOUNDS</div>
+          <div style="font-size:19px;font-weight:700;margin-top:6px;">Welcome to JOBFOUNDS</div>
         </td>
       </tr>
       <tr>
         <td style="padding:28px;font-size:14px;line-height:1.65;color:#1E293B;">
-          <p style="margin:0 0 14px;">Bonjour <strong>${safeName}</strong>,</p>
+          <p style="margin:0 0 14px;">Hello <strong>${safeName}</strong>,</p>
           <p style="margin:0 0 18px;">${roleCopy}</p>
           <p style="margin:0 0 22px;">
-            <a href="${safeAppUrl}" style="display:inline-block;padding:11px 20px;background:#0F2C59;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:600;font-size:13px;">Accéder à mon espace JOBFOUNDS</a>
+            <a href="${safeAppUrl}" style="display:inline-block;padding:11px 20px;background:#0F2C59;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:600;font-size:13px;">Open My JOBFOUNDS Workspace</a>
           </p>
-          <p style="margin:0;font-size:12px;color:#64748B;">Besoin d’aide ? Contactez notre équipe à contact@jobfounds.com.</p>
+          <p style="margin:0;font-size:12px;color:#64748B;">Need help? Contact our team at contact@jobfounds.com.</p>
         </td>
       </tr>
     </table>
   </body>
 </html>`;
-  const text = `Bonjour ${params.fullName || 'Membre JOBFOUNDS'},\n\n${roleCopy}\n\nAccéder à JOBFOUNDS : ${appUrl}\nSupport : contact@jobfounds.com`;
+  const text = `Hello ${params.fullName || 'JOBFOUNDS Member'},\n\n${roleCopy}\n\nOpen JOBFOUNDS: ${appUrl}\nSupport: contact@jobfounds.com`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8_000);

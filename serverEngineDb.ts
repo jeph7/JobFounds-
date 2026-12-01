@@ -749,7 +749,7 @@ export function getEngineDb(): DatabaseSync {
       applications_json TEXT NOT NULL DEFAULT '[]',
       watchlist_json TEXT NOT NULL DEFAULT '[]',
       account_role TEXT NOT NULL DEFAULT 'candidate',
-      lang TEXT NOT NULL DEFAULT 'fr',
+      lang TEXT NOT NULL DEFAULT 'en',
       discoverable INTEGER NOT NULL DEFAULT 0,
       gdpr_consent INTEGER NOT NULL DEFAULT 1,
       company_name TEXT NOT NULL DEFAULT '',
@@ -774,7 +774,7 @@ export function getEngineDb(): DatabaseSync {
       moderation_note TEXT NOT NULL DEFAULT '',
       moderated_by TEXT NOT NULL DEFAULT '',
       moderated_at TEXT,
-      lang TEXT NOT NULL DEFAULT 'fr',
+      lang TEXT NOT NULL DEFAULT 'en',
       discoverable INTEGER NOT NULL DEFAULT 0,
       gdpr_consent INTEGER NOT NULL DEFAULT 1,
       company_name TEXT NOT NULL DEFAULT '',
@@ -859,7 +859,7 @@ export function getEngineDb(): DatabaseSync {
 
     CREATE TABLE IF NOT EXISTS newsletter_subscribers (
       email TEXT PRIMARY KEY,
-      lang TEXT NOT NULL DEFAULT 'fr',
+      lang TEXT NOT NULL DEFAULT 'en',
       source TEXT NOT NULL DEFAULT 'homepage',
       created_at TEXT NOT NULL
     );
@@ -884,7 +884,7 @@ export function getEngineDb(): DatabaseSync {
         moderation_note TEXT NOT NULL DEFAULT '',
         moderated_by TEXT NOT NULL DEFAULT '',
         moderated_at TEXT,
-        lang TEXT NOT NULL DEFAULT 'fr',
+        lang TEXT NOT NULL DEFAULT 'en',
         discoverable INTEGER NOT NULL DEFAULT 0,
         gdpr_consent INTEGER NOT NULL DEFAULT 1,
         company_name TEXT NOT NULL DEFAULT '',
@@ -910,7 +910,7 @@ export function getEngineDb(): DatabaseSync {
   };
   ensureDirCol('moderated_by', "TEXT NOT NULL DEFAULT ''");
   ensureDirCol('moderated_at', 'TEXT');
-  ensureDirCol('lang', "TEXT NOT NULL DEFAULT 'fr'");
+  ensureDirCol('lang', "TEXT NOT NULL DEFAULT 'en'");
   ensureDirCol('discoverable', 'INTEGER NOT NULL DEFAULT 0');
   ensureDirCol('gdpr_consent', 'INTEGER NOT NULL DEFAULT 1');
   ensureDirCol('profile_json', "TEXT NOT NULL DEFAULT '{}'");
@@ -3047,7 +3047,7 @@ export function getUserWorkspaceData(uid: string): UserWorkspaceRecord | null {
     applications: safeJsonParse<Array<Record<string, any>>>(row.applications_json, []),
     watchlist: safeJsonParse<Array<Record<string, any>>>(row.watchlist_json, []),
     accountRole: row.account_role === 'recruiter' ? 'recruiter' : 'candidate',
-    lang: String(row.lang || 'fr'),
+    lang: String(row.lang || 'en'),
     discoverable: Boolean(row.discoverable),
     gdprConsent: row.gdpr_consent !== 0,
     companyName: String(row.company_name || ''),
@@ -3093,7 +3093,7 @@ export function upsertUserWorkspaceData(
   const nextLang =
     typeof patch.lang === 'string' && allowedLangs.has(patch.lang)
       ? patch.lang
-      : existing?.lang ?? 'fr';
+      : existing?.lang ?? 'en';
   const nextDiscoverable =
     typeof patch.discoverable === 'boolean' ? patch.discoverable : existing?.discoverable ?? false;
   const nextGdpr =
@@ -3379,7 +3379,7 @@ export function upsertAccountDirectoryEntry(input: {
       : existing?.account_role === 'recruiter'
         ? 'recruiter'
         : 'candidate';
-  const nextLang = clampStr(input.lang || String(existing?.lang || 'fr'), 10) || 'fr';
+  const nextLang = clampStr(input.lang || String(existing?.lang || 'en'), 10) || 'en';
   const nextDiscoverable =
     typeof input.discoverable === 'boolean'
       ? input.discoverable
@@ -3740,7 +3740,7 @@ export function listAllPlatformUsersForAdmin(
       moderationNote: user.moderationNote,
       moderatedBy: user.moderatedBy,
       moderatedAt: user.moderatedAt,
-      lang: ws ? String(ws.lang || 'fr') : 'fr',
+      lang: ws ? String(ws.lang || 'en') : 'en',
       discoverable: ws ? Boolean(ws.discoverable) : false,
       gdprConsent: ws ? ws.gdpr_consent !== 0 : true,
       companyName: ws ? String(ws.company_name || '') : '',
@@ -3801,7 +3801,7 @@ export function listAllPlatformUsersForAdmin(
       moderationNote: String(row.moderation_note || ''),
       moderatedBy: String(row.moderated_by || ''),
       moderatedAt: row.moderated_at ? String(row.moderated_at) : null,
-      lang: String(row.lang || (ws ? ws.lang : 'fr') || 'fr'),
+      lang: String(row.lang || (ws ? ws.lang : 'en') || 'en'),
       discoverable: Boolean(row.discoverable || (ws ? ws.discoverable : 0)),
       gdprConsent: row.gdpr_consent !== 0,
       companyName: String(row.company_name || (ws ? ws.company_name : '') || ''),
@@ -5015,11 +5015,11 @@ export function applyInboundRecruiterReplyToSubmission(params: {
 
 export function subscribeNewsletterEmail(
   rawEmail: string,
-  lang = 'fr',
+  lang = 'en',
   source = 'homepage'
 ): { subscribed: boolean; alreadySubscribed: boolean; email: string } {
   const email = rawEmail.trim().toLowerCase();
-  const safeLang = clampStr(lang, 8) || 'fr';
+  const safeLang = clampStr(lang, 8) || 'en';
   const safeSource = clampStr(source, 40) || 'homepage';
   const db = getEngineDb();
   const existing = db

@@ -505,7 +505,7 @@ export async function analyzeCandidateProfile(params: {
   const ai = params.allowDeepAi ? getAiClientOrNull() : null;
   if (ai && completeness.mandatoryFilled >= 4) {
     try {
-      const outputLang = params.lang === 'en' ? 'English' : 'French';
+      const outputLang = params.lang === 'fr' ? 'French' : 'English';
       const response = await ai.models.generateContent({
         model: MODEL,
         contents: `Analyze this real candidate profile and CV strictly without inventing any skill, degree, or employer. Respond in ${outputLang}.

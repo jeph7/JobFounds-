@@ -869,7 +869,7 @@ function buildBrandedEmailHtml(params: { subject: string; text: string; actionUr
   const safeBody = escapeHtml(params.text).replace(/\n/g, '<br />');
   const safeAction = params.actionUrl && /^https?:\/\//i.test(params.actionUrl) ? escapeHtml(params.actionUrl) : '';
   return `<!doctype html>
-<html lang="fr">
+<html lang="en">
   <body style="margin:0;padding:24px;background-color:#F4F8FC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#06132F;">
     <table width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto;background:#FFFFFF;border:1px solid #D5EBFA;border-radius:12px;overflow:hidden;">
       <tr>
@@ -1543,7 +1543,7 @@ export async function discoverCompaniesMultiCountry(params: {
     .slice(0, 8);
   const cleanSector = clampStr(params.sector || '', 100);
   const cleanKeywords = clampStr(params.keywords || '', 140);
-  const lang = clampStr(params.lang || 'fr', 10) || 'fr';
+  const lang = clampStr(params.lang || 'en', 10) || 'en';
 
   if (cleanCountries.length === 0) {
     throw new Error('At least one country is required for multi-country company discovery.');
