@@ -892,7 +892,7 @@ export async function runCandidateAutoApplyBatch(params: {
 }> {
   const entitlements = getUserEntitlements(params.authUser);
   if (!entitlements.isPremium) {
-    throw new Error('PREMIUM_REQUIRED: Les candidatures automatiques sont réservées au Plan Premium (39,99 $ / mois).');
+    throw new Error('PREMIUM_REQUIRED: Les candidatures automatiques sont réservées au Plan Premium (29,99 $ / mois).');
   }
 
   const settings = getAutoApplySettings(params.authUser.uid);

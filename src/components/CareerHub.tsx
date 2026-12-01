@@ -537,8 +537,8 @@ export function CareerHub({
     if (!canUseAdvancedTracking) {
       setGmailError(
         lang === 'fr'
-          ? 'La synchronisation automatique des réponses recruteurs via Gmail est réservée au Plan Premium (39,99 $/mois).'
-          : 'Automatic Gmail recruiter reply sync requires the Premium Plan ($39.99/month).'
+          ? 'La synchronisation automatique des réponses recruteurs via Gmail est réservée au Plan Premium (29,99 $/mois).'
+          : 'Automatic Gmail recruiter reply sync requires the Premium Plan ($29.99/month).'
       );
       return;
     }
@@ -967,8 +967,8 @@ export function CareerHub({
                     <Crown className="w-3.5 h-3.5 text-jf-sky" />
                     <span>
                       {lang === 'fr'
-                        ? 'Synchronisation Gmail (Plan Premium — 39,99 $/mois)'
-                        : 'Gmail Reply Sync (Premium — $39.99/mo)'}
+                        ? 'Synchronisation Gmail (Plan Premium — 29,99 $/mois)'
+                        : 'Gmail Reply Sync (Premium — $29.99/mo)'}
                     </span>
                   </button>
                 ) : !gmailConnectedEmail ? (

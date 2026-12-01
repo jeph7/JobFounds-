@@ -69,10 +69,10 @@ const FALLBACK_CONFIGURED_PLANS: BillingPlanItem[] = [
     id: 'candidate_starter',
     audience: 'candidate',
     nameFr: 'Plan Professionnel',
-    nameEn: 'Professional Plan',
-    priceMonthlyUsd: 19.99,
-    priceLabelFr: '19,99 $ / mois',
-    priceLabelEn: '$19.99 / month',
+    nameEn: 'Candidate Professional',
+    priceMonthlyUsd: 15,
+    priceLabelFr: '15,00 $ / mois',
+    priceLabelEn: '$15.00 / month',
     descriptionFr: 'Pour accélérer vos candidatures manuelles avec un quota étendu et un suivi complet.',
     descriptionEn: 'Accelerate manual applications with an expanded monthly quota and structured tracking.',
     featuresFr: [
@@ -102,10 +102,10 @@ const FALLBACK_CONFIGURED_PLANS: BillingPlanItem[] = [
     id: 'candidate_premium',
     audience: 'candidate',
     nameFr: 'Plan Premium',
-    nameEn: 'Premium Plan',
-    priceMonthlyUsd: 39.99,
-    priceLabelFr: '39,99 $ / mois',
-    priceLabelEn: '$39.99 / month',
+    nameEn: 'Candidate Premium',
+    priceMonthlyUsd: 29.99,
+    priceLabelFr: '29,99 $ / mois',
+    priceLabelEn: '$29.99 / month',
     descriptionFr: 'Toute la puissance JOBFOUNDS : Candiboost, CV Boost Pro, Entretien et Auto-Apply encadré.',
     descriptionEn: 'Full JOBFOUNDS suite: Candiboost, Pro CV Boost + ATS, Interview Coach, and controlled Auto-Apply.',
     featuresFr: [
@@ -593,7 +593,7 @@ export function LandingPage({
         },
         {
           q: 'Comment fonctionne la tarification et puis-je résilier à tout moment ?',
-          a: 'Vous pouvez commencer gratuitement (consultation des offres, CV standard et quota mensuel de candidatures manuelles) et la publication d’offres est gratuite pour les employeurs. Pour aller plus loin, deux formules mensuelles sans engagement sont disponibles : Professionnel à 19,99 $/mois et Premium à 39,99 $/mois, sécurisées par Stripe et résiliables en 1 clic.',
+          a: 'Vous pouvez commencer gratuitement (consultation des offres, CV standard et quota mensuel de candidatures manuelles) et la publication d’offres est gratuite pour les employeurs. Pour aller plus loin, deux formules mensuelles sans engagement sont disponibles : Professionnel à 15,00 $/mois et Premium à 29,99 $/mois, sécurisées par Stripe et résiliables en 1 clic.',
         },
         {
           q: 'Puis-je suivre mes candidatures et les réponses des recruteurs au même endroit ?',
@@ -611,7 +611,7 @@ export function LandingPage({
         },
         {
           q: 'How does pricing work and can I cancel anytime?',
-          a: 'You can start for free (live job browsing, standard CV editing, and a monthly manual application quota) and employer job posting is free. Two no-lock-in monthly plans are available: Professional at $19.99/month and Premium at $39.99/month, processed by Stripe and cancelable in 1 click.',
+          a: 'You can start for free (live job browsing, standard CV editing, and a monthly manual application quota) and employer job posting is free. Two no-lock-in monthly plans are available: Candidate Professional at $15.00/month and Candidate Premium at $29.99/month, processed by Stripe and cancelable in 1 click.',
         },
         {
           q: 'Can I track applications and recruiter responses in one workspace?',
@@ -686,13 +686,13 @@ export function LandingPage({
         : 'Terms of Sale & Cancellation Policy',
       paragraphs: isFr
         ? [
-            '1. Formules candidats & tarifs : JOBFOUNDS propose un accès Gratuit avec quota mensuel limité ainsi que deux abonnements mensuels sans engagement : Plan Professionnel à 19,99 $ USD / mois et Plan Premium à 39,99 $ USD / mois. L’accès employeur / recruteur pour publier des offres directes est gratuit.',
+            '1. Formules candidats & tarifs : JOBFOUNDS propose un accès Gratuit (Candidate Standard) avec quota mensuel limité ainsi que deux abonnements mensuels sans engagement : Plan Professionnel à 15,00 $ USD / mois et Plan Premium à 29,99 $ USD / mois. L’accès employeur / recruteur pour publier des offres directes est gratuit.',
             '2. Paiement sécurisé & renouvellement : les paiements sont traités exclusivement par Stripe Checkout (carte bancaire). L’abonnement est activé uniquement après confirmation réelle du paiement par Stripe et se renouvelle automatiquement chaque mois à date anniversaire.',
             '3. Changement de formule & résiliation : vous pouvez passer du Plan Professionnel au Plan Premium (ou inversement) avec prorata automatique Stripe, ou résilier à tout moment en un clic depuis « Mon compte → Abonnement → Gérer sur Stripe ». La résiliation prend effet à la fin de la période mensuelle déjà réglée.',
             '4. Remboursements & assistance : en cas d’erreur de facturation ou de prélèvement en double, contactez contact@jobfounds.com sous 14 jours avec votre reçu Stripe. Les accès numériques déjà consommés sur la période en cours ne sont pas remboursés au prorata sauf obligation légale applicable.',
           ]
         : [
-            '1. Candidate Plans & Pricing: JOBFOUNDS offers a Free tier with a monthly quota plus two monthly no-lock-in candidate subscriptions: Professional Plan at $19.99 USD / month and Premium Plan at $39.99 USD / month. Employer job posting remains free.',
+            '1. Candidate Plans & Pricing: JOBFOUNDS offers a Free tier (Candidate Standard) with a monthly quota plus two monthly no-lock-in candidate subscriptions: Candidate Professional at $15.00 USD / month and Candidate Premium at $29.99 USD / month. Employer job posting remains free.',
             '2. Secure Payment & Renewal: Payments are processed exclusively by Stripe Checkout. Subscriptions activate only upon confirmed Stripe payment and renew monthly automatically.',
             '3. Plan Switching & Cancellation: You may upgrade or downgrade between Professional and Premium with automatic Stripe proration, or cancel anytime from Account → Subscription → Manage on Stripe. Access remains active until the end of the paid billing cycle.',
             '4. Refunds & Support: For billing errors or duplicate charges, contact contact@jobfounds.com within 14 days with your Stripe receipt. Consumed digital subscription periods are non-refundable unless required by local law.',
@@ -1450,8 +1450,8 @@ export function LandingPage({
                         {isFr ? 'Gratuit' : 'Free'}
                       </h3>
 
-                      <div className="flex items-start justify-center gap-1 mt-4 mb-1.5 font-display font-extrabold tracking-[-0.05em] leading-none text-[52px] sm:text-[58px] text-[#0B1220] tabular-nums">
-                        <sup className="text-[22px] font-bold mt-2">$</sup>
+                      <div className="flex items-start justify-center gap-1 mt-4 mb-1.5 pt-1 font-display font-extrabold tracking-[-0.04em] leading-none text-[50px] sm:text-[56px] text-[#0B1220] tabular-nums">
+                        <span className="text-[24px] font-bold leading-none mt-1.5">$</span>
                         <span>0</span>
                       </div>
 
@@ -1540,11 +1540,15 @@ export function LandingPage({
                             {planName}
                           </h3>
 
-                          <div className="flex items-start justify-center gap-1 mt-4 mb-1.5 font-display font-extrabold tracking-[-0.05em] leading-none text-[52px] sm:text-[58px] gop-grad-text tabular-nums">
+                          <div className="flex items-start justify-center gap-1 mt-4 mb-1.5 pt-1 font-display font-extrabold tracking-[-0.04em] leading-none text-[50px] sm:text-[56px] gop-grad-text tabular-nums">
                             {numericPrice !== null ? (
                               <>
-                                <sup className="text-[22px] font-bold mt-2">$</sup>
-                                <span>{numericPrice}</span>
+                                <span className="text-[24px] font-bold leading-none mt-1.5">$</span>
+                                <span>
+                                  {isFr
+                                    ? numericPrice.toFixed(2).replace('.', ',')
+                                    : numericPrice.toFixed(2)}
+                                </span>
                               </>
                             ) : (
                               <span className="text-4xl">{isFr ? plan.priceLabelFr : plan.priceLabelEn}</span>

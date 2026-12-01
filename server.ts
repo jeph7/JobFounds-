@@ -1001,7 +1001,7 @@ Return ONLY a valid JSON object:
       const entitlements = getUserEntitlements(req.authUser);
 
       // Server-side Free vs Professional vs Premium enforcement:
-      // Free & Professional allow CV import_parse and standard grammar/text updates (correct), while Premium ($39.99/mo) unlocks cover_letter, optimize, and tailor.
+      // Free & Professional allow CV import_parse and standard grammar/text updates (correct), while Premium ($29.99/mo) unlocks cover_letter, optimize, and tailor.
       if ((action === 'import_parse' || action === 'correct') && !entitlements.canImportAndEditCv) {
         res.status(403).json({
           error:
@@ -1016,7 +1016,7 @@ Return ONLY a valid JSON object:
       if (action === 'cover_letter' && !entitlements.canGenerateCoverLetters) {
         res.status(403).json({
           error:
-            'La création automatique de lettres de motivation est réservée au Plan Premium (39,99 $ / mois).',
+            'La création automatique de lettres de motivation est réservée au Plan Premium (29,99 $ / mois).',
           code: 'PREMIUM_REQUIRED',
           requiredPlan: 'candidate_premium',
           currentPlan: entitlements.effectivePlanId,
@@ -1027,7 +1027,7 @@ Return ONLY a valid JSON object:
       if ((action === 'optimize' || action === 'tailor') && !entitlements.canOptimizeCv) {
         res.status(403).json({
           error:
-            'L’optimisation et l’adaptation avancée du CV selon les exigences recruteurs sont réservées au Plan Premium (39,99 $ / mois).',
+            'L’optimisation et l’adaptation avancée du CV selon les exigences recruteurs sont réservées au Plan Premium (29,99 $ / mois).',
           code: 'PREMIUM_REQUIRED',
           requiredPlan: 'candidate_premium',
           currentPlan: entitlements.effectivePlanId,
@@ -1886,7 +1886,7 @@ Return ONLY a valid JSON object in ${outputLang}:
       if (mode === 'outreach' && !entitlements.canGenerateCoverLetters) {
         res.status(403).json({
           error:
-            'La création de lettres de motivation et messages d’approche personnalisés est réservée au Plan Premium (39,99 $ / mois).',
+            'La création de lettres de motivation et messages d’approche personnalisés est réservée au Plan Premium (29,99 $ / mois).',
           code: 'PREMIUM_REQUIRED',
           requiredPlan: 'candidate_premium',
           currentPlan: entitlements.effectivePlanId,
@@ -2024,7 +2024,7 @@ Return ONLY a valid JSON object in ${outputLang}:
       if (deepAi === true && !entitlements.canRunDeepProfileAnalysis) {
         res.status(403).json({
           error:
-            'L’analyse approfondie du profil professionnel est réservée au Plan Premium (39,99 $ / mois).',
+            'L’analyse approfondie du profil professionnel est réservée au Plan Premium (29,99 $ / mois).',
           code: 'PREMIUM_REQUIRED',
           requiredPlan: 'candidate_premium',
           currentPlan: entitlements.effectivePlanId,

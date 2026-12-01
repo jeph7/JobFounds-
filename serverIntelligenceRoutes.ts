@@ -1404,7 +1404,7 @@ export function createIntelligenceRouter() {
       if (!entitlements.canSearchAndApply) {
         res.status(403).json({
           error:
-            'Abonnement Professionnel (19,99 $ / mois) ou Premium (39,99 $ / mois) requis pour envoyer des candidatures.',
+            'Abonnement Professionnel (15,00 $ / mois) ou Premium (29,99 $ / mois) requis pour envoyer des candidatures.',
           code: 'STARTER_REQUIRED',
           requiredPlan: 'candidate_starter',
           currentPlan: entitlements.effectivePlanId,
@@ -2287,7 +2287,7 @@ export function createIntelligenceRouter() {
     if (data.autoApplyEnabled && !entitlements.isPremium && !entitlements.isAdmin) {
       res.status(403).json({
         error:
-          'Les campagnes automatisées avec candidatures automatiques sont réservées au Plan Premium (39,99 $ / mois). Vous pouvez toutefois créer une campagne de découverte et postuler manuellement avec votre compte gratuit.',
+          'Les campagnes automatisées avec candidatures automatiques sont réservées au Plan Premium (29,99 $ / mois). Vous pouvez toutefois créer une campagne de découverte et postuler manuellement avec votre compte gratuit.',
         code: 'PREMIUM_REQUIRED',
         requiredPlan: 'candidate_premium',
         currentPlan: entitlements.effectivePlanId,
@@ -2378,7 +2378,7 @@ export function createIntelligenceRouter() {
     if (parsed.data.autoApplyEnabled === true && !entitlements.isPremium && !entitlements.isAdmin) {
       res.status(403).json({
         error:
-          'Les candidatures automatiques en arrière-plan nécessitent le Plan Premium (39,99 $ / mois).',
+          'Les candidatures automatiques en arrière-plan nécessitent le Plan Premium (29,99 $ / mois).',
         code: 'PREMIUM_REQUIRED',
       });
       return;

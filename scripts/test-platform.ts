@@ -2302,15 +2302,15 @@ async function runTests() {
       }
     });
 
-    // 30. Stripe Billing Engine (Professional $19.99 / Premium $39.99 catalog, HMAC-SHA256 verification, auth gates) & SEO Sitemap/Robots
-    await check('Billing catalog (Professional $19.99 / Premium $39.99), Stripe HMAC-SHA256 verification, auth gates & SEO', async () => {
+    // 30. Stripe Billing Engine (Professional $15.00 / Premium $29.99 catalog, HMAC-SHA256 verification, auth gates) & SEO Sitemap/Robots
+    await check('Billing catalog (Professional $15.00 / Premium $29.99), Stripe HMAC-SHA256 verification, auth gates & SEO', async () => {
       const catalog = getBillingCatalog();
       assert.equal(catalog.length, 2);
       const starterPlan = catalog.find((p) => p.id === 'candidate_starter');
       const premiumPlan = catalog.find((p) => p.id === 'candidate_premium');
-      assert.ok(starterPlan && starterPlan.priceMonthlyUsd === 19.99, 'Plan Professionnel must be 19.99 $/mois');
+      assert.ok(starterPlan && starterPlan.priceMonthlyUsd === 15, 'Candidate Professional must be 15.00 $/mois');
       assert.ok(Array.isArray(starterPlan.limitationsFr) && starterPlan.limitationsFr.length >= 3);
-      assert.ok(premiumPlan && premiumPlan.priceMonthlyUsd === 39.99, 'Plan Premium must be 39.99 $/mois');
+      assert.ok(premiumPlan && premiumPlan.priceMonthlyUsd === 29.99, 'Candidate Premium must be 29.99 $/mois');
 
       // Verify Stripe HMAC-SHA256 signature check (valid, tampered, and expired timestamps)
       const secret = 'whsec_test_verification_key';
@@ -2371,8 +2371,8 @@ async function runTests() {
       assert.ok(robotsTxt.includes('User-agent: *') && robotsTxt.includes('Disallow: /api/'));
     });
 
-    // 31. Server-Side Subscription Access Control (Professional $19.99 Blocked on Premium APIs, Premium $39.99 Allowed)
-    await check('Server-side entitlement control blocks Professional ($19.99) with HTTP 403 PREMIUM_REQUIRED and unlocks on Premium ($39.99)', async () => {
+    // 31. Server-Side Subscription Access Control (Professional $15.00 Blocked on Premium APIs, Premium $29.99 Allowed)
+    await check('Server-side entitlement control blocks Professional ($15.00) with HTTP 403 PREMIUM_REQUIRED and unlocks on Premium ($29.99)', async () => {
       const starterEmail = `starter_e2e_${Date.now()}@jobfounds-test.local`;
       const creds = createPasswordCredentials('StarterPass!2026');
       const starterUser = createAuthUserRecord({
@@ -3144,8 +3144,8 @@ async function runTests() {
         assert.equal(freeEnt.canGenerateCoverLetters, false, 'Free user MUST NOT generate AI cover letters');
         assert.equal(freeEnt.canUseAutoApply, false, 'Free user MUST NOT use Auto-Apply');
 
-        assert.equal(starterEnt.canSearchAndApply, true, 'Professional ($19.99/mo) MUST submit applications');
-        assert.equal(starterEnt.canImportAndEditCv, true, 'Professional ($19.99/mo) MUST import/edit CV');
+        assert.equal(starterEnt.canSearchAndApply, true, 'Professional ($15.00/mo) MUST submit applications');
+        assert.equal(starterEnt.canImportAndEditCv, true, 'Professional ($15.00/mo) MUST import/edit CV');
         assert.equal(starterEnt.canUseProCvTemplates, false, 'Professional MUST NOT access Premium templates');
         assert.equal(starterEnt.canGenerateCoverLetters, false, 'Professional MUST NOT generate cover letters');
         assert.equal(starterEnt.canUseAutoApply, false, 'Professional MUST NOT use Auto-Apply');

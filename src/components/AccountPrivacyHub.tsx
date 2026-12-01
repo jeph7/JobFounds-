@@ -571,9 +571,9 @@ export function AccountPrivacyHub({
                 </span>{' '}
                 <span>
                   {billing.subscription.planId === 'candidate_premium'
-                    ? L(lang, 'Plan Premium (39,99 $ / mois)', 'Premium Plan ($39.99 / month)')
+                    ? L(lang, 'Plan Premium (29,99 $ / mois)', 'Candidate Premium ($29.99 / month)')
                     : billing.subscription.planId === 'candidate_starter'
-                      ? L(lang, 'Plan Professionnel (19,99 $ / mois)', 'Professional Plan ($19.99 / month)')
+                      ? L(lang, 'Plan Professionnel (15,00 $ / mois)', 'Candidate Professional ($15.00 / month)')
                       : L(lang, 'Gratuit', 'Free')}
                 </span>{' '}
                 ·{' '}

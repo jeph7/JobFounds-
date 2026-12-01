@@ -40,9 +40,9 @@ function escapeHtmlBasic(str: string): string {
 }
 
 function getPlanDisplayName(planId: BillingPlanId): string {
-  if (planId === 'candidate_premium') return 'Plan Premium (39,99 $ / mois)';
-  if (planId === 'candidate_starter') return 'Plan Professionnel (19,99 $ / mois)';
-  return 'Plan Gratuit';
+  if (planId === 'candidate_premium') return 'Candidate Premium (29,99 $ / mois)';
+  if (planId === 'candidate_starter') return 'Candidate Professional (15,00 $ / mois)';
+  return 'Candidate Standard (Gratuit)';
 }
 
 async function sendBillingLifecycleEmail(params: {
@@ -390,7 +390,7 @@ export function getUserEntitlements(authUser?: VerifiedAuthUser | null): UserEnt
 }
 
 /**
- * Express middleware enforcing server-side Plan Premium (39,99 $ / mois) entitlement.
+ * Express middleware enforcing server-side Candidate Premium (29,99 $ / mois) entitlement.
  * Must be placed after attachFirebaseAuth (or requireFirebaseAuth).
  */
 export function requirePremiumPlan(featureLabel = 'fonctionnalité Premium'): express.RequestHandler {
@@ -405,7 +405,7 @@ export function requirePremiumPlan(featureLabel = 'fonctionnalité Premium'): ex
     const entitlements = getUserEntitlements(req.authUser);
     if (!entitlements.isPremium) {
       res.status(403).json({
-        error: `Accès réservé au Plan Premium (39,99 $ / mois) : ${featureLabel}. Passez au Plan Premium dans Mon compte pour débloquer cette fonctionnalité.`,
+        error: `Accès réservé au Plan Premium (29,99 $ / mois) : ${featureLabel}. Passez au Plan Premium dans Mon compte pour débloquer cette fonctionnalité.`,
         code: 'PREMIUM_REQUIRED',
         requiredPlan: 'candidate_premium',
         currentPlan: entitlements.effectivePlanId,
@@ -430,7 +430,7 @@ export function requireStarterPlan(featureLabel = 'fonctionnalité Professionnel
     const entitlements = getUserEntitlements(req.authUser);
     if (!entitlements.isStarterOrAbove) {
       res.status(403).json({
-        error: `Abonnement Professionnel (19,99 $ / mois) ou Premium (39,99 $ / mois) requis pour : ${featureLabel}.`,
+        error: `Abonnement Professionnel (15,00 $ / mois) ou Premium (29,99 $ / mois) requis pour : ${featureLabel}.`,
         code: 'STARTER_REQUIRED',
         requiredPlan: 'candidate_starter',
         currentPlan: entitlements.effectivePlanId,
@@ -473,11 +473,11 @@ export function getBillingCatalog(): BillingPlanView[] {
       id: 'candidate_starter',
       audience: 'candidate',
       configured: hasSecret && Boolean(getPlanPriceId('candidate_starter')),
-      priceMonthlyUsd: 19.99,
-      priceLabelFr: '19,99 $ / mois',
-      priceLabelEn: '$19.99 / month',
+      priceMonthlyUsd: 15,
+      priceLabelFr: '15,00 $ / mois',
+      priceLabelEn: '$15.00 / month',
       nameFr: 'Plan Professionnel',
-      nameEn: 'Professional Plan',
+      nameEn: 'Candidate Professional',
       descriptionFr:
         'Pour accélérer vos candidatures manuelles avec un quota étendu, un suivi structuré et un accès complet au Job Board et à la préparation d’entretien.',
       descriptionEn:
@@ -513,11 +513,11 @@ export function getBillingCatalog(): BillingPlanView[] {
       id: 'candidate_premium',
       audience: 'candidate',
       configured: hasSecret && Boolean(getPlanPriceId('candidate_premium')),
-      priceMonthlyUsd: 39.99,
-      priceLabelFr: '39,99 $ / mois',
-      priceLabelEn: '$39.99 / month',
+      priceMonthlyUsd: 29.99,
+      priceLabelFr: '29,99 $ / mois',
+      priceLabelEn: '$29.99 / month',
       nameFr: 'Plan Premium',
-      nameEn: 'Premium Plan',
+      nameEn: 'Candidate Premium',
       recommended: true,
       descriptionFr:
         'Toute la puissance JOBFOUNDS : Candiboost complet, CV Boost Pro + ATS, lettres ciblées, simulations d’entretien étendues et Auto-Apply encadré.',
@@ -814,8 +814,50 @@ export function createBillingRouter(): express.Router {
     bucketPrefix: 'billing',
   });
 
-  router.get('/status', billingLimiter, (req: AuthedRequest, res) => {
-    const plans = getBillingCatalog();
+  let livePriceCache: { fetchedAt: number; amounts: Partial<Record<BillingPlanId, number>> } = {
+    fetchedAt: 0,
+    amounts: {},
+  };
+
+  async function resolveLiveStripeAmounts(): Promise<Partial<Record<BillingPlanId, number>>> {
+    if (!getStripeSecretKey()) return {};
+    if (Date.now() - livePriceCache.fetchedAt < 10 * 60_000) {
+      return livePriceCache.amounts;
+    }
+    const next: Partial<Record<BillingPlanId, number>> = {};
+    for (const planId of ['candidate_starter', 'candidate_premium'] as const) {
+      const priceId = getPlanPriceId(planId);
+      if (!priceId || !priceId.startsWith('price_')) continue;
+      try {
+        const res = await callStripeApi(`/prices/${encodeURIComponent(priceId)}`, 'GET');
+        const unitAmount = Number(res.data?.unit_amount);
+        if (res.ok && Number.isFinite(unitAmount) && unitAmount >= 0) {
+          next[planId] = Math.round(unitAmount) / 100;
+        }
+      } catch {
+        // Keep exact Stripe catalog fallback if Stripe API is unreachable
+      }
+    }
+    livePriceCache = { fetchedAt: Date.now(), amounts: next };
+    return next;
+  }
+
+  router.get('/status', billingLimiter, async (req: AuthedRequest, res) => {
+    const liveAmounts = await resolveLiveStripeAmounts();
+    const plans = getBillingCatalog().map((plan) => {
+      const liveUsd = liveAmounts[plan.id];
+      if (typeof liveUsd === 'number' && Number.isFinite(liveUsd)) {
+        const formattedFr = liveUsd.toFixed(2).replace('.', ',');
+        const formattedEn = liveUsd.toFixed(2);
+        return {
+          ...plan,
+          priceMonthlyUsd: liveUsd,
+          priceLabelFr: `${formattedFr} $ / mois`,
+          priceLabelEn: `$${formattedEn} / month`,
+        };
+      }
+      return plan;
+    });
     const stripeConfigured = isStripeBillingConfigured();
     const sub = req.authUser?.uid ? getBillingSubscription(req.authUser.uid) : null;
     const entitlements = getUserEntitlements(req.authUser);

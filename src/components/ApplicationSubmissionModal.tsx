@@ -390,8 +390,8 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
     if (!canOptimizeCv) {
       setSubmitError(
         isFr
-          ? 'L’optimisation automatique du CV selon le poste est réservée au Plan Premium (39,99 $/mois).'
-          : 'Automatic role-based CV tailoring is included in the Premium Plan ($39.99/month).'
+          ? 'L’optimisation automatique du CV selon le poste est réservée au Plan Premium (29,99 $/mois).'
+          : 'Automatic role-based CV tailoring is included in the Premium Plan ($29.99/month).'
       );
       return;
     }
@@ -466,8 +466,8 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
     if (!canGenerateCoverLetter) {
       setSubmitError(
         isFr
-          ? 'La création automatique de lettres de motivation est réservée au Plan Premium (39,99 $/mois). Vous pouvez néanmoins rédiger votre message manuellement ci-dessous.'
-          : 'Automatic cover letter drafting is included in the Premium Plan ($39.99/month). You can still write your message manually below.'
+          ? 'La création automatique de lettres de motivation est réservée au Plan Premium (29,99 $/mois). Vous pouvez néanmoins rédiger votre message manuellement ci-dessous.'
+          : 'Automatic cover letter drafting is included in the Premium Plan ($29.99/month). You can still write your message manually below.'
       );
       return;
     }
@@ -1694,8 +1694,8 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                         <strong className="font-mono tabular-nums">
                           {manualQuotas?.usedManualThisMonth}/{manualQuotas?.monthlyManualLimit}
                         </strong>
-                        ). Passez au <strong>Plan Professionnel (19,99 $/mois)</strong> ou au{' '}
-                        <strong>Plan Premium (39,99 $/mois)</strong> pour continuer à postuler.
+                        ). Passez au <strong>Plan Professionnel (15,00 $/mois)</strong> ou au{' '}
+                        <strong>Plan Premium (29,99 $/mois)</strong> pour continuer à postuler.
                       </>
                     ) : (
                       <>
@@ -1703,8 +1703,8 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                         <strong className="font-mono tabular-nums">
                           {manualQuotas?.usedManualThisMonth}/{manualQuotas?.monthlyManualLimit}
                         </strong>
-                        ). Upgrade to <strong>Professional ($19.99/mo)</strong> or{' '}
-                        <strong>Premium ($39.99/mo)</strong> to continue applying.
+                        ). Upgrade to <strong>Professional ($15.00/mo)</strong> or{' '}
+                        <strong>Premium ($29.99/mo)</strong> to continue applying.
                       </>
                     )}
                   </span>
@@ -1732,14 +1732,14 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                     {isFr ? (
                       <>
                         L’envoi de candidatures nécessite un abonnement actif{' '}
-                        <strong>Plan Professionnel (19,99 $/mois)</strong> ou{' '}
-                        <strong>Plan Premium (39,99 $/mois)</strong>.
+                        <strong>Plan Professionnel (15,00 $/mois)</strong> ou{' '}
+                        <strong>Plan Premium (29,99 $/mois)</strong>.
                       </>
                     ) : (
                       <>
                         Submitting applications requires an active{' '}
-                        <strong>Professional Plan ($19.99/month)</strong> or{' '}
-                        <strong>Premium Plan ($39.99/month)</strong>.
+                        <strong>Professional Plan ($15.00/month)</strong> or{' '}
+                        <strong>Premium Plan ($29.99/month)</strong>.
                       </>
                     )}
                   </span>

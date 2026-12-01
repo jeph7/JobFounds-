@@ -353,8 +353,8 @@ export function SmartMatching({
     if (!canUseAdvancedMatching) {
       setCentralError(
         lang === 'fr'
-          ? 'Le matching avancé avec les offres d’emploi et entreprises est réservé au Plan Premium (39,99 $/mois).'
-          : 'Advanced matching is included in the Premium Plan ($39.99/month).'
+          ? 'Le matching avancé avec les offres d’emploi et entreprises est réservé au Plan Premium (29,99 $/mois).'
+          : 'Advanced matching is included in the Premium Plan ($29.99/month).'
       );
       return;
     }
@@ -377,8 +377,8 @@ export function SmartMatching({
     if (!canUseAdvancedMatching) {
       setError(
         lang === 'fr'
-          ? 'L’évaluation avancée sur les 9 critères est réservée au Plan Premium (39,99 $/mois).'
-          : 'Advanced 9-criteria compatibility evaluation requires the Premium Plan ($39.99/month).'
+          ? 'L’évaluation avancée sur les 9 critères est réservée au Plan Premium (29,99 $/mois).'
+          : 'Advanced 9-criteria compatibility evaluation requires the Premium Plan ($29.99/month).'
       );
       return;
     }
@@ -682,8 +682,8 @@ export function SmartMatching({
               <Crown className="w-3.5 h-3.5 text-jf-sky" />
               <span>
                 {lang === 'fr'
-                  ? 'Débloquer avec Plan Premium (39,99 $/mois)'
-                  : 'Unlock with Premium ($39.99/mo)'}
+                  ? 'Débloquer avec Plan Premium (29,99 $/mois)'
+                  : 'Unlock with Premium ($29.99/mo)'}
               </span>
             </button>
           )}
@@ -694,8 +694,8 @@ export function SmartMatching({
             <Lock className="w-4 h-4 text-amber-600 shrink-0" />
             <span>
               {lang === 'fr'
-                ? 'Votre plan actuel ne donne pas accès aux candidatures automatiques ni au matching avancé. Ce contrôle est appliqué côté serveur. Passez au Plan Premium (39,99 $/mois) pour activer l’automatisation complète.'
-                : 'Your current plan does not include automatic applications or advanced matching (enforced server-side). Upgrade to Premium ($39.99/mo) to enable full automation.'}
+                ? 'Votre plan actuel ne donne pas accès aux candidatures automatiques ni au matching avancé. Ce contrôle est appliqué côté serveur. Passez au Plan Premium (29,99 $/mois) pour activer l’automatisation complète.'
+                : 'Your current plan does not include automatic applications or advanced matching (enforced server-side). Upgrade to Premium ($29.99/mo) to enable full automation.'}
             </span>
           </div>
         ) : (

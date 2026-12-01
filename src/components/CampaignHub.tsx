@@ -1436,7 +1436,7 @@ export function CampaignHub({
                       onClick={onUpgradePlan}
                       className="px-3 py-1.5 rounded-lg font-semibold bg-jf-blue text-white hover:bg-jf-blue-hover cursor-pointer"
                     >
-                      {isFr ? 'Passer au Plan Premium (39,99 $/mois)' : 'Upgrade to Premium ($39.99/mo)'}
+                      {isFr ? 'Passer au Plan Premium (29,99 $/mois)' : 'Upgrade to Premium ($29.99/mo)'}
                     </button>
                   )}
                 </div>
