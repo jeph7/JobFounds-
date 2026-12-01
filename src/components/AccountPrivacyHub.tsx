@@ -571,10 +571,10 @@ export function AccountPrivacyHub({
                 </span>{' '}
                 <span>
                   {billing.subscription.planId === 'candidate_premium'
-                    ? 'Plan Premium (25 $ / mois)'
+                    ? L(lang, 'Plan Premium (39,99 $ / mois)', 'Premium Plan ($39.99 / month)')
                     : billing.subscription.planId === 'candidate_starter'
-                      ? 'Plan Starter (10 $ / mois)'
-                      : 'Gratuit'}
+                      ? L(lang, 'Plan Professionnel (19,99 $ / mois)', 'Professional Plan ($19.99 / month)')
+                      : L(lang, 'Gratuit', 'Free')}
                 </span>{' '}
                 ·{' '}
                 <span className="font-semibold uppercase text-jf-blue">
@@ -702,7 +702,7 @@ export function AccountPrivacyHub({
                                 : isSwitch
                                   ? plan.id === 'candidate_premium'
                                     ? L(lang, 'Passer au Plan Premium', 'Upgrade to Premium')
-                                    : L(lang, 'Passer au Plan Starter', 'Switch to Starter')
+                                    : L(lang, 'Passer au Plan Professionnel', 'Switch to Professional')
                                   : L(lang, 'Souscrire avec Stripe', 'Subscribe with Stripe')}
                         </button>
                       )}

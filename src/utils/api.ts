@@ -1324,6 +1324,34 @@ export function closeServerEmployerJob(jobId: string) {
 // =============================================================================
 export type BillingPlanId = 'free' | 'candidate_starter' | 'candidate_premium';
 
+export interface PlanQuotaConfig {
+  planId: BillingPlanId;
+  monthlyManualApplications: number;
+  monthlyAutoApplications: number;
+  monthlyInterviewSimulations: number;
+  allowProCvTemplates: boolean;
+  allowCvBoostAdvanced: boolean;
+  allowCandiboostAdvanced: boolean;
+  allowAutoApply: boolean;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface UserQuotaSnapshot {
+  planId: BillingPlanId;
+  monthlyManualLimit: number;
+  monthlyAutoLimit: number;
+  monthlyInterviewLimit: number;
+  usedManualThisMonth: number;
+  usedAutoThisMonth: number;
+  usedTotalThisMonth: number;
+  remainingManual: number | null;
+  remainingAuto: number | null;
+  usedInterviewsThisMonth: number;
+  remainingInterviews: number | null;
+  config: PlanQuotaConfig;
+}
+
 export interface BillingEntitlements {
   effectivePlanId: BillingPlanId;
   subscriptionStatus: 'free' | 'active' | 'trialing' | 'past_due' | 'canceled' | 'incomplete';
@@ -1340,6 +1368,7 @@ export interface BillingEntitlements {
   canUseAdvancedMatching: boolean;
   canUseAutoApply: boolean;
   canUseAdvancedTracking: boolean;
+  quotas?: UserQuotaSnapshot;
 }
 
 export interface BillingPlanItem {
@@ -1406,6 +1435,93 @@ export function openBillingPortal() {
   return requestJson<{ url: string }>('POST', '/api/billing/portal', {});
 }
 
+export function fetchUserQuotas() {
+  return requestJson<{
+    effectivePlanId: BillingPlanId;
+    isAdmin: boolean;
+    quotas: UserQuotaSnapshot;
+  }>('GET', '/api/billing/quotas');
+}
+
+export function fetchAdminQuotas() {
+  return requestJson<{ plans: PlanQuotaConfig[] }>('GET', '/api/billing/admin/quotas');
+}
+
+export function updateAdminQuota(
+  planId: BillingPlanId,
+  patch: Partial<Omit<PlanQuotaConfig, 'planId' | 'updatedBy' | 'updatedAt'>>
+) {
+  return requestJson<{ plan: PlanQuotaConfig; plans: PlanQuotaConfig[] }>(
+    'PUT',
+    `/api/billing/admin/quotas/${encodeURIComponent(planId)}`,
+    patch
+  );
+}
+
+// =============================================================================
+// INTERVIEW FINAL REPORT & PROGRESS HISTORY
+// =============================================================================
+export interface InterviewAnswerImprovement {
+  question: string;
+  userAnswerSummary: string;
+  issue: string;
+  betterPhrasing: string;
+}
+
+export interface InterviewFinalReport {
+  overallScore: number;
+  clarityScore: number;
+  starScore: number;
+  relevanceScore: number;
+  executiveSummary: string;
+  strengths: string[];
+  weaknesses: string[];
+  answersToImprove: InterviewAnswerImprovement[];
+  recommendations: string[];
+  preparationPlan: Array<{ step: string; focus: string; action: string }>;
+}
+
+export interface InterviewSessionRecord {
+  id: string;
+  userId: string;
+  roleTitle: string;
+  companyName: string;
+  lang: string;
+  overallScore: number;
+  clarityScore: number;
+  starScore: number;
+  relevanceScore: number;
+  questionsAnswered: number;
+  report: InterviewFinalReport;
+  createdAt: string;
+}
+
+export function fetchInterviewHistory() {
+  return requestJson<{
+    sessions: InterviewSessionRecord[];
+    quotas?: UserQuotaSnapshot;
+  }>('GET', '/api/interview/history');
+}
+
+export function generateInterviewFinalReport(payload: {
+  role: string;
+  company?: string;
+  details?: string;
+  profile?: Partial<CandidateProfile>;
+  transcript: Array<{
+    speaker: 'interviewer' | 'candidate';
+    text: string;
+    category?: string;
+    feedback?: any;
+  }>;
+  lang: Lang;
+}) {
+  return requestJson<{
+    session: InterviewSessionRecord;
+    quotas?: UserQuotaSnapshot;
+  }>('POST', '/api/interview/report', payload);
+}
+
 // =============================================================================
 // AUTOMATIC PROFILE ANALYSIS & AUTO-APPLY ENGINE
 // =============================================================================
@@ -1441,7 +1557,12 @@ export interface AutoApplyRunView {
     officialUrl: string;
     publishedDate?: string;
     score: number;
-    outcome: 'transmitted' | 'manual_portal_required' | 'duplicate_prevented' | 'skipped';
+    outcome:
+      | 'transmitted'
+      | 'manual_portal_required'
+      | 'duplicate_prevented'
+      | 'quota_reached'
+      | 'skipped';
     channel: string;
     reason: string;
     submissionId?: string;

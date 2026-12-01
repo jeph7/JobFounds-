@@ -77,10 +77,13 @@ import {
   downloadAdminSqliteBackup,
   fetchAdminEngineOverview,
   fetchAdminPlatformUsers,
+  fetchAdminQuotas,
   fetchAdminSqliteBackups,
   fetchAdminSubmissions,
   fetchAdminUserDossier,
+  PlanQuotaConfig,
   SqliteBackupFileItem,
+  updateAdminQuota,
   updateIntelligenceCompany,
   UserModerationStatus,
 } from '../utils/api';
@@ -97,6 +100,7 @@ interface AdminDashboardProps {
 
 type AdminSubTab =
   | 'users'
+  | 'quotas'
   | 'submissions'
   | 'engine'
   | 'companies'
@@ -163,6 +167,52 @@ export function AdminDashboard({
   const [searchTerm, setSearchTerm] = useState('');
   const [userFilter, setUserFilter] = useState<UserFilterMode>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [planQuotas, setPlanQuotas] = useState<PlanQuotaConfig[]>([]);
+  const [quotasLoading, setQuotasLoading] = useState(false);
+
+  const loadPlanQuotas = useCallback(async () => {
+    if (!isAdmin) return;
+    setQuotasLoading(true);
+    try {
+      const res = await fetchAdminQuotas();
+      setPlanQuotas(res.plans || []);
+    } catch {
+      // non-blocking
+    } finally {
+      setQuotasLoading(false);
+    }
+  }, [isAdmin]);
+
+  useEffect(() => {
+    if (isAdmin) {
+      void loadPlanQuotas();
+    }
+  }, [isAdmin, loadPlanQuotas]);
+
+  const handleSavePlanQuota = async (cfg: PlanQuotaConfig) => {
+    setBusyId(`quota_${cfg.planId}`);
+    try {
+      const res = await updateAdminQuota(cfg.planId, {
+        monthlyManualApplications: cfg.monthlyManualApplications,
+        monthlyAutoApplications: cfg.monthlyAutoApplications,
+        monthlyInterviewSimulations: cfg.monthlyInterviewSimulations,
+        allowProCvTemplates: cfg.allowProCvTemplates,
+        allowCvBoostAdvanced: cfg.allowCvBoostAdvanced,
+        allowCandiboostAdvanced: cfg.allowCandiboostAdvanced,
+        allowAutoApply: cfg.allowAutoApply,
+      });
+      setPlanQuotas(res.plans || []);
+      onNotify(
+        lang === 'fr'
+          ? `Quotas enregistrés pour le plan ${cfg.planId}.`
+          : `Quotas updated for plan ${cfg.planId}.`
+      );
+    } catch (err) {
+      setEngineError(err instanceof Error ? err.message : 'Unable to save quotas.');
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   // Grant new admin form
   const [newAdminEmail, setNewAdminEmail] = useState('');
@@ -1071,6 +1121,7 @@ export function AdminDashboard({
             {(
               [
                 ['users', `${lang === 'fr' ? 'Utilisateurs & Admins' : 'Users & Admins'} (${unifiedUsers.length})`],
+                ['quotas', lang === 'fr' ? 'Quotas & Offres' : 'Quotas & Plans'],
                 ['submissions', `${lang === 'fr' ? 'Candidatures' : 'Applications'} (${submissions.length})`],
                 ['companies', `${lang === 'fr' ? 'Entreprises' : 'Companies'} (${engineData?.companies.length ?? 0})`],
                 ['signals', `${lang === 'fr' ? 'Signaux' : 'Signals'} (${engineData?.signals.length ?? 0})`],
@@ -2461,6 +2512,164 @@ export function AdminDashboard({
                   </table>
                 )}
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB QUOTAS: SERVER-SIDE CONFIGURABLE PLAN QUOTAS & FEATURE LIMITS */}
+        {activeSubTab === 'quotas' && (
+          <div className="space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold text-jf-navy">
+                  {lang === 'fr'
+                    ? 'Quotas & Limites configurables par offre (appliqués côté serveur)'
+                    : 'Configurable Plan Quotas & Entitlements (Server-Enforced)'}
+                </h2>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  {lang === 'fr'
+                    ? 'Ajustez les quotas mensuels de candidatures manuelles, d’Auto-Apply et de simulations d’entretien sans modifier le code. Utilisez -1 pour illimité.'
+                    : 'Adjust monthly manual application quotas, auto-apply quotas, and interview simulation limits without code changes. Use -1 for unlimited.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadPlanQuotas()}
+                disabled={quotasLoading}
+                className="px-3 py-1.5 text-xs font-semibold text-jf-navy bg-jf-ice border border-jf-border rounded-lg hover:bg-jf-soft inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${quotasLoading ? 'animate-spin' : ''}`} />
+                <span>{lang === 'fr' ? 'Actualiser' : 'Refresh'}</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {planQuotas.map((cfg) => {
+                const label =
+                  cfg.planId === 'free'
+                    ? 'Free'
+                    : cfg.planId === 'candidate_starter'
+                      ? 'Starter / Professional'
+                      : 'Premium';
+                const updateField = (patch: Partial<PlanQuotaConfig>) => {
+                  setPlanQuotas((prev) =>
+                    prev.map((item) =>
+                      item.planId === cfg.planId ? { ...item, ...patch } : item
+                    )
+                  );
+                };
+                return (
+                  <div
+                    key={cfg.planId}
+                    className="p-5 rounded-xl bg-jf-ice/50 border border-jf-border space-y-4"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-2 border-b border-jf-border">
+                      <div>
+                        <div className="text-sm font-bold text-jf-navy">{label}</div>
+                        <div className="text-[11px] font-mono text-slate-500">{cfg.planId}</div>
+                      </div>
+                      {cfg.updatedAt && (
+                        <span className="text-[10px] font-mono text-slate-400">
+                          {cfg.updatedAt.slice(0, 10)}
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="space-y-3 text-xs">
+                      <label className="block space-y-1">
+                        <span className="font-medium text-slate-700">
+                          {lang === 'fr'
+                            ? 'Candidatures manuelles / mois (-1 = illimité)'
+                            : 'Manual applications / month (-1 = unlimited)'}
+                        </span>
+                        <input
+                          type="number"
+                          min={-1}
+                          value={cfg.monthlyManualApplications}
+                          onChange={(e) =>
+                            updateField({
+                              monthlyManualApplications: Number(e.target.value),
+                            })
+                          }
+                          className="w-full px-3 py-1.5 font-mono tabular-nums bg-white border border-jf-border rounded-lg"
+                        />
+                      </label>
+
+                      <label className="block space-y-1">
+                        <span className="font-medium text-slate-700">
+                          {lang === 'fr'
+                            ? 'Candidatures Auto-Apply / mois (0 = désactivé)'
+                            : 'Auto-Apply quota / month (0 = disabled)'}
+                        </span>
+                        <input
+                          type="number"
+                          min={-1}
+                          value={cfg.monthlyAutoApplications}
+                          onChange={(e) =>
+                            updateField({
+                              monthlyAutoApplications: Number(e.target.value),
+                            })
+                          }
+                          className="w-full px-3 py-1.5 font-mono tabular-nums bg-white border border-jf-border rounded-lg"
+                        />
+                      </label>
+
+                      <label className="block space-y-1">
+                        <span className="font-medium text-slate-700">
+                          {lang === 'fr'
+                            ? 'Simulations d’entretien / mois (-1 = illimité)'
+                            : 'Interview reports / month (-1 = unlimited)'}
+                        </span>
+                        <input
+                          type="number"
+                          min={-1}
+                          value={cfg.monthlyInterviewSimulations}
+                          onChange={(e) =>
+                            updateField({
+                              monthlyInterviewSimulations: Number(e.target.value),
+                            })
+                          }
+                          className="w-full px-3 py-1.5 font-mono tabular-nums bg-white border border-jf-border rounded-lg"
+                        />
+                      </label>
+
+                      <div className="pt-2 space-y-2 border-t border-jf-border">
+                        {(
+                          [
+                            ['allowProCvTemplates', lang === 'fr' ? 'Modèles CV Pro' : 'Pro CV Templates'],
+                            ['allowCvBoostAdvanced', lang === 'fr' ? 'CV Boost ATS & Lettres' : 'CV Boost ATS & Letters'],
+                            ['allowCandiboostAdvanced', lang === 'fr' ? 'Candiboost avancé' : 'Advanced Candiboost'],
+                            ['allowAutoApply', lang === 'fr' ? 'Candidature automatique' : 'Auto-Apply Engine'],
+                          ] as Array<[keyof PlanQuotaConfig, string]>
+                        ).map(([field, caption]) => (
+                          <label key={field} className="flex items-center justify-between gap-2 cursor-pointer">
+                            <span className="text-slate-700">{caption}</span>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(cfg[field])}
+                              onChange={(e) =>
+                                updateField({ [field]: e.target.checked } as Partial<PlanQuotaConfig>)
+                              }
+                            />
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      disabled={busyId === `quota_${cfg.planId}`}
+                      onClick={() => void handleSavePlanQuota(cfg)}
+                      className="w-full py-2 px-4 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark disabled:opacity-50 rounded-lg cursor-pointer inline-flex items-center justify-center gap-1.5"
+                    >
+                      {busyId === `quota_${cfg.planId}` && (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      )}
+                      <span>{lang === 'fr' ? 'Enregistrer les quotas' : 'Save Quotas'}</span>
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}

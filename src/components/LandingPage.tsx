@@ -68,32 +68,32 @@ const FALLBACK_CONFIGURED_PLANS: BillingPlanItem[] = [
   {
     id: 'candidate_starter',
     audience: 'candidate',
-    nameFr: 'Starter',
-    nameEn: 'Starter',
-    priceMonthlyUsd: 10,
-    priceLabelFr: '10 $ / mois',
-    priceLabelEn: '$10 / month',
-    descriptionFr: 'L’essentiel pour structurer votre recherche internationale et vos candidatures.',
-    descriptionEn: 'The essentials to structure your international search and applications.',
+    nameFr: 'Plan Professionnel',
+    nameEn: 'Professional Plan',
+    priceMonthlyUsd: 19.99,
+    priceLabelFr: '19,99 $ / mois',
+    priceLabelEn: '$19.99 / month',
+    descriptionFr: 'Pour accélérer vos candidatures manuelles avec un quota étendu et un suivi complet.',
+    descriptionEn: 'Accelerate manual applications with an expanded monthly quota and structured tracking.',
     featuresFr: [
+      'Quota mensuel étendu de candidatures manuelles vérifiées',
       'Recherche internationale d’offres vérifiées en direct',
-      'Création et gestion de CV structurés (CV Builder)',
-      'Analyseur de compatibilité ATS sur vos offres cibles',
-      'Smart Job Matching et suivi CRM des candidatures',
-      'Alertes personnalisées et veille entreprises actives',
+      'Importation et édition illimitée de votre CV (PDF, DOCX)',
+      'Simulations d’entretien avec rapport d’évaluation',
+      'Veille des entreprises qui recrutent réellement',
     ],
     featuresEn: [
+      'Expanded monthly manual application quota',
       'Live verified international job search',
-      'Structured resume creation (CV Builder)',
-      'ATS compatibility scoring on target openings',
-      'Smart Job Matching and application CRM tracker',
-      'Custom alerts and active company watchlist',
+      'Unlimited CV import & editing (PDF, DOCX)',
+      'Interview simulations with structured evaluation reports',
+      'Active hiring company watchlist & alerts',
     ],
     limitationsFr: [
-      'Sans candidature assistée automatisée ni suivi avancé des réponses',
+      'Sans modèles de CV Pro, optimisation ATS avancée ni Auto-Apply',
     ],
     limitationsEn: [
-      'Excludes assisted auto-apply and advanced reply workflows',
+      'Excludes Pro CV templates, advanced ATS optimization, and Auto-Apply',
     ],
     recommended: false,
     configured: true,
@@ -101,26 +101,26 @@ const FALLBACK_CONFIGURED_PLANS: BillingPlanItem[] = [
   {
     id: 'candidate_premium',
     audience: 'candidate',
-    nameFr: 'Premium',
-    nameEn: 'Premium',
-    priceMonthlyUsd: 25,
-    priceLabelFr: '25 $ / mois',
-    priceLabelEn: '$25 / month',
-    descriptionFr: 'Toute la suite professionnelle JOBFOUNDS : optimisation avancée, préparation et automatisation transparente.',
-    descriptionEn: 'Full JOBFOUNDS career suite: deep optimization, interview coaching, and transparent automation.',
+    nameFr: 'Plan Premium',
+    nameEn: 'Premium Plan',
+    priceMonthlyUsd: 39.99,
+    priceLabelFr: '39,99 $ / mois',
+    priceLabelEn: '$39.99 / month',
+    descriptionFr: 'Toute la puissance JOBFOUNDS : Candiboost, CV Boost Pro, Entretien et Auto-Apply encadré.',
+    descriptionEn: 'Full JOBFOUNDS suite: Candiboost, Pro CV Boost + ATS, Interview Coach, and controlled Auto-Apply.',
     featuresFr: [
-      'Tout ce qui est inclus dans le plan Starter',
-      'Adaptation ciblée du CV et de la lettre à chaque offre',
-      'Coach Entretien vocal & préparation d’entretien personnalisée',
-      'Candidature directe assistée avec preuve d’envoi sur canaux ouverts',
-      'Salary Intelligence & Visa / Work Permit Checker complets',
+      'Tout ce qui est inclus dans le Plan Professionnel',
+      'Modèles de CV professionnels & optimisation ATS avancée',
+      'Lettres de motivation ciblées et adaptation par offre',
+      'Candiboost complet : matching 9 critères & opportunités cachées',
+      'Auto-Apply intelligent avec contrôle strict et quota mensuel',
     ],
     featuresEn: [
-      'Everything included in the Starter plan',
-      'Tailored CV and cover letter per target role',
-      'Voice Interview Coach & personalized role prep',
-      'Assisted direct submission with delivery proof on open channels',
-      'Full Salary Intelligence & Visa / Work Permit Checker',
+      'Everything included in the Professional Plan',
+      'Pro CV templates & advanced ATS optimization',
+      'Tailored cover letters and role-specific CV alignment',
+      'Full Candiboost: 9-criteria matching & hidden opportunities',
+      'Controlled Auto-Apply with deduplication & monthly quota',
     ],
     recommended: true,
     configured: true,
@@ -593,7 +593,7 @@ export function LandingPage({
         },
         {
           q: 'Comment fonctionne la tarification et puis-je résilier à tout moment ?',
-          a: 'La consultation publique est libre et la publication d’offres est gratuite pour les employeurs. Côté candidats, deux formules mensuelles sans engagement sont disponibles (Starter à 10 $/mois et Premium à 25 $/mois), sécurisées par Stripe et résiliables en 1 clic.',
+          a: 'Vous pouvez commencer gratuitement (consultation des offres, CV standard et quota mensuel de candidatures manuelles) et la publication d’offres est gratuite pour les employeurs. Pour aller plus loin, deux formules mensuelles sans engagement sont disponibles : Professionnel à 19,99 $/mois et Premium à 39,99 $/mois, sécurisées par Stripe et résiliables en 1 clic.',
         },
         {
           q: 'Puis-je suivre mes candidatures et les réponses des recruteurs au même endroit ?',
@@ -607,15 +607,15 @@ export function LandingPage({
         },
         {
           q: 'Do the optimization tools fabricate skills or experience on my resume?',
-          a: 'Never. JOBFOUNDS tools (CV Builder, ATS Optimization, Interview Coach) work strictly from your real profile and resume history to improve clarity, structure, and alignment with target roles.',
+          a: 'Never. JOBFOUNDS tools (CV Boost, ATS Optimization, Interview Coach) work strictly from your real profile and resume history to improve clarity, structure, and alignment with target roles.',
         },
         {
           q: 'How does pricing work and can I cancel anytime?',
-          a: 'Public browsing is open and employer job posting is free. Candidates can choose between two no-lock-in monthly plans (Starter at $10/month and Premium at $25/month), securely processed by Stripe and cancelable in 1 click.',
+          a: 'You can start for free (live job browsing, standard CV editing, and a monthly manual application quota) and employer job posting is free. Two no-lock-in monthly plans are available: Professional at $19.99/month and Premium at $39.99/month, processed by Stripe and cancelable in 1 click.',
         },
         {
           q: 'Can I track applications and recruiter responses in one workspace?',
-          a: 'Yes. Your CRM tracker centralizes every application, follow-up reminder, direct employer conversation, and interview note in one organized timeline.',
+          a: 'Yes. Your tracker centralizes every application, follow-up reminder, direct employer conversation, and interview note in one organized timeline.',
         },
       ];
 
@@ -686,15 +686,15 @@ export function LandingPage({
         : 'Terms of Sale & Cancellation Policy',
       paragraphs: isFr
         ? [
-            '1. Formules candidats & tarifs : JOBFOUNDS propose deux abonnements mensuels candidats sans engagement de durée : Plan Starter à 10 $ USD / mois et Plan Premium à 25 $ USD / mois. L’accès employeur / recruteur pour publier des offres directes est gratuit.',
+            '1. Formules candidats & tarifs : JOBFOUNDS propose un accès Gratuit avec quota mensuel limité ainsi que deux abonnements mensuels sans engagement : Plan Professionnel à 19,99 $ USD / mois et Plan Premium à 39,99 $ USD / mois. L’accès employeur / recruteur pour publier des offres directes est gratuit.',
             '2. Paiement sécurisé & renouvellement : les paiements sont traités exclusivement par Stripe Checkout (carte bancaire). L’abonnement est activé uniquement après confirmation réelle du paiement par Stripe et se renouvelle automatiquement chaque mois à date anniversaire.',
-            '3. Changement de formule & résiliation : vous pouvez passer du Plan Starter au Plan Premium (ou inversement) avec prorata automatique Stripe, ou résilier à tout moment en un clic depuis « Mon compte → Abonnement → Gérer sur Stripe ». La résiliation prend effet à la fin de la période mensuelle déjà réglée.',
+            '3. Changement de formule & résiliation : vous pouvez passer du Plan Professionnel au Plan Premium (ou inversement) avec prorata automatique Stripe, ou résilier à tout moment en un clic depuis « Mon compte → Abonnement → Gérer sur Stripe ». La résiliation prend effet à la fin de la période mensuelle déjà réglée.',
             '4. Remboursements & assistance : en cas d’erreur de facturation ou de prélèvement en double, contactez contact@jobfounds.com sous 14 jours avec votre reçu Stripe. Les accès numériques déjà consommés sur la période en cours ne sont pas remboursés au prorata sauf obligation légale applicable.',
           ]
         : [
-            '1. Candidate Plans & Pricing: JOBFOUNDS offers two monthly no-lock-in candidate subscriptions: Starter Plan at $10 USD / month and Premium Plan at $25 USD / month. Employer job posting remains free.',
+            '1. Candidate Plans & Pricing: JOBFOUNDS offers a Free tier with a monthly quota plus two monthly no-lock-in candidate subscriptions: Professional Plan at $19.99 USD / month and Premium Plan at $39.99 USD / month. Employer job posting remains free.',
             '2. Secure Payment & Renewal: Payments are processed exclusively by Stripe Checkout. Subscriptions activate only upon confirmed Stripe payment and renew monthly automatically.',
-            '3. Plan Switching & Cancellation: You may upgrade or downgrade between Starter and Premium with automatic Stripe proration, or cancel anytime from Account → Subscription → Manage on Stripe. Access remains active until the end of the paid billing cycle.',
+            '3. Plan Switching & Cancellation: You may upgrade or downgrade between Professional and Premium with automatic Stripe proration, or cancel anytime from Account → Subscription → Manage on Stripe. Access remains active until the end of the paid billing cycle.',
             '4. Refunds & Support: For billing errors or duplicate charges, contact contact@jobfounds.com within 14 days with your Stripe receipt. Consumed digital subscription periods are non-refundable unless required by local law.',
           ],
       actionLabel: isFr ? 'Voir mon abonnement' : 'Manage Subscription',
@@ -955,12 +955,17 @@ export function LandingPage({
           />
 
           <div className="relative z-10 max-w-[1160px] mx-auto">
-            <h1 className="font-display font-extrabold text-[clamp(34px,6.8vw,64px)] leading-[1.06] tracking-[-0.04em] text-[#0B1220] max-w-[740px] mx-auto mt-2 mb-5">
-              {isFr ? 'Trouvez le bon emploi.' : 'Find the right job.'}{' '}
+            <h1 className="font-display font-extrabold text-[clamp(34px,6.8vw,64px)] leading-[1.06] tracking-[-0.04em] text-[#0B1220] max-w-[780px] mx-auto mt-2 mb-4">
+              {isFr ? 'Trouve le meilleur job.' : 'Find the best job.'}{' '}
               <span className="gop-grad-text block sm:inline">
-                {isFr ? 'Construisez votre avenir.' : 'Build your future.'}
+                {isFr ? 'Sans stress.' : 'Stress-free.'}
               </span>
             </h1>
+            <p className="text-[15.5px] sm:text-[17px] text-[#4A5568] max-w-[660px] mx-auto leading-relaxed">
+              {isFr
+                ? 'Quatre modules essentiels réunis : Candiboost, CV Boost, Job Board vérifié et Coach Entretien.'
+                : 'Four essential modules unified in one calm workspace: Candiboost, CV Boost, Verified Job Board, and Interview Coach.'}
+            </p>
 
             {/* Exact Reference Floating Search Card (.scard) */}
             <form
@@ -1076,11 +1081,11 @@ export function LandingPage({
 
         {/* =================================================================== */}
         {/* 3. REAL ACTIVE COMPANIES BANNER (.air) — CONTINUOUS HORIZONTAL LOGO */}
-        {/*    MARQUEE LINKING DIRECTLY TO EACH VERIFIED OFFICIAL WEBSITE       */}
+        {/*    MARQUEE WITH WHITE CENTERED UPPERCASE TITLE & VERIFIED DOMAINS   */}
         {/* =================================================================== */}
         <section
           id="entreprises"
-          className="bg-white py-9 sm:py-11 border-t border-[#F0F4FA]"
+          className="bg-gradient-to-r from-[#0B1C3E] via-[#13326B] to-[#0B1C3E] py-10 sm:py-12 border-y border-[#1E3A8A]/40"
           aria-label={
             isFr
               ? 'Entreprises qui recrutent actuellement sur JOBFOUNDS'
@@ -1088,38 +1093,42 @@ export function LandingPage({
           }
         >
           <div className="max-w-[1160px] mx-auto px-5 text-center">
-            <p className="text-[12px] sm:text-[12.5px] font-bold uppercase tracking-[0.1em] text-[#64748B] mb-7">
+            <h2 className="text-[12.5px] sm:text-[13.5px] font-bold uppercase tracking-[0.12em] text-white mb-6">
               {isFr
-                ? 'Entreprises qui recrutent actuellement sur JOBFOUNDS'
-                : 'Companies actively hiring on JOBFOUNDS right now'}
-            </p>
+                ? 'ENTREPRISES QUI RECRUTENT ACTUELLEMENT SUR JOBFOUNDS'
+                : 'COMPANIES ACTIVELY HIRING ON JOBFOUNDS RIGHT NOW'}
+            </h2>
           </div>
 
           {loadingCompanies ? (
-            <div className="max-w-[1160px] mx-auto px-5 flex items-center justify-center gap-10 overflow-hidden py-2">
-              {Array.from({ length: 6 }).map((_, i) => (
-                <div
-                  key={i}
-                  className="h-6 w-24 rounded-md bg-[#F0F4FA] animate-pulse shrink-0"
-                />
-              ))}
+            <div className="max-w-[1160px] mx-auto px-4 sm:px-5">
+              <div className="bg-white rounded-2xl py-4 px-5 flex items-center justify-center gap-10 overflow-hidden shadow-sm">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <div
+                    key={i}
+                    className="h-6 w-24 rounded-md bg-[#EEF4FF] animate-pulse shrink-0"
+                  />
+                ))}
+              </div>
             </div>
           ) : verifiedCompanies.length > 0 ? (
-            <div className="max-w-[1160px] mx-auto px-2 sm:px-5">
-              <div className="jf-marquee-viewport">
-                <div className="jf-marquee-track">
-                  <div className="flex items-center shrink-0 gap-10 sm:gap-14 pr-10 sm:pr-14">
-                    {verifiedCompanies.map((comp) => (
-                      <VerifiedCompanyBannerItem key={comp.id} company={comp} />
-                    ))}
-                  </div>
-                  <div
-                    aria-hidden="true"
-                    className="jf-marquee-clone flex items-center shrink-0 gap-10 sm:gap-14 pr-10 sm:pr-14"
-                  >
-                    {verifiedCompanies.map((comp) => (
-                      <VerifiedCompanyBannerItem key={`loop-${comp.id}`} company={comp} isClone />
-                    ))}
+            <div className="max-w-[1160px] mx-auto px-4 sm:px-5">
+              <div className="bg-white rounded-2xl py-4 px-2 sm:px-4 shadow-[0_8px_28px_-10px_rgba(6,19,47,0.45)]">
+                <div className="jf-marquee-viewport">
+                  <div className="jf-marquee-track">
+                    <div className="flex items-center shrink-0 gap-10 sm:gap-14 pr-10 sm:pr-14">
+                      {verifiedCompanies.map((comp) => (
+                        <VerifiedCompanyBannerItem key={comp.id} company={comp} />
+                      ))}
+                    </div>
+                    <div
+                      aria-hidden="true"
+                      className="jf-marquee-clone flex items-center shrink-0 gap-10 sm:gap-14 pr-10 sm:pr-14"
+                    >
+                      {verifiedCompanies.map((comp) => (
+                        <VerifiedCompanyBannerItem key={`loop-${comp.id}`} company={comp} isClone />
+                      ))}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1418,17 +1427,81 @@ export function LandingPage({
           id="tarifs"
           className="bg-white border-t border-[#E4E9F2] py-[72px] sm:py-[88px] px-[18px] text-center overflow-x-clip"
         >
-          <div className="max-w-[980px] mx-auto">
+          <div className="max-w-[1140px] mx-auto">
             <h2 className="font-display font-extrabold text-[clamp(28px,5.6vw,44px)] leading-[1.08] tracking-[-0.03em] text-[#0B1220]">
               {isFr ? 'Des formules claires. Sans surprise.' : 'Clear plans. No surprises.'}
             </h2>
             <p className="text-[15.5px] text-[#4A5568] max-w-xl mx-auto mt-3.5 mb-12 leading-relaxed">
               {isFr
-                ? 'Choisissez la formule candidate adaptée à vos objectifs. La publication d’offres reste gratuite pour les entreprises.'
-                : 'Pick the candidate plan that matches your search. Employer job posting remains free.'}
+                ? 'Commencez gratuitement, puis évoluez selon votre rythme. La publication d’offres reste gratuite pour les entreprises.'
+                : 'Start for free and upgrade when you need more volume or automation. Employer job posting remains free.'}
             </p>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-7 items-stretch text-left">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch text-left">
+              {/* Free Plan Card */}
+              <div className="relative flex">
+                <div className="relative w-full flex flex-col justify-between p-7 sm:p-8 gop-card rounded-[22px]">
+                  <div>
+                    <div className="text-center pb-6 border-b border-[#F0F4FA]">
+                      <p className="text-[11px] font-bold uppercase tracking-[0.1em] text-[#64748B]">
+                        {isFr ? 'Découverte' : 'Get started'}
+                      </p>
+                      <h3 className="font-display font-extrabold text-2xl text-[#0B1220] mt-2">
+                        {isFr ? 'Gratuit' : 'Free'}
+                      </h3>
+
+                      <div className="flex items-start justify-center gap-1 mt-4 mb-1.5 font-display font-extrabold tracking-[-0.05em] leading-none text-[52px] sm:text-[58px] text-[#0B1220] tabular-nums">
+                        <sup className="text-[22px] font-bold mt-2">$</sup>
+                        <span>0</span>
+                      </div>
+
+                      <p className="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#7C899C]">
+                        {isFr ? 'Pour démarrer · sans carte' : 'Forever free · no card needed'}
+                      </p>
+                      <p className="text-sm text-[#4A5568] mt-3 leading-relaxed">
+                        {isFr
+                          ? 'Testez JOBFOUNDS avec les vraies offres, votre CV standard et un quota mensuel de candidatures manuelles.'
+                          : 'Try JOBFOUNDS with live verified jobs, standard CV import/editing, and a monthly manual application quota.'}
+                      </p>
+                    </div>
+
+                    <ul className="space-y-3 my-6">
+                      {(isFr
+                        ? [
+                            'Accès aux offres vérifiées et entreprises qui recrutent',
+                            'Importation et édition de votre CV (format Standard)',
+                            'Quota mensuel de candidatures manuelles inclus',
+                            'Suivi de vos candidatures et préparation d’entretien de base',
+                          ]
+                        : [
+                            'Browse live verified jobs & active hiring companies',
+                            'Import & edit your resume (Standard format)',
+                            'Monthly manual application quota included',
+                            'Application tracking & starter interview practice',
+                          ]
+                      ).map((feat) => (
+                        <li key={feat} className="flex items-start gap-3 text-[14.5px] text-[#4A5568] leading-[1.45]">
+                          <span className="w-[22px] h-[22px] rounded-[7px] bg-[#E7F6F0] text-[#0E9F6E] flex items-center justify-center shrink-0 mt-0.5">
+                            <Check className="w-3.5 h-3.5 stroke-[2.75]" />
+                          </span>
+                          <span>{feat}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => (signedInEmail ? onNavigate('jobs') : onStartRegister())}
+                      className="w-full h-[52px] rounded-[14px] text-[15px] font-bold transition-all cursor-pointer bg-[#F6F9FE] hover:bg-[#EEF4FF] text-[#0B1220] border border-[#E4E9F2] hover:border-[#DCE7FF]"
+                    >
+                      {isFr ? 'Commencer gratuitement' : 'Start Free'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               {serverPlans.map((plan) => {
                 const isPrem = plan.id === 'candidate_premium' || Boolean(plan.recommended);
                 const planName = isFr ? plan.nameFr : plan.nameEn;
@@ -1446,7 +1519,7 @@ export function LandingPage({
                       />
                     )}
                     <div
-                      className={`relative w-full flex flex-col justify-between p-7 sm:p-9 ${
+                      className={`relative w-full flex flex-col justify-between p-7 sm:p-8 ${
                         isPrem
                           ? 'gop-pcard-featured'
                           : 'gop-card rounded-[22px]'
@@ -1460,17 +1533,17 @@ export function LandingPage({
                                 ? 'Formule complète recommandée'
                                 : 'Recommended full access'
                               : isFr
-                                ? 'Essentiel candidat'
-                                : 'Candidate essentials'}
+                                ? 'Candidat actif'
+                                : 'Active job seeker'}
                           </p>
                           <h3 className="font-display font-extrabold text-2xl text-[#0B1220] mt-2">
                             {planName}
                           </h3>
 
-                          <div className="flex items-start justify-center gap-1 mt-4 mb-1.5 font-display font-extrabold tracking-[-0.05em] leading-none text-[60px] sm:text-[68px] gop-grad-text tabular-nums">
+                          <div className="flex items-start justify-center gap-1 mt-4 mb-1.5 font-display font-extrabold tracking-[-0.05em] leading-none text-[52px] sm:text-[58px] gop-grad-text tabular-nums">
                             {numericPrice !== null ? (
                               <>
-                                <sup className="text-[26px] font-bold mt-2">$</sup>
+                                <sup className="text-[22px] font-bold mt-2">$</sup>
                                 <span>{numericPrice}</span>
                               </>
                             ) : (
@@ -1484,9 +1557,9 @@ export function LandingPage({
                           <p className="text-sm text-[#4A5568] mt-3 leading-relaxed">{planDesc}</p>
                         </div>
 
-                        <ul className="space-y-3.5 my-7">
+                        <ul className="space-y-3 my-6">
                           {features.map((feat) => (
-                            <li key={feat} className="flex items-start gap-3 text-[15px] text-[#4A5568] leading-[1.45]">
+                            <li key={feat} className="flex items-start gap-3 text-[14.5px] text-[#4A5568] leading-[1.45]">
                               <span className="w-[22px] h-[22px] rounded-[7px] bg-[#E7F6F0] text-[#0E9F6E] flex items-center justify-center shrink-0 mt-0.5">
                                 <Check className="w-3.5 h-3.5 stroke-[2.75]" />
                               </span>
@@ -1500,7 +1573,7 @@ export function LandingPage({
                         <button
                           type="button"
                           onClick={() => (signedInEmail ? onNavigate('account') : onStartRegister())}
-                          className={`w-full h-[56px] rounded-[14px] text-[15.5px] font-bold transition-all cursor-pointer ${
+                          className={`w-full h-[52px] rounded-[14px] text-[15px] font-bold transition-all cursor-pointer ${
                             isPrem
                               ? 'gop-grad-btn'
                               : 'bg-[#F6F9FE] hover:bg-[#EEF4FF] text-[#0B1220] border border-[#E4E9F2] hover:border-[#DCE7FF]'
@@ -1705,35 +1778,30 @@ export function LandingPage({
               </div>
             </div>
 
-            {/* Candidats */}
+            {/* 4 Core Modules */}
             <div>
               <h4 className="text-[11px] font-bold uppercase tracking-[0.13em] text-white/60 mb-4">
-                {isFr ? 'Candidats' : 'Candidates'}
+                {isFr ? 'Plateforme (4 modules)' : 'Platform (4 Modules)'}
               </h4>
               <ul className="space-y-2.5 text-sm">
                 <li>
-                  <button type="button" onClick={() => onNavigate('jobs')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    {isFr ? 'Trouver un emploi' : 'Find a Job'}
+                  <button type="button" onClick={() => onNavigate('matching')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
+                    Candiboost
                   </button>
                 </li>
                 <li>
                   <button type="button" onClick={() => onNavigate('cv')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    CV Builder
+                    CV Boost
                   </button>
                 </li>
                 <li>
-                  <button type="button" onClick={() => onNavigate('ats')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    ATS Optimization
+                  <button type="button" onClick={() => onNavigate('jobs')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
+                    Job Board
                   </button>
                 </li>
                 <li>
-                  <button type="button" onClick={() => onNavigate('matching')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    Smart Job Matching
-                  </button>
-                </li>
-                <li>
-                  <button type="button" onClick={() => onNavigate('career', 'tracker')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    {isFr ? 'Suivi candidatures' : 'Application Tracker'}
+                  <button type="button" onClick={() => onNavigate('career', 'interview')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
+                    {isFr ? 'Entretien' : 'Interview Coach'}
                   </button>
                 </li>
               </ul>
@@ -1821,8 +1889,8 @@ export function LandingPage({
 
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-[13px] text-white/70">
             <span>
-              © {new Date().getFullYear()} JOBFOUNDS.{' '}
-              {isFr ? 'Tous droits réservés.' : 'All rights reserved.'} · contact@jobfounds.com
+              © {new Date().getFullYear()} JOBFOUNDS® — Powered by VADIVAN.{' '}
+              {isFr ? 'Trouve le meilleur job. Sans stress.' : 'Find the best job. Stress-free.'} · contact@jobfounds.com
             </span>
             <div className="flex items-center gap-3">
               <label htmlFor="landing-footer-lang" className="sr-only">

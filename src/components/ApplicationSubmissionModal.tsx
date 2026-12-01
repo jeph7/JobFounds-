@@ -162,6 +162,14 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
   const canSubmitApplication = entitlements ? entitlements.canSearchAndApply : true;
   const canOptimizeCv = entitlements ? entitlements.canOptimizeCv : false;
   const canGenerateCoverLetter = entitlements ? entitlements.canGenerateCoverLetters : false;
+  const manualQuotas = entitlements?.quotas ?? null;
+  const isManualQuotaExhausted = Boolean(
+    signedIn &&
+      !entitlements?.isAdmin &&
+      manualQuotas &&
+      manualQuotas.monthlyManualLimit >= 0 &&
+      manualQuotas.usedManualThisMonth >= manualQuotas.monthlyManualLimit
+  );
   const [selectedCvId, setSelectedCvId] = useState<string>(cvVersions[0]?.id || '');
   const activeCv = useMemo(
     () => cvVersions.find((c) => c.id === selectedCvId) || cvVersions[0] || null,
@@ -382,8 +390,8 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
     if (!canOptimizeCv) {
       setSubmitError(
         isFr
-          ? 'L’optimisation automatique du CV selon le poste est réservée au Plan Premium (25 $/mois).'
-          : 'Automatic role-based CV tailoring is included in the Premium Plan ($25/month).'
+          ? 'L’optimisation automatique du CV selon le poste est réservée au Plan Premium (39,99 $/mois).'
+          : 'Automatic role-based CV tailoring is included in the Premium Plan ($39.99/month).'
       );
       return;
     }
@@ -458,8 +466,8 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
     if (!canGenerateCoverLetter) {
       setSubmitError(
         isFr
-          ? 'La création automatique de lettres de motivation est réservée au Plan Premium (25 $/mois). Vous pouvez néanmoins rédiger votre message manuellement ci-dessous.'
-          : 'Automatic cover letter drafting is included in the Premium Plan ($25/month). You can still write your message manually below.'
+          ? 'La création automatique de lettres de motivation est réservée au Plan Premium (39,99 $/mois). Vous pouvez néanmoins rédiger votre message manuellement ci-dessous.'
+          : 'Automatic cover letter drafting is included in the Premium Plan ($39.99/month). You can still write your message manually below.'
       );
       return;
     }
@@ -857,13 +865,33 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                 : ''}
             </p>
           </div>
-          <button
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white transition-colors"
-            aria-label={isFr ? 'Fermer' : 'Close'}
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            {signedIn && manualQuotas && (
+              <div
+                className={`hidden sm:flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
+                  isManualQuotaExhausted
+                    ? 'border-amber-400/50 bg-amber-500/20 text-amber-100'
+                    : 'border-white/15 bg-white/10 text-sky-100'
+                }`}
+              >
+                <span>{isFr ? 'Quota mensuel :' : 'Monthly quota:'}</span>
+                <strong className="font-mono">
+                  {manualQuotas.monthlyManualLimit < 0
+                    ? isFr
+                      ? 'Illimité'
+                      : 'Unlimited'
+                    : `${manualQuotas.remainingManual ?? 0} / ${manualQuotas.monthlyManualLimit}`}
+                </strong>
+              </div>
+            )}
+            <button
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white transition-colors"
+              aria-label={isFr ? 'Fermer' : 'Close'}
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         <div className="p-6 space-y-5">
@@ -1635,9 +1663,64 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
             </label>
 
             {submitError && (
-              <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>{submitError}</span>
+              <div className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>{submitError}</span>
+                </div>
+                {onUpgradePlan && /quota|premium|starter|professionnel/i.test(submitError) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onUpgradePlan();
+                    }}
+                    className="px-3 py-1 rounded-md bg-jf-navy text-white font-semibold hover:bg-jf-dark whitespace-nowrap"
+                  >
+                    {isFr ? 'Voir les formules' : 'Upgrade Plan'}
+                  </button>
+                )}
+              </div>
+            )}
+
+            {signedIn && isManualQuotaExhausted && (
+              <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+                <div className="flex items-start gap-2">
+                  <Lock className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                  <span>
+                    {isFr ? (
+                      <>
+                        Quota mensuel atteint (
+                        <strong className="font-mono tabular-nums">
+                          {manualQuotas?.usedManualThisMonth}/{manualQuotas?.monthlyManualLimit}
+                        </strong>
+                        ). Passez au <strong>Plan Professionnel (19,99 $/mois)</strong> ou au{' '}
+                        <strong>Plan Premium (39,99 $/mois)</strong> pour continuer à postuler.
+                      </>
+                    ) : (
+                      <>
+                        Monthly manual application quota reached (
+                        <strong className="font-mono tabular-nums">
+                          {manualQuotas?.usedManualThisMonth}/{manualQuotas?.monthlyManualLimit}
+                        </strong>
+                        ). Upgrade to <strong>Professional ($19.99/mo)</strong> or{' '}
+                        <strong>Premium ($39.99/mo)</strong> to continue applying.
+                      </>
+                    )}
+                  </span>
+                </div>
+                {onUpgradePlan && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onUpgradePlan();
+                    }}
+                    className="px-3 py-1.5 rounded-md bg-jf-navy text-white font-semibold hover:bg-jf-dark whitespace-nowrap"
+                  >
+                    {isFr ? 'Augmenter mon quota' : 'Upgrade Plan'}
+                  </button>
+                )}
               </div>
             )}
 
@@ -1649,14 +1732,14 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                     {isFr ? (
                       <>
                         L’envoi de candidatures nécessite un abonnement actif{' '}
-                        <strong>Plan Starter (10 $/mois)</strong> ou{' '}
-                        <strong>Plan Premium (25 $/mois)</strong>.
+                        <strong>Plan Professionnel (19,99 $/mois)</strong> ou{' '}
+                        <strong>Plan Premium (39,99 $/mois)</strong>.
                       </>
                     ) : (
                       <>
                         Submitting applications requires an active{' '}
-                        <strong>Starter Plan ($10/month)</strong> or{' '}
-                        <strong>Premium Plan ($25/month)</strong>.
+                        <strong>Professional Plan ($19.99/month)</strong> or{' '}
+                        <strong>Premium Plan ($39.99/month)</strong>.
                       </>
                     )}
                   </span>
@@ -1691,7 +1774,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                   submitting ||
                   !explicitAuth ||
                   availability?.status === 'expired' ||
-                  (signedIn && !canSubmitApplication)
+                  (signedIn && (!canSubmitApplication || isManualQuotaExhausted))
                 }
                 className="inline-flex items-center gap-2 rounded-md bg-[#287BC7] px-5 py-2 text-xs font-semibold text-white hover:bg-[#1e64a4] disabled:opacity-50 disabled:cursor-not-allowed"
               >

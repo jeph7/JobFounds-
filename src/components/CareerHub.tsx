@@ -52,10 +52,13 @@ import {
 import { L, t } from '../i18n';
 import {
   BillingEntitlements,
+  InterviewSessionRecord,
   confirmPortalApplicationSubmission,
   fetchApplicationSubmissions,
   fetchCrmEmailSyncHistory,
+  fetchInterviewHistory,
   fetchSalaryVisaIntel,
+  generateInterviewFinalReport,
   generateInterviewPrep,
   simulateInterviewTurn,
   syncGmailCrmReplies,
@@ -109,6 +112,7 @@ interface CareerHubProps {
   openAddFormSignal: number;
   initialSubTab?: 'tracker' | 'interview' | 'mobility';
   subTabTrigger?: number;
+  focusedModule?: 'interview' | 'tracker';
   entitlements?: BillingEntitlements | null;
   onUpgradePlan?: () => void;
 }
@@ -171,20 +175,26 @@ export function CareerHub({
   onOpenApplyModal,
   initialSubTab = 'tracker',
   subTabTrigger = 0,
+  focusedModule,
   entitlements,
   onUpgradePlan,
 }: CareerHubProps) {
   const tr = t(lang);
   const canUseAdvancedTracking = entitlements ? entitlements.canUseAdvancedTracking : false;
-  const [subTab, setSubTab] = useState<'tracker' | 'interview' | 'mobility'>(initialSubTab);
+  const interviewQuotas = entitlements?.quotas ?? null;
+  const [subTab, setSubTab] = useState<'tracker' | 'interview' | 'mobility'>(
+    focusedModule === 'interview' ? 'interview' : initialSubTab
+  );
   const [copiedInboundAddr, setCopiedInboundAddr] = useState(false);
   const [inboundEmailEnabled, setInboundEmailEnabled] = useState(false);
 
   useEffect(() => {
-    if (subTabTrigger > 0) {
+    if (focusedModule === 'interview') {
+      setSubTab('interview');
+    } else if (subTabTrigger > 0) {
       setSubTab(initialSubTab);
     }
-  }, [initialSubTab, subTabTrigger]);
+  }, [focusedModule, initialSubTab, subTabTrigger]);
 
   // Recruitment CRM state
   const [stageFilter, setStageFilter] = useState<'ALL' | ApplicationStage>('ALL');
@@ -318,6 +328,24 @@ export function CareerHub({
   const [intCompany, setIntCompany] = useState(applications[0]?.company ?? '');
   const [intDetails, setIntDetails] = useState(applications[0]?.notes ?? '');
   const [intLoading, setIntLoading] = useState(false);
+  const [finalSessionReport, setFinalSessionReport] = useState<InterviewSessionRecord | null>(null);
+  const [reportGenerating, setReportGenerating] = useState(false);
+  const [interviewHistory, setInterviewHistory] = useState<InterviewSessionRecord[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+
+  useEffect(() => {
+    if (subTab === 'interview' && signedIn) {
+      setHistoryLoading(true);
+      fetchInterviewHistory()
+        .then((res) => {
+          setInterviewHistory(res.sessions || []);
+        })
+        .catch(() => {
+          // ignore if unavailable
+        })
+        .finally(() => setHistoryLoading(false));
+    }
+  }, [subTab, signedIn]);
   const [intError, setIntError] = useState<string | null>(null);
   const [intReport, setIntReport] = useState<InterviewPrepReport | null>(null);
 
@@ -509,8 +537,8 @@ export function CareerHub({
     if (!canUseAdvancedTracking) {
       setGmailError(
         lang === 'fr'
-          ? 'La synchronisation automatique des réponses recruteurs via Gmail est réservée au Plan Premium (25 $/mois).'
-          : 'Automatic Gmail recruiter reply sync requires the Premium Plan ($25/month).'
+          ? 'La synchronisation automatique des réponses recruteurs via Gmail est réservée au Plan Premium (39,99 $/mois).'
+          : 'Automatic Gmail recruiter reply sync requires the Premium Plan ($39.99/month).'
       );
       return;
     }
@@ -623,6 +651,7 @@ export function CareerHub({
     setSimMessages([]);
     setSimComplete(false);
     setSimSummary('');
+    setFinalSessionReport(null);
     try {
       const res = await simulateInterviewTurn({
         role: intRole,
@@ -644,6 +673,50 @@ export function CareerHub({
       setIntError(err instanceof Error ? err.message : 'Unable to start interview simulation.');
     } finally {
       setIntLoading(false);
+    }
+  };
+
+  const handleGenerateFinalReport = async () => {
+    if (!signedIn) {
+      onRequireSignIn?.();
+      return;
+    }
+    const answeredCount = simMessages.filter((m) => m.speaker === 'candidate').length;
+    if (answeredCount === 0) {
+      setIntError(
+        lang === 'fr'
+          ? 'Répondez à au moins une question avant de générer votre bilan complet.'
+          : 'Answer at least one question before generating your final evaluation report.'
+      );
+      return;
+    }
+    setReportGenerating(true);
+    setIntError(null);
+    try {
+      const res = await generateInterviewFinalReport({
+        role: intRole || profile.currentTitle || 'Target Role',
+        company: intCompany,
+        details: intDetails,
+        profile,
+        transcript: simMessages,
+        lang,
+      });
+      setFinalSessionReport(res.session);
+      setSimComplete(true);
+      setInterviewHistory((prev) => [
+        res.session,
+        ...prev.filter((item) => item.id !== res.session.id),
+      ]);
+    } catch (err) {
+      setIntError(
+        err instanceof Error
+          ? err.message
+          : lang === 'fr'
+            ? 'Impossible de générer le bilan d’entretien.'
+            : 'Unable to generate the interview evaluation report.'
+      );
+    } finally {
+      setReportGenerating(false);
     }
   };
 
@@ -719,66 +792,128 @@ export function CareerHub({
 
   return (
     <div className="space-y-6">
-      {/* Sub-navigation Header */}
-      <section className="bg-white border border-jf-border rounded-xl p-6 space-y-5">
+      {/* Focused Module Header (eliminates redundant cross-module tab clutter) */}
+      <section className="bg-white border border-jf-border rounded-xl p-6">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
             <h1 className="font-display text-2xl font-semibold text-jf-navy">
-              {L(
-                lang,
-                'Suivi des candidatures, simulateur d’entretien & mobilité',
-                'Application Tracker, Interactive Interview Simulator & Visas'
-              )}
+              {focusedModule === 'interview'
+                ? L(lang, 'Entretien — Simulateur & Coaching', 'Interview Coach & Simulator')
+                : focusedModule === 'tracker'
+                  ? subTab === 'mobility'
+                    ? L(lang, 'Repères salaires & mobilité internationale', 'Salary & Work Visa Benchmarks')
+                    : L(lang, 'Mes candidatures & suivi recruteurs', 'My Applications & Recruiter Tracking')
+                  : L(
+                      lang,
+                      'Suivi des candidatures & préparation d’entretien',
+                      'Application Tracker & Interview Simulator'
+                    )}
             </h1>
             <p className="text-sm text-slate-600">
-              {L(
-                lang,
-                'Planifiez vos relances, entraînez-vous en conditions réelles avec feedback instantané et vérifiez salaires et permis de travail.',
-                'Schedule follow-ups, practice live interactive interviews with instant feedback, and research global compensation and work visas.'
-              )}
+              {focusedModule === 'interview'
+                ? L(
+                    lang,
+                    'Entraînez-vous en conditions réelles (écrit ou vocal), obtenez votre rapport d’évaluation complet et suivez vos progrès.',
+                    'Practice realistic role interviews (text or voice), generate your full evaluation scorecard, and track your progress.'
+                  )
+                : focusedModule === 'tracker'
+                  ? L(
+                      lang,
+                      'Suivez chaque candidature envoyée, vos preuves d’envoi vérifiées et les réponses réelles des recruteurs.',
+                      'Track every submitted application, verified delivery receipt, and real recruiter reply in one timeline.'
+                    )
+                  : L(
+                      lang,
+                      'Planifiez vos relances et entraînez-vous en conditions réelles.',
+                      'Manage follow-ups and practice realistic interviews.'
+                    )}
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1 p-1 bg-jf-ice rounded-lg self-start border border-jf-border">
-            <button
-              type="button"
-              onClick={() => setSubTab('tracker')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
-                subTab === 'tracker'
-                  ? 'bg-jf-navy text-white'
-                  : 'text-jf-dark hover:text-jf-navy'
-              }`}
-            >
-              <Briefcase className="w-3.5 h-3.5" />
-              <span>
-                {L(lang, 'Suivi', 'Tracker')} ({applications.length})
-              </span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('interview')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
-                subTab === 'interview'
-                  ? 'bg-jf-navy text-white'
-                  : 'text-jf-dark hover:text-jf-navy'
-              }`}
-            >
-              <MessageSquareText className="w-3.5 h-3.5" />
-              <span>{L(lang, 'Entretiens & Simulateur', 'Interview Simulator')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setSubTab('mobility')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
-                subTab === 'mobility'
-                  ? 'bg-jf-navy text-white'
-                  : 'text-jf-dark hover:text-jf-navy'
-              }`}
-            >
-              <Globe2 className="w-3.5 h-3.5" />
-              <span>{L(lang, 'Salaires & Visas', 'Salaries & Visas')}</span>
-            </button>
-          </div>
+          {focusedModule === 'interview' ? (
+            interviewQuotas && (
+              <div className="flex items-center gap-3 px-3.5 py-2 rounded-lg bg-jf-ice border border-jf-border text-xs self-start lg:self-center">
+                <span className="text-slate-600">
+                  {L(lang, 'Simulations ce mois :', 'Monthly simulations:')}
+                </span>
+                <span className="font-mono font-semibold text-jf-navy tabular-nums">
+                  {interviewQuotas.monthlyInterviewLimit < 0
+                    ? L(lang, 'Illimité', 'Unlimited')
+                    : `${interviewQuotas.usedInterviewsThisMonth} / ${interviewQuotas.monthlyInterviewLimit}`}
+                </span>
+              </div>
+            )
+          ) : focusedModule === 'tracker' ? (
+            <div className="flex items-center gap-1 p-1 bg-jf-ice rounded-lg self-start border border-jf-border">
+              <button
+                type="button"
+                onClick={() => setSubTab('tracker')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  subTab === 'tracker'
+                    ? 'bg-jf-navy text-white'
+                    : 'text-jf-dark hover:text-jf-navy'
+                }`}
+              >
+                <Briefcase className="w-3.5 h-3.5" />
+                <span>
+                  {L(lang, 'Candidatures', 'Applications')} ({applications.length})
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('mobility')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  subTab === 'mobility'
+                    ? 'bg-jf-navy text-white'
+                    : 'text-jf-dark hover:text-jf-navy'
+                }`}
+              >
+                <Globe2 className="w-3.5 h-3.5" />
+                <span>{L(lang, 'Salaires & Visas', 'Salary & Visas')}</span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-jf-ice rounded-lg self-start border border-jf-border">
+              <button
+                type="button"
+                onClick={() => setSubTab('tracker')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  subTab === 'tracker'
+                    ? 'bg-jf-navy text-white'
+                    : 'text-jf-dark hover:text-jf-navy'
+                }`}
+              >
+                <Briefcase className="w-3.5 h-3.5" />
+                <span>
+                  {L(lang, 'Suivi', 'Tracker')} ({applications.length})
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('interview')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  subTab === 'interview'
+                    ? 'bg-jf-navy text-white'
+                    : 'text-jf-dark hover:text-jf-navy'
+                }`}
+              >
+                <MessageSquareText className="w-3.5 h-3.5" />
+                <span>{L(lang, 'Entretiens', 'Interview Coach')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('mobility')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  subTab === 'mobility'
+                    ? 'bg-jf-navy text-white'
+                    : 'text-jf-dark hover:text-jf-navy'
+                }`}
+              >
+                <Globe2 className="w-3.5 h-3.5" />
+                <span>{L(lang, 'Salaires & Visas', 'Salaries & Visas')}</span>
+              </button>
+            </div>
+          )}
         </div>
       </section>
 
@@ -832,8 +967,8 @@ export function CareerHub({
                     <Crown className="w-3.5 h-3.5 text-jf-sky" />
                     <span>
                       {lang === 'fr'
-                        ? 'Synchronisation Gmail (Plan Premium — 25 $/mois)'
-                        : 'Gmail Reply Sync (Premium — $25/mo)'}
+                        ? 'Synchronisation Gmail (Plan Premium — 39,99 $/mois)'
+                        : 'Gmail Reply Sync (Premium — $39.99/mo)'}
                     </span>
                   </button>
                 ) : !gmailConnectedEmail ? (
@@ -1986,9 +2121,30 @@ export function CareerHub({
               </div>
 
               {simComplete && simSummary ? (
-                <div className="p-5 bg-slate-50 border border-slate-200 rounded-lg space-y-1.5">
-                  <div className="text-xs font-semibold text-slate-900">
-                    {lang === 'fr' ? 'Débriefing final de la simulation' : 'Final Simulation Debrief'}
+                <div className="p-5 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-slate-900">
+                      {lang === 'fr' ? 'Débriefing final de la simulation' : 'Final Simulation Debrief'}
+                    </div>
+                    {!finalSessionReport && (
+                      <button
+                        type="button"
+                        onClick={() => void handleGenerateFinalReport()}
+                        disabled={reportGenerating}
+                        className="px-3.5 py-1.5 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {reportGenerating ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <FileCheck2 className="w-3.5 h-3.5" />
+                        )}
+                        <span>
+                          {lang === 'fr'
+                            ? 'Générer le bilan détaillé & plan d’action'
+                            : 'Generate Full Scorecard & Prep Plan'}
+                        </span>
+                      </button>
+                    )}
                   </div>
                   <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
                     {simSummary}
@@ -2007,17 +2163,242 @@ export function CareerHub({
                     }
                     className="w-full p-3 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-700"
                   />
-                  <div className="flex justify-end">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleGenerateFinalReport()}
+                      disabled={
+                        reportGenerating ||
+                        intLoading ||
+                        simMessages.filter((m) => m.speaker === 'candidate').length === 0
+                      }
+                      className="px-4 py-2 text-xs font-semibold text-jf-navy bg-jf-ice border border-jf-border hover:bg-jf-soft disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {reportGenerating ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <FileCheck2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {lang === 'fr'
+                          ? 'Terminer & générer le bilan complet'
+                          : 'Finish & Generate Full Report'}
+                      </span>
+                    </button>
                     <button
                       type="submit"
                       disabled={intLoading || !simInput.trim()}
-                      className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5"
+                      className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       {intLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                       <span>{lang === 'fr' ? 'Soumettre et évaluer' : 'Submit & Evaluate'}</span>
                     </button>
                   </div>
                 </form>
+              )}
+            </section>
+          )}
+
+          {/* FINAL STRUCTURED EVALUATION REPORT SCORECARD */}
+          {finalSessionReport && (
+            <section className="bg-white border border-jf-border rounded-xl p-6 sm:p-8 space-y-6">
+              <div className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-jf-border">
+                <div className="space-y-1">
+                  <div className="text-xs font-bold uppercase tracking-wider text-jf-blue">
+                    {lang === 'fr' ? 'Bilan complet de simulation' : 'Complete Interview Evaluation Report'}
+                  </div>
+                  <h2 className="font-display text-xl font-bold text-jf-navy">
+                    {finalSessionReport.roleTitle}
+                    {finalSessionReport.companyName ? ` — ${finalSessionReport.companyName}` : ''}
+                  </h2>
+                  <p className="text-sm text-slate-600 leading-relaxed max-w-3xl">
+                    {finalSessionReport.report.executiveSummary}
+                  </p>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+                  <div className="px-3.5 py-2.5 rounded-lg bg-jf-ice border border-jf-border">
+                    <div className="text-[11px] text-slate-500">{lang === 'fr' ? 'Score global' : 'Overall'}</div>
+                    <div className="text-xl font-bold font-mono tabular-nums text-jf-blue">
+                      {finalSessionReport.overallScore}/100
+                    </div>
+                  </div>
+                  <div className="px-3.5 py-2.5 rounded-lg bg-jf-ice border border-jf-border">
+                    <div className="text-[11px] text-slate-500">{lang === 'fr' ? 'Clarté' : 'Clarity'}</div>
+                    <div className="text-xl font-bold font-mono tabular-nums text-jf-navy">
+                      {finalSessionReport.clarityScore}%
+                    </div>
+                  </div>
+                  <div className="px-3.5 py-2.5 rounded-lg bg-jf-ice border border-jf-border">
+                    <div className="text-[11px] text-slate-500">STAR</div>
+                    <div className="text-xl font-bold font-mono tabular-nums text-jf-navy">
+                      {finalSessionReport.starScore}%
+                    </div>
+                  </div>
+                  <div className="px-3.5 py-2.5 rounded-lg bg-jf-ice border border-jf-border">
+                    <div className="text-[11px] text-slate-500">{lang === 'fr' ? 'Pertinence' : 'Relevance'}</div>
+                    <div className="text-xl font-bold font-mono tabular-nums text-jf-navy">
+                      {finalSessionReport.relevanceScore}%
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 text-sm">
+                <div className="p-4 rounded-xl bg-emerald-50/50 border border-emerald-200/80 space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-800">
+                    {lang === 'fr' ? 'Points forts' : 'Key Strengths'}
+                  </h3>
+                  <ul className="space-y-1.5 text-slate-800 text-xs leading-relaxed">
+                    {finalSessionReport.report.strengths.map((s, i) => (
+                      <li key={i}>• {s}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="p-4 rounded-xl bg-amber-50/60 border border-amber-200/80 space-y-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-amber-900">
+                    {lang === 'fr' ? 'Points faibles à corriger' : 'Areas to Improve'}
+                  </h3>
+                  <ul className="space-y-1.5 text-slate-800 text-xs leading-relaxed">
+                    {finalSessionReport.report.weaknesses.map((w, i) => (
+                      <li key={i}>• {w}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+
+              {finalSessionReport.report.answersToImprove.length > 0 && (
+                <div className="space-y-3">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-jf-navy">
+                    {lang === 'fr'
+                      ? 'Réponses à améliorer & reformulations proposées'
+                      : 'Answers to Refine & Stronger Phrasing'}
+                  </h3>
+                  <div className="space-y-3">
+                    {finalSessionReport.report.answersToImprove.map((item, idx) => (
+                      <div
+                        key={idx}
+                        className="p-4 rounded-xl bg-jf-ice/60 border border-jf-border space-y-2 text-xs"
+                      >
+                        <div className="font-semibold text-jf-navy">{item.question}</div>
+                        <p className="text-slate-600">
+                          <strong className="text-slate-800">
+                            {lang === 'fr' ? 'Diagnostic : ' : 'Issue: '}
+                          </strong>
+                          {item.issue}
+                        </p>
+                        <p className="text-jf-navy bg-white border border-jf-border rounded-lg p-3 leading-relaxed">
+                          <strong className="text-jf-blue block mb-1">
+                            {lang === 'fr' ? 'Reformulation recommandée :' : 'Recommended Phrasing:'}
+                          </strong>
+                          {item.betterPhrasing}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t border-jf-border text-xs">
+                <div className="space-y-2">
+                  <h3 className="font-bold uppercase tracking-wider text-jf-navy">
+                    {lang === 'fr' ? 'Recommandations concrètes' : 'Actionable Recommendations'}
+                  </h3>
+                  <ul className="space-y-1.5 text-slate-700 leading-relaxed">
+                    {finalSessionReport.report.recommendations.map((rec, i) => (
+                      <li key={i}>• {rec}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="space-y-2">
+                  <h3 className="font-bold uppercase tracking-wider text-jf-navy">
+                    {lang === 'fr' ? 'Plan de préparation avant l’entretien' : 'Preparation Plan'}
+                  </h3>
+                  <div className="space-y-2">
+                    {finalSessionReport.report.preparationPlan.map((step, i) => (
+                      <div key={i} className="p-2.5 rounded-lg bg-jf-ice border border-jf-border">
+                        <div className="font-semibold text-jf-navy">
+                          {step.step} · {step.focus}
+                        </div>
+                        <div className="text-slate-700 mt-0.5">{step.action}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* REAL PERSISTED INTERVIEW PROGRESS HISTORY */}
+          {signedIn && (
+            <section className="bg-white border border-jf-border rounded-xl p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-display text-base font-bold text-jf-navy">
+                    {lang === 'fr'
+                      ? 'Historique & progression des entraînements'
+                      : 'Interview Training Progress History'}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    {lang === 'fr'
+                      ? 'Vos bilans réels enregistrés pour suivre l’évolution de vos scores.'
+                      : 'Your saved evaluation scorecards to track improvement across mock sessions.'}
+                  </p>
+                </div>
+                {interviewHistory.length >= 2 && (
+                  <span className="text-xs font-semibold font-mono tabular-nums text-jf-blue">
+                    {(() => {
+                      const delta =
+                        interviewHistory[0].overallScore -
+                        interviewHistory[interviewHistory.length - 1].overallScore;
+                      return `${delta >= 0 ? '+' : ''}${delta} pts ${lang === 'fr' ? 'depuis le 1er essai' : 'since first session'}`;
+                    })()}
+                  </span>
+                )}
+              </div>
+
+              {historyLoading ? (
+                <div className="text-xs text-slate-500 flex items-center gap-2 py-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>{lang === 'fr' ? 'Chargement de votre historique…' : 'Loading history…'}</span>
+                </div>
+              ) : interviewHistory.length === 0 ? (
+                <p className="text-xs text-slate-500">
+                  {lang === 'fr'
+                    ? 'Aucune simulation terminée enregistrée pour le moment. Terminez une simulation interactive pour générer votre premier bilan.'
+                    : 'No completed simulations saved yet. Finish an interactive simulation to save your first evaluation scorecard.'}
+                </p>
+              ) : (
+                <div className="divide-y divide-jf-border">
+                  {interviewHistory.slice(0, 10).map((sess) => (
+                    <div
+                      key={sess.id}
+                      className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-jf-navy truncate">
+                          {sess.roleTitle}
+                          {sess.companyName ? ` · ${sess.companyName}` : ''}
+                        </div>
+                        <div className="text-slate-500 font-mono tabular-nums mt-0.5">
+                          {sess.createdAt.slice(0, 10)} · {sess.questionsAnswered}{' '}
+                          {lang === 'fr' ? 'réponse(s)' : 'answer(s)'} · STAR {sess.starScore}%
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="font-mono font-bold tabular-nums text-sm text-jf-blue">
+                          {sess.overallScore}/100
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setFinalSessionReport(sess)}
+                          className="px-3 py-1.5 rounded-lg bg-jf-ice border border-jf-border text-jf-navy font-medium hover:bg-jf-soft cursor-pointer"
+                        >
+                          {lang === 'fr' ? 'Voir le bilan' : 'View Scorecard'}
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               )}
             </section>
           )}

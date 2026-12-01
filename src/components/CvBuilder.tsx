@@ -136,16 +136,16 @@ export function CvBuilder({
     if ((action === 'optimize' || action === 'tailor') && !canOptimize) {
       setAiError(
         lang === 'fr'
-          ? 'L’optimisation du CV selon les exigences des recruteurs est réservée au Plan Premium (25 $/mois).'
-          : 'Recruiter-aligned CV optimization requires the Premium Plan ($25/month).'
+          ? 'L’optimisation du CV selon les exigences des recruteurs est réservée au Plan Premium (39,99 $/mois).'
+          : 'Recruiter-aligned CV optimization requires the Premium Plan ($39.99/month).'
       );
       return;
     }
     if (action === 'cover_letter' && !canCreateCoverLetter) {
       setAiError(
         lang === 'fr'
-          ? 'La création automatique de lettres de motivation est réservée au Plan Premium (25 $/mois).'
-          : 'Automatic cover letter generation requires the Premium Plan ($25/month).'
+          ? 'La création automatique de lettres de motivation est réservée au Plan Premium (39,99 $/mois).'
+          : 'Automatic cover letter generation requires the Premium Plan ($39.99/month).'
       );
       return;
     }
@@ -427,8 +427,8 @@ export function CvBuilder({
                     if (locked) {
                       setAiError(
                         lang === 'fr'
-                          ? 'Les modèles professionnels de CV JOBFOUNDS sont réservés au Plan Premium (25 $/mois). Le Plan Starter inclut le format Standard.'
-                          : 'Professional JOBFOUNDS CV templates require the Premium Plan ($25/month). The Starter Plan includes the Standard layout.'
+                          ? 'Les modèles professionnels de CV JOBFOUNDS sont réservés au Plan Premium (39,99 $/mois). Le format Standard reste inclus gratuitement.'
+                          : 'Professional JOBFOUNDS CV templates require the Premium Plan ($39.99/month). The Standard layout is included for free.'
                       );
                       return;
                     }
@@ -457,8 +457,8 @@ export function CvBuilder({
               <Lock className="w-4 h-4 text-amber-700 shrink-0" />
               <span>
                 {lang === 'fr'
-                  ? 'Compte gratuit : activez le Plan Starter (10 $/mois) pour importer et actualiser votre CV, ou le Plan Premium (25 $/mois) pour débloquer tous les modèles pro, l’optimisation recruteur et les lettres de motivation automatiques.'
-                  : 'Free account: activate the Starter Plan ($10/mo) to import and update your CV, or Premium ($25/mo) for all pro templates, recruiter optimization, and automatic cover letters.'}
+                  ? 'Votre abonnement nécessite une régularisation pour importer ou modifier votre CV.'
+                  : 'Your subscription requires attention before importing or editing your CV.'}
               </span>
             </div>
             {onUpgradePlan && (
@@ -467,7 +467,7 @@ export function CvBuilder({
                 onClick={onUpgradePlan}
                 className="px-3 py-1.5 rounded-lg bg-jf-navy hover:bg-jf-dark text-white font-semibold whitespace-nowrap"
               >
-                {lang === 'fr' ? 'Choisir mon abonnement' : 'Choose Subscription'}
+                {lang === 'fr' ? 'Gérer mon compte' : 'Manage Account'}
               </button>
             )}
           </div>
@@ -477,8 +477,8 @@ export function CvBuilder({
               <Crown className="w-4 h-4 text-jf-blue shrink-0" />
               <span>
                 {lang === 'fr'
-                  ? 'Plan Starter actif : vous pouvez importer, modifier et exporter votre CV au format Standard. Passez au Plan Premium (25 $/mois) pour débloquer tous les modèles professionnels, l’optimisation recruteur et les lettres de motivation automatiques.'
-                  : 'Starter Plan active: import, edit, and export your CV in Standard format. Upgrade to Premium ($25/mo) to unlock professional CV templates, recruiter optimization, and automatic cover letters.'}
+                  ? 'CV Standard inclus : importez, modifiez et exportez votre CV gratuitement. Passez au Plan Premium (39,99 $/mois) pour les modèles Pro, l’optimisation ATS avancée et les lettres de motivation automatiques.'
+                  : 'Standard CV included: import, edit, and export your resume freely. Upgrade to Premium ($39.99/mo) for Pro templates, advanced ATS optimization, and tailored cover letters.'}
               </span>
             </div>
             {onUpgradePlan && (
@@ -487,7 +487,7 @@ export function CvBuilder({
                 onClick={onUpgradePlan}
                 className="px-3 py-1.5 rounded-lg bg-jf-navy hover:bg-jf-dark text-white font-semibold whitespace-nowrap"
               >
-                {lang === 'fr' ? 'Passer au Plan Premium (25 $/mois)' : 'Upgrade to Premium ($25/mo)'}
+                {lang === 'fr' ? 'Passer au Plan Premium (39,99 $/mois)' : 'Upgrade to Premium ($39.99/mo)'}
               </button>
             )}
           </div>

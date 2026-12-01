@@ -738,6 +738,7 @@ export function getEngineDb(): DatabaseSync {
   safeAddColumn('auth_users', "moderation_note TEXT NOT NULL DEFAULT ''");
   safeAddColumn('auth_users', "moderated_by TEXT NOT NULL DEFAULT ''");
   safeAddColumn('auth_users', 'moderated_at TEXT');
+  safeAddColumn('application_submissions', "submission_source TEXT NOT NULL DEFAULT 'manual'");
   db.exec(
     'CREATE INDEX IF NOT EXISTS idx_app_submissions_recruiter ON application_submissions(recruiter_id, created_at DESC);'
   );
@@ -856,6 +857,35 @@ export function getEngineDb(): DatabaseSync {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_runtime_errors_created ON runtime_error_logs(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS plan_quota_configs (
+      plan_id TEXT PRIMARY KEY,
+      monthly_manual_applications INTEGER NOT NULL DEFAULT 5,
+      monthly_auto_applications INTEGER NOT NULL DEFAULT 0,
+      monthly_interview_simulations INTEGER NOT NULL DEFAULT 3,
+      allow_pro_cv_templates INTEGER NOT NULL DEFAULT 0,
+      allow_cv_boost_advanced INTEGER NOT NULL DEFAULT 0,
+      allow_candiboost_advanced INTEGER NOT NULL DEFAULT 0,
+      allow_auto_apply INTEGER NOT NULL DEFAULT 0,
+      updated_by TEXT NOT NULL DEFAULT 'system',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS interview_sessions (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      role_title TEXT NOT NULL,
+      company_name TEXT NOT NULL DEFAULT '',
+      lang TEXT NOT NULL DEFAULT 'en',
+      overall_score INTEGER NOT NULL DEFAULT 0,
+      clarity_score INTEGER NOT NULL DEFAULT 0,
+      star_score INTEGER NOT NULL DEFAULT 0,
+      relevance_score INTEGER NOT NULL DEFAULT 0,
+      questions_answered INTEGER NOT NULL DEFAULT 0,
+      report_json TEXT NOT NULL DEFAULT '{}',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_interview_sessions_user ON interview_sessions(user_id, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS newsletter_subscribers (
       email TEXT PRIMARY KEY,
@@ -2552,10 +2582,12 @@ export function createApplicationSubmission(input: {
   deliveryStatus: ApplicationDeliveryStatus;
   providerMessageId?: string;
   errorMessage?: string;
+  submissionSource?: 'manual' | 'auto_apply';
 }): ApplicationSubmissionRecord {
   const db = getEngineDb();
   const id = `sub_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   const now = new Date().toISOString();
+  const safeSource = input.submissionSource === 'auto_apply' ? 'auto_apply' : 'manual';
   db.prepare(`
     INSERT INTO application_submissions (
       id, user_id, recruiter_id, candidate_name, candidate_email,
@@ -2564,8 +2596,8 @@ export function createApplicationSubmission(input: {
       official_url, subject, cover_letter_preview, cover_letter_full, cv_version_name,
       attachments_json, attachments_data_json,
       explicit_authorization, authorization_timestamp, transmitted, delivery_status,
-      provider_message_id, employer_status, error_message, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?)
+      provider_message_id, employer_status, error_message, submission_source, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?)
   `).run(
     id,
     clampStr(input.userId, 128),
@@ -2594,6 +2626,7 @@ export function createApplicationSubmission(input: {
     input.deliveryStatus,
     clampStr(input.providerMessageId || '', 160),
     clampStr(input.errorMessage || '', 500),
+    safeSource,
     now,
     now
   );
@@ -4670,7 +4703,12 @@ export interface AutoApplyRunRecord {
     officialUrl: string;
     publishedDate?: string;
     score: number;
-    outcome: 'transmitted' | 'manual_portal_required' | 'duplicate_prevented' | 'skipped';
+    outcome:
+      | 'transmitted'
+      | 'manual_portal_required'
+      | 'duplicate_prevented'
+      | 'quota_reached'
+      | 'skipped';
     channel: string;
     reason: string;
     submissionId?: string;
@@ -5034,6 +5072,445 @@ export function subscribeNewsletterEmail(
   ).run(email, safeLang, safeSource, new Date().toISOString());
   return { subscribed: true, alreadySubscribed: false, email };
 }
+
+// =============================================================================
+// Admin-Configurable Plan Quotas & Monthly Usage Counters
+// =============================================================================
+export type QuotaPlanId = 'free' | 'candidate_starter' | 'candidate_premium';
+
+export interface PlanQuotaConfigRecord {
+  planId: QuotaPlanId;
+  monthlyManualApplications: number; // -1 = unlimited
+  monthlyAutoApplications: number; // 0 = disabled, -1 = unlimited
+  monthlyInterviewSimulations: number; // -1 = unlimited
+  allowProCvTemplates: boolean;
+  allowCvBoostAdvanced: boolean;
+  allowCandiboostAdvanced: boolean;
+  allowAutoApply: boolean;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+const DEFAULT_PLAN_QUOTAS: Record<QuotaPlanId, Omit<PlanQuotaConfigRecord, 'updatedBy' | 'updatedAt'>> = {
+  free: {
+    planId: 'free',
+    monthlyManualApplications: 5,
+    monthlyAutoApplications: 0,
+    monthlyInterviewSimulations: 3,
+    allowProCvTemplates: false,
+    allowCvBoostAdvanced: false,
+    allowCandiboostAdvanced: false,
+    allowAutoApply: false,
+  },
+  candidate_starter: {
+    planId: 'candidate_starter',
+    monthlyManualApplications: 50,
+    monthlyAutoApplications: 0,
+    monthlyInterviewSimulations: 15,
+    allowProCvTemplates: false,
+    allowCvBoostAdvanced: false,
+    allowCandiboostAdvanced: true,
+    allowAutoApply: false,
+  },
+  candidate_premium: {
+    planId: 'candidate_premium',
+    monthlyManualApplications: 250,
+    monthlyAutoApplications: 100,
+    monthlyInterviewSimulations: 100,
+    allowProCvTemplates: true,
+    allowCvBoostAdvanced: true,
+    allowCandiboostAdvanced: true,
+    allowAutoApply: true,
+  },
+};
+
+export function normalizeQuotaPlanId(raw: string): QuotaPlanId {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s === 'candidate_starter' || s === 'starter' || s === 'professional') {
+    return 'candidate_starter';
+  }
+  if (s === 'candidate_premium' || s === 'candidate_pro' || s === 'premium' || s === 'pro') {
+    return 'candidate_premium';
+  }
+  return 'free';
+}
+
+export function getDefaultPlanQuotaConfig(planId: QuotaPlanId): PlanQuotaConfigRecord {
+  const base = DEFAULT_PLAN_QUOTAS[planId] || DEFAULT_PLAN_QUOTAS.free;
+  return {
+    ...base,
+    updatedBy: 'system',
+    updatedAt: '',
+  };
+}
+
+function mapPlanQuotaRow(row: any, fallbackPlanId: QuotaPlanId): PlanQuotaConfigRecord {
+  if (!row) return getDefaultPlanQuotaConfig(fallbackPlanId);
+  return {
+    planId: normalizeQuotaPlanId(row.plan_id),
+    monthlyManualApplications: Number(row.monthly_manual_applications ?? 5),
+    monthlyAutoApplications: Number(row.monthly_auto_applications ?? 0),
+    monthlyInterviewSimulations: Number(row.monthly_interview_simulations ?? 3),
+    allowProCvTemplates: Boolean(row.allow_pro_cv_templates),
+    allowCvBoostAdvanced: Boolean(row.allow_cv_boost_advanced),
+    allowCandiboostAdvanced: Boolean(row.allow_candiboost_advanced),
+    allowAutoApply: Boolean(row.allow_auto_apply),
+    updatedBy: String(row.updated_by || 'system'),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+export function getPlanQuotaConfig(rawPlanId: string): PlanQuotaConfigRecord {
+  const planId = normalizeQuotaPlanId(rawPlanId);
+  const db = getEngineDb();
+  const row = db
+    .prepare('SELECT * FROM plan_quota_configs WHERE plan_id = ? LIMIT 1')
+    .get(planId) as any;
+  return mapPlanQuotaRow(row, planId);
+}
+
+export function getAllPlanQuotaConfigs(): PlanQuotaConfigRecord[] {
+  const order: QuotaPlanId[] = ['free', 'candidate_starter', 'candidate_premium'];
+  return order.map((planId) => getPlanQuotaConfig(planId));
+}
+
+export function updatePlanQuotaConfig(
+  rawPlanId: string,
+  patch: Partial<Omit<PlanQuotaConfigRecord, 'planId' | 'updatedBy' | 'updatedAt'>>,
+  updatedBy: string
+): PlanQuotaConfigRecord {
+  const planId = normalizeQuotaPlanId(rawPlanId);
+  const current = getPlanQuotaConfig(planId);
+  const clampQuota = (v: unknown, fallback: number, maxVal = 100_000): number => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    const rounded = Math.trunc(n);
+    if (rounded < -1) return -1;
+    return Math.min(maxVal, rounded);
+  };
+
+  const next: PlanQuotaConfigRecord = {
+    planId,
+    monthlyManualApplications: clampQuota(
+      patch.monthlyManualApplications,
+      current.monthlyManualApplications
+    ),
+    monthlyAutoApplications: clampQuota(
+      patch.monthlyAutoApplications,
+      current.monthlyAutoApplications
+    ),
+    monthlyInterviewSimulations: clampQuota(
+      patch.monthlyInterviewSimulations,
+      current.monthlyInterviewSimulations
+    ),
+    allowProCvTemplates:
+      typeof patch.allowProCvTemplates === 'boolean'
+        ? patch.allowProCvTemplates
+        : current.allowProCvTemplates,
+    allowCvBoostAdvanced:
+      typeof patch.allowCvBoostAdvanced === 'boolean'
+        ? patch.allowCvBoostAdvanced
+        : current.allowCvBoostAdvanced,
+    allowCandiboostAdvanced:
+      typeof patch.allowCandiboostAdvanced === 'boolean'
+        ? patch.allowCandiboostAdvanced
+        : current.allowCandiboostAdvanced,
+    allowAutoApply:
+      typeof patch.allowAutoApply === 'boolean' ? patch.allowAutoApply : current.allowAutoApply,
+    updatedBy: clampStr(updatedBy || 'admin', 160),
+    updatedAt: new Date().toISOString(),
+  };
+
+  const db = getEngineDb();
+  db.prepare(
+    `INSERT INTO plan_quota_configs (
+      plan_id, monthly_manual_applications, monthly_auto_applications,
+      monthly_interview_simulations, allow_pro_cv_templates, allow_cv_boost_advanced,
+      allow_candiboost_advanced, allow_auto_apply, updated_by, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(plan_id) DO UPDATE SET
+      monthly_manual_applications = excluded.monthly_manual_applications,
+      monthly_auto_applications = excluded.monthly_auto_applications,
+      monthly_interview_simulations = excluded.monthly_interview_simulations,
+      allow_pro_cv_templates = excluded.allow_pro_cv_templates,
+      allow_cv_boost_advanced = excluded.allow_cv_boost_advanced,
+      allow_candiboost_advanced = excluded.allow_candiboost_advanced,
+      allow_auto_apply = excluded.allow_auto_apply,
+      updated_by = excluded.updated_by,
+      updated_at = excluded.updated_at`
+  ).run(
+    next.planId,
+    next.monthlyManualApplications,
+    next.monthlyAutoApplications,
+    next.monthlyInterviewSimulations,
+    next.allowProCvTemplates ? 1 : 0,
+    next.allowCvBoostAdvanced ? 1 : 0,
+    next.allowCandiboostAdvanced ? 1 : 0,
+    next.allowAutoApply ? 1 : 0,
+    next.updatedBy,
+    next.updatedAt
+  );
+
+  writeAuditLog({
+    actorUid: next.updatedBy,
+    actorEmail: next.updatedBy.includes('@') ? next.updatedBy : '',
+    actorRole: 'admin',
+    action: 'admin_update_plan_quota',
+    targetType: 'plan_quota',
+    targetId: next.planId,
+    details: {
+      monthlyManualApplications: next.monthlyManualApplications,
+      monthlyAutoApplications: next.monthlyAutoApplications,
+      monthlyInterviewSimulations: next.monthlyInterviewSimulations,
+      allowProCvTemplates: next.allowProCvTemplates,
+      allowCvBoostAdvanced: next.allowCvBoostAdvanced,
+      allowCandiboostAdvanced: next.allowCandiboostAdvanced,
+      allowAutoApply: next.allowAutoApply,
+    },
+  });
+
+  return next;
+}
+
+export function getCurrentMonthStartIso(): string {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0, 0)).toISOString();
+}
+
+export function countUserApplicationsInCurrentMonth(userId: string): {
+  total: number;
+  manual: number;
+  auto: number;
+} {
+  const cleanUid = clampStr(userId, 128);
+  if (!cleanUid) return { total: 0, manual: 0, auto: 0 };
+  const db = getEngineDb();
+  const monthStart = getCurrentMonthStartIso();
+  const rows = db
+    .prepare(
+      `SELECT submission_source, COUNT(*) AS cnt
+       FROM application_submissions
+       WHERE user_id = ?
+         AND delivery_status != 'failed'
+         AND created_at >= ?
+       GROUP BY submission_source`
+    )
+    .all(cleanUid, monthStart) as Array<{ submission_source?: string; cnt?: number }>;
+
+  let manual = 0;
+  let auto = 0;
+  for (const row of rows) {
+    const count = Number(row.cnt || 0);
+    if (row.submission_source === 'auto_apply') {
+      auto += count;
+    } else {
+      manual += count;
+    }
+  }
+  return { total: manual + auto, manual, auto };
+}
+
+// =============================================================================
+// Interview Simulation Final Evaluation Reports & Progress Tracking
+// =============================================================================
+export interface InterviewAnswerImprovement {
+  question: string;
+  userAnswerSummary: string;
+  issue: string;
+  betterPhrasing: string;
+}
+
+export interface InterviewFinalReport {
+  overallScore: number;
+  clarityScore: number;
+  starScore: number;
+  relevanceScore: number;
+  executiveSummary: string;
+  strengths: string[];
+  weaknesses: string[];
+  answersToImprove: InterviewAnswerImprovement[];
+  recommendations: string[];
+  preparationPlan: Array<{ step: string; focus: string; action: string }>;
+}
+
+export interface InterviewSessionRecord {
+  id: string;
+  userId: string;
+  roleTitle: string;
+  companyName: string;
+  lang: string;
+  overallScore: number;
+  clarityScore: number;
+  starScore: number;
+  relevanceScore: number;
+  questionsAnswered: number;
+  report: InterviewFinalReport;
+  createdAt: string;
+}
+
+export function saveInterviewSession(input: {
+  userId: string;
+  roleTitle: string;
+  companyName?: string;
+  lang?: string;
+  questionsAnswered: number;
+  report: InterviewFinalReport;
+}): InterviewSessionRecord {
+  const db = getEngineDb();
+  const id = `intv_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const now = new Date().toISOString();
+  const clampScore = (v: unknown) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+
+  const cleanReport: InterviewFinalReport = {
+    overallScore: clampScore(input.report.overallScore),
+    clarityScore: clampScore(input.report.clarityScore),
+    starScore: clampScore(input.report.starScore),
+    relevanceScore: clampScore(input.report.relevanceScore),
+    executiveSummary: clampStr(input.report.executiveSummary || '', 2000),
+    strengths: (Array.isArray(input.report.strengths) ? input.report.strengths : [])
+      .map((s) => clampStr(String(s || ''), 400))
+      .filter(Boolean)
+      .slice(0, 8),
+    weaknesses: (Array.isArray(input.report.weaknesses) ? input.report.weaknesses : [])
+      .map((s) => clampStr(String(s || ''), 400))
+      .filter(Boolean)
+      .slice(0, 8),
+    answersToImprove: (Array.isArray(input.report.answersToImprove)
+      ? input.report.answersToImprove
+      : []
+    )
+      .slice(0, 6)
+      .map((item) => ({
+        question: clampStr(String(item?.question || ''), 400),
+        userAnswerSummary: clampStr(String(item?.userAnswerSummary || ''), 500),
+        issue: clampStr(String(item?.issue || ''), 400),
+        betterPhrasing: clampStr(String(item?.betterPhrasing || ''), 900),
+      }))
+      .filter((item) => item.question || item.betterPhrasing),
+    recommendations: (Array.isArray(input.report.recommendations)
+      ? input.report.recommendations
+      : []
+    )
+      .map((s) => clampStr(String(s || ''), 400))
+      .filter(Boolean)
+      .slice(0, 8),
+    preparationPlan: (Array.isArray(input.report.preparationPlan)
+      ? input.report.preparationPlan
+      : []
+    )
+      .slice(0, 6)
+      .map((step) => ({
+        step: clampStr(String(step?.step || ''), 80),
+        focus: clampStr(String(step?.focus || ''), 160),
+        action: clampStr(String(step?.action || ''), 400),
+      }))
+      .filter((step) => step.action),
+  };
+
+  db.prepare(
+    `INSERT INTO interview_sessions (
+      id, user_id, role_title, company_name, lang,
+      overall_score, clarity_score, star_score, relevance_score,
+      questions_answered, report_json, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    clampStr(input.userId, 128),
+    clampStr(input.roleTitle || 'General Role', 180),
+    clampStr(input.companyName || '', 160),
+    clampStr(input.lang || 'en', 8),
+    cleanReport.overallScore,
+    cleanReport.clarityScore,
+    cleanReport.starScore,
+    cleanReport.relevanceScore,
+    Math.max(0, Math.min(50, Math.round(Number(input.questionsAnswered) || 0))),
+    JSON.stringify(cleanReport),
+    now
+  );
+
+  return {
+    id,
+    userId: clampStr(input.userId, 128),
+    roleTitle: clampStr(input.roleTitle || 'General Role', 180),
+    companyName: clampStr(input.companyName || '', 160),
+    lang: clampStr(input.lang || 'en', 8),
+    overallScore: cleanReport.overallScore,
+    clarityScore: cleanReport.clarityScore,
+    starScore: cleanReport.starScore,
+    relevanceScore: cleanReport.relevanceScore,
+    questionsAnswered: Math.max(0, Math.min(50, Math.round(Number(input.questionsAnswered) || 0))),
+    report: cleanReport,
+    createdAt: now,
+  };
+}
+
+export function listUserInterviewSessions(userId: string, limit = 25): InterviewSessionRecord[] {
+  const cleanUid = clampStr(userId, 128);
+  if (!cleanUid) return [];
+  const db = getEngineDb();
+  const safeLimit = Math.max(1, Math.min(100, Math.round(limit)));
+  const rows = db
+    .prepare(
+      `SELECT * FROM interview_sessions
+       WHERE user_id = ?
+       ORDER BY created_at DESC
+       LIMIT ?`
+    )
+    .all(cleanUid, safeLimit) as any[];
+
+  return rows.map((row) => {
+    let parsedReport: InterviewFinalReport = {
+      overallScore: Number(row.overall_score || 0),
+      clarityScore: Number(row.clarity_score || 0),
+      starScore: Number(row.star_score || 0),
+      relevanceScore: Number(row.relevance_score || 0),
+      executiveSummary: '',
+      strengths: [],
+      weaknesses: [],
+      answersToImprove: [],
+      recommendations: [],
+      preparationPlan: [],
+    };
+    try {
+      const obj = JSON.parse(String(row.report_json || '{}'));
+      if (obj && typeof obj === 'object') {
+        parsedReport = { ...parsedReport, ...obj };
+      }
+    } catch {
+      // ignore malformed JSON
+    }
+    return {
+      id: String(row.id),
+      userId: String(row.user_id),
+      roleTitle: String(row.role_title || ''),
+      companyName: String(row.company_name || ''),
+      lang: String(row.lang || 'en'),
+      overallScore: Number(row.overall_score || 0),
+      clarityScore: Number(row.clarity_score || 0),
+      starScore: Number(row.star_score || 0),
+      relevanceScore: Number(row.relevance_score || 0),
+      questionsAnswered: Number(row.questions_answered || 0),
+      report: parsedReport,
+      createdAt: String(row.created_at || ''),
+    };
+  });
+}
+
+export function countUserInterviewsInCurrentMonth(userId: string): number {
+  const cleanUid = clampStr(userId, 128);
+  if (!cleanUid) return 0;
+  const db = getEngineDb();
+  const monthStart = getCurrentMonthStartIso();
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt
+       FROM interview_sessions
+       WHERE user_id = ? AND created_at >= ?`
+    )
+    .get(cleanUid, monthStart) as { cnt?: number } | undefined;
+  return Number(row?.cnt || 0);
+}
+
 
 
 

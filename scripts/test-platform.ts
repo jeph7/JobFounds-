@@ -2300,15 +2300,15 @@ async function runTests() {
       }
     });
 
-    // 30. Stripe Billing Engine (Starter $10 / Premium $25 catalog, HMAC-SHA256 verification, auth gates) & SEO Sitemap/Robots
-    await check('Billing catalog (Starter $10 / Premium $25), Stripe HMAC-SHA256 verification, auth gates & SEO', async () => {
+    // 30. Stripe Billing Engine (Professional $19.99 / Premium $39.99 catalog, HMAC-SHA256 verification, auth gates) & SEO Sitemap/Robots
+    await check('Billing catalog (Professional $19.99 / Premium $39.99), Stripe HMAC-SHA256 verification, auth gates & SEO', async () => {
       const catalog = getBillingCatalog();
       assert.equal(catalog.length, 2);
       const starterPlan = catalog.find((p) => p.id === 'candidate_starter');
       const premiumPlan = catalog.find((p) => p.id === 'candidate_premium');
-      assert.ok(starterPlan && starterPlan.priceMonthlyUsd === 10, 'Plan Starter must be 10 $/mois');
+      assert.ok(starterPlan && starterPlan.priceMonthlyUsd === 19.99, 'Plan Professionnel must be 19.99 $/mois');
       assert.ok(Array.isArray(starterPlan.limitationsFr) && starterPlan.limitationsFr.length >= 3);
-      assert.ok(premiumPlan && premiumPlan.priceMonthlyUsd === 25, 'Plan Premium must be 25 $/mois');
+      assert.ok(premiumPlan && premiumPlan.priceMonthlyUsd === 39.99, 'Plan Premium must be 39.99 $/mois');
 
       // Verify Stripe HMAC-SHA256 signature check (valid, tampered, and expired timestamps)
       const secret = 'whsec_test_verification_key';
@@ -2369,8 +2369,8 @@ async function runTests() {
       assert.ok(robotsTxt.includes('User-agent: *') && robotsTxt.includes('Disallow: /api/'));
     });
 
-    // 31. Server-Side Subscription Access Control (Starter $10 Blocked on Premium APIs, Premium $25 Allowed)
-    await check('Server-side entitlement control blocks Starter ($10) with HTTP 403 PREMIUM_REQUIRED and unlocks on Premium ($25)', async () => {
+    // 31. Server-Side Subscription Access Control (Professional $19.99 Blocked on Premium APIs, Premium $39.99 Allowed)
+    await check('Server-side entitlement control blocks Professional ($19.99) with HTTP 403 PREMIUM_REQUIRED and unlocks on Premium ($39.99)', async () => {
       const starterEmail = `starter_e2e_${Date.now()}@jobfounds-test.local`;
       const creds = createPasswordCredentials('StarterPass!2026');
       const starterUser = createAuthUserRecord({
@@ -3136,15 +3136,17 @@ async function runTests() {
           emailVerified: true,
         });
 
-        assert.equal(freeEnt.canSearchAndApply, false, 'Free user must NOT submit applications in live Stripe mode');
-        assert.equal(freeEnt.canImportAndEditCv, false, 'Free user must NOT import/edit CV in live Stripe mode');
-        assert.equal(freeEnt.canUseProCvTemplates, false);
+        assert.equal(freeEnt.canSearchAndApply, true, 'Free user CAN submit manual applications up to monthly quota in live Stripe mode');
+        assert.equal(freeEnt.canImportAndEditCv, true, 'Free user CAN import/edit standard CV in live Stripe mode');
+        assert.equal(freeEnt.canUseProCvTemplates, false, 'Free user MUST NOT access Pro CV templates');
+        assert.equal(freeEnt.canGenerateCoverLetters, false, 'Free user MUST NOT generate AI cover letters');
+        assert.equal(freeEnt.canUseAutoApply, false, 'Free user MUST NOT use Auto-Apply');
 
-        assert.equal(starterEnt.canSearchAndApply, true, 'Starter ($10/mo) MUST submit applications');
-        assert.equal(starterEnt.canImportAndEditCv, true, 'Starter ($10/mo) MUST import/edit CV');
-        assert.equal(starterEnt.canUseProCvTemplates, false, 'Starter MUST NOT access Premium templates');
-        assert.equal(starterEnt.canGenerateCoverLetters, false, 'Starter MUST NOT generate cover letters');
-        assert.equal(starterEnt.canUseAutoApply, false, 'Starter MUST NOT use Auto-Apply');
+        assert.equal(starterEnt.canSearchAndApply, true, 'Professional ($19.99/mo) MUST submit applications');
+        assert.equal(starterEnt.canImportAndEditCv, true, 'Professional ($19.99/mo) MUST import/edit CV');
+        assert.equal(starterEnt.canUseProCvTemplates, false, 'Professional MUST NOT access Premium templates');
+        assert.equal(starterEnt.canGenerateCoverLetters, false, 'Professional MUST NOT generate cover letters');
+        assert.equal(starterEnt.canUseAutoApply, false, 'Professional MUST NOT use Auto-Apply');
 
         assert.equal(premiumEnt.canSearchAndApply, true);
         assert.equal(premiumEnt.canUseProCvTemplates, true);
@@ -3155,29 +3157,28 @@ async function runTests() {
         const starterToken = issueAppSessionToken(starterUser);
         const premiumToken = issueAppSessionToken(premiumUser);
 
-        // Free user blocked with 403 STARTER_REQUIRED on /api/applications/submit and Starter gate
+        // Free user within quota passes entitlement gate on /api/applications/submit and hits payload validation (400)
         const freeSubRes = await fetch(`${baseUrl}/api/applications/submit`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
             Authorization: `Bearer ${freeToken}`,
           },
-          body: JSON.stringify({
-            companyName: 'Test Corp',
-            jobTitle: 'Engineer',
-            jobUrl: 'https://example.com/jobs/1',
-            explicitAuthorization: true,
-          }),
+          body: JSON.stringify({}),
         });
-        assert.equal(freeSubRes.status, 403);
-        const freeSubBody = (await freeSubRes.json()) as { code?: string };
-        assert.equal(freeSubBody.code, 'STARTER_REQUIRED');
+        assert.equal(freeSubRes.status, 400, 'Free user within monthly quota must pass entitlement gate and reach payload validation');
 
+        // Free user is STILL blocked (403) on paid-only requireStarterPlan & requirePremiumPlan gates
         const freeGateRes = await fetch(`${baseUrl}/api/test-starter-gate`, {
           method: 'POST',
           headers: { Authorization: `Bearer ${freeToken}` },
         });
         assert.equal(freeGateRes.status, 403);
+        const freePremGateRes = await fetch(`${baseUrl}/api/test-premium-gate`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${freeToken}` },
+        });
+        assert.equal(freePremGateRes.status, 403);
 
         // Starter user passes Starter gate (200) and passes Starter middleware on /api/applications/submit (not 403 STARTER_REQUIRED)
         const starterGateRes = await fetch(`${baseUrl}/api/test-starter-gate`, {
@@ -3459,6 +3460,209 @@ async function runTests() {
         getEngineDb().prepare('DELETE FROM runtime_error_logs WHERE id = ?').run(errRecord.id);
         revokeAdminRoleByEmail(adminEmail);
         deleteAuthUserByUid(adminUser.uid);
+      }
+    });
+
+    // 39. Admin-Configurable Quotas, Server-Side Monthly Quota Enforcement & Interview Final Report History
+    await check('Admin-configurable plan quotas, server-side QUOTA_EXCEEDED guard & persisted interview report history', async () => {
+      registerAppTokenVerifier(verifyAppSessionToken);
+      const { createJobfoundsExpressApp } = await import('../server.ts');
+      const liveApp = createJobfoundsExpressApp({ startWorker: false, seedStarterTargets: false });
+      const srv = await new Promise<http.Server>((resolve) => {
+        const s = liveApp.listen(0, '127.0.0.1', () => resolve(s));
+      });
+      const addr = srv.address() as { port: number };
+      const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+      const ts = Date.now();
+      const adminEmail = `quota-admin-${ts}@jobfounds-test.invalid`;
+      const candEmail = `quota-cand-${ts}@jobfounds-test.invalid`;
+      const adminCreds = createPasswordCredentials('QuotaAdmin#2026');
+      const candCreds = createPasswordCredentials('QuotaCand#2026');
+      const adminUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: adminEmail,
+          fullName: 'Quota Admin',
+          passwordHash: adminCreds.passwordHash,
+          passwordSalt: adminCreds.passwordSalt,
+        }).uid
+      )!;
+      const candUser = markAuthUserEmailVerified(
+        createAuthUserRecord({
+          email: candEmail,
+          fullName: 'Quota Candidate',
+          passwordHash: candCreds.passwordHash,
+          passwordSalt: candCreds.passwordSalt,
+        }).uid
+      )!;
+      grantAdminRoleByEmail(adminEmail, 'test_suite', 'quota test');
+      const adminToken = issueAppSessionToken(adminUser);
+      const candToken = issueAppSessionToken(candUser);
+
+      // Snapshot current free quota so we can restore it cleanly in finally
+      const prevFreeRow = getEngineDb()
+        .prepare('SELECT * FROM plan_quota_configs WHERE plan_id = ?')
+        .get('free') as any;
+
+      try {
+        // Non-admin must be blocked on admin quota endpoints (403)
+        const nonAdminRes = await fetch(`${baseUrl}/api/billing/admin/quotas`, {
+          headers: { Authorization: `Bearer ${candToken}` },
+        });
+        assert.equal(nonAdminRes.status, 403, 'Candidate must not access admin quota configuration');
+
+        // Admin configures Free monthly manual application quota to 1 without modifying code
+        const putRes = await fetch(`${baseUrl}/api/billing/admin/quotas/free`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${adminToken}`,
+          },
+          body: JSON.stringify({
+            monthlyManualApplications: 1,
+            monthlyInterviewSimulations: 2,
+          }),
+        });
+        assert.equal(putRes.status, 200, 'Admin must be able to update free plan quotas');
+        const putBody = (await putRes.json()) as { plan: { monthlyManualApplications: number } };
+        assert.equal(putBody.plan.monthlyManualApplications, 1);
+
+        // Candidate sees live quota snapshot via GET /api/billing/quotas
+        const q1Res = await fetch(`${baseUrl}/api/billing/quotas`, {
+          headers: { Authorization: `Bearer ${candToken}` },
+        });
+        assert.equal(q1Res.status, 200);
+        const q1Body = (await q1Res.json()) as {
+          quotas: { monthlyManualLimit: number; remainingManual: number };
+        };
+        assert.equal(q1Body.quotas.monthlyManualLimit, 1);
+        assert.equal(q1Body.quotas.remainingManual, 1);
+
+        // First direct application succeeds (consumes 1/1 quota)
+        const sub1Res = await fetch(`${baseUrl}/api/applications/submit`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${candToken}`,
+          },
+          body: JSON.stringify({
+            candidateName: 'Quota Candidate',
+            companyName: 'TestCorp Alpha',
+            roleTitle: 'Frontend Engineer',
+            opportunityType: 'published_job',
+            channel: 'jobfounds_direct',
+            subject: 'Application Frontend Engineer',
+            coverLetter: 'Verified experience in React and TypeScript.',
+            explicitAuthorization: true,
+          }),
+        });
+        assert.equal(sub1Res.status, 200, 'First application within quota must succeed');
+
+        // Second application in the same month MUST be rejected server-side with 403 QUOTA_EXCEEDED
+        const sub2Res = await fetch(`${baseUrl}/api/applications/submit`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${candToken}`,
+          },
+          body: JSON.stringify({
+            candidateName: 'Quota Candidate',
+            companyName: 'TestCorp Beta',
+            roleTitle: 'Backend Engineer',
+            opportunityType: 'published_job',
+            channel: 'jobfounds_direct',
+            subject: 'Application Backend Engineer',
+            coverLetter: 'Verified experience in Node.js and SQL.',
+            explicitAuthorization: true,
+          }),
+        });
+        assert.equal(sub2Res.status, 403, 'Exceeding monthly quota must return HTTP 403');
+        const sub2Body = (await sub2Res.json()) as { code?: string; remaining?: number };
+        assert.equal(sub2Body.code, 'QUOTA_EXCEEDED');
+        assert.equal(sub2Body.remaining, 0);
+
+        // Interview final report generation & persisted history
+        const repRes = await fetch(`${baseUrl}/api/interview/report`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${candToken}`,
+          },
+          body: JSON.stringify({
+            role: 'Frontend Engineer',
+            company: 'TestCorp Alpha',
+            lang: 'en',
+            transcript: [
+              { speaker: 'interviewer', text: 'Tell me about a complex UI migration you led.' },
+              {
+                speaker: 'candidate',
+                text: 'I migrated our dashboard to React 19 and reduced initial load time by 35%.',
+                feedback: {
+                  overallScore: 84,
+                  clarity: 86,
+                  starStructure: 80,
+                  relevance: 88,
+                  strength: 'Quantified performance impact clearly.',
+                  improvement: 'Mention team coordination steps explicitly.',
+                },
+              },
+            ],
+          }),
+        });
+        assert.equal(repRes.status, 200, 'Interview final report endpoint must succeed');
+        const repBody = (await repRes.json()) as {
+          session: {
+            id: string;
+            overallScore: number;
+            report: { strengths: string[]; weaknesses: string[]; preparationPlan: any[] };
+          };
+        };
+        assert.ok(repBody.session.id.startsWith('intv_'));
+        assert.ok(repBody.session.overallScore >= 0 && repBody.session.overallScore <= 100);
+        assert.ok(repBody.session.report.strengths.length > 0);
+        assert.ok(repBody.session.report.preparationPlan.length > 0);
+
+        const histRes = await fetch(`${baseUrl}/api/interview/history`, {
+          headers: { Authorization: `Bearer ${candToken}` },
+        });
+        assert.equal(histRes.status, 200);
+        const histBody = (await histRes.json()) as {
+          sessions: Array<{ id: string }>;
+        };
+        assert.ok(
+          histBody.sessions.some((s) => s.id === repBody.session.id),
+          'Saved interview report must appear in persisted user history'
+        );
+      } finally {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+        const db = getEngineDb();
+        if (prevFreeRow) {
+          db.prepare(
+            `UPDATE plan_quota_configs
+             SET monthly_manual_applications = ?, monthly_auto_applications = ?, monthly_interview_simulations = ?,
+                 allow_pro_cv_templates = ?, allow_cv_boost_advanced = ?, allow_candiboost_advanced = ?,
+                 allow_auto_apply = ?, updated_by = ?, updated_at = ?
+             WHERE plan_id = 'free'`
+          ).run(
+            prevFreeRow.monthly_manual_applications,
+            prevFreeRow.monthly_auto_applications,
+            prevFreeRow.monthly_interview_simulations,
+            prevFreeRow.allow_pro_cv_templates,
+            prevFreeRow.allow_cv_boost_advanced,
+            prevFreeRow.allow_candiboost_advanced,
+            prevFreeRow.allow_auto_apply,
+            prevFreeRow.updated_by,
+            prevFreeRow.updated_at
+          );
+        } else {
+          db.prepare("DELETE FROM plan_quota_configs WHERE plan_id = 'free'").run();
+        }
+        db.prepare('DELETE FROM application_submissions WHERE user_id = ?').run(candUser.uid);
+        db.prepare('DELETE FROM interview_sessions WHERE user_id = ?').run(candUser.uid);
+        db.prepare('DELETE FROM notifications WHERE uid = ?').run(candUser.uid);
+        revokeAdminRoleByEmail(adminEmail);
+        deleteAuthUserByUid(adminUser.uid);
+        deleteAuthUserByUid(candUser.uid);
       }
     });
 

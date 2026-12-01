@@ -96,8 +96,8 @@ export function AtsAnalyzer({
               <div className="space-y-0.5">
                 <p className="font-semibold">
                   {lang === 'fr'
-                    ? 'Fonctionnalité réservée au Plan Premium (25 $/mois)'
-                    : 'Premium Plan Feature ($25/month)'}
+                    ? 'Fonctionnalité réservée au Plan Premium (39,99 $/mois)'
+                    : 'Premium Plan Feature ($39.99/month)'}
                 </p>
                 <p className="text-slate-600">
                   {lang === 'fr'

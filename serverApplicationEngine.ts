@@ -153,6 +153,7 @@ export interface SubmitRealApplicationInput {
   cvVersionName?: string;
   attachments?: ApplicationAttachmentPayload[];
   explicitAuthorization: boolean;
+  submissionSource?: 'manual' | 'auto_apply';
 }
 
 export interface SubmitRealApplicationResult {
@@ -176,6 +177,22 @@ export class DuplicateApplicationError extends Error {
     this.name = 'DuplicateApplicationError';
     this.existingId = existingId;
     this.existingStatus = existingStatus;
+  }
+}
+
+export class QuotaExceededError extends Error {
+  public readonly statusCode = 403;
+  public readonly code = 'QUOTA_EXCEEDED';
+  public readonly used: number;
+  public readonly limit: number;
+  public readonly planId: string;
+
+  constructor(message: string, used: number, limit: number, planId: string) {
+    super(message);
+    this.name = 'QuotaExceededError';
+    this.used = used;
+    this.limit = limit;
+    this.planId = planId;
   }
 }
 
@@ -757,6 +774,7 @@ export async function submitRealApplication(
         transmitted: true,
         deliveryStatus: 'transmitted_email',
         providerMessageId: messageId,
+        submissionSource: input.submissionSource,
       });
 
       createNotification({
@@ -848,6 +866,7 @@ export async function submitRealApplication(
       transmitted: true,
       deliveryStatus: 'transmitted_jobfounds_portal',
       providerMessageId: `jf_portal_${Date.now()}`,
+      submissionSource: input.submissionSource,
     });
 
     if (recruiterId) {
@@ -940,6 +959,7 @@ export async function submitRealApplication(
     authorizationTimestamp,
     transmitted: false,
     deliveryStatus: 'awaiting_portal_confirmation',
+    submissionSource: input.submissionSource,
   });
 
   return {

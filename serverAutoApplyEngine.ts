@@ -891,7 +891,7 @@ export async function runCandidateAutoApplyBatch(params: {
 }> {
   const entitlements = getUserEntitlements(params.authUser);
   if (!entitlements.isPremium) {
-    throw new Error('PREMIUM_REQUIRED: Les candidatures automatiques sont réservées au Plan Premium (25 $ / mois).');
+    throw new Error('PREMIUM_REQUIRED: Les candidatures automatiques sont réservées au Plan Premium (39,99 $ / mois).');
   }
 
   const settings = getAutoApplySettings(params.authUser.uid);
@@ -1047,11 +1047,17 @@ export async function runCandidateAutoApplyBatch(params: {
     }
   }
 
+  const autoQuotaRemaining =
+    entitlements.isAdmin || !entitlements.quotas
+      ? null
+      : entitlements.quotas.remainingAuto;
+
   let compatibleFound = 0;
   let transmittedCount = 0;
   let manualRequiredCount = 0;
   let skippedCount = 0;
   let duplicatesPrevented = 0;
+  let autoQuotaConsumedThisRun = 0;
   const summary: AutoApplyRunRecord['summary'] = [];
 
   for (const offer of offers) {
@@ -1096,6 +1102,25 @@ export async function runCandidateAutoApplyBatch(params: {
       continue;
     }
 
+    if (
+      autoQuotaRemaining !== null &&
+      autoQuotaConsumedThisRun >= autoQuotaRemaining
+    ) {
+      skippedCount++;
+      summary.push({
+        companyName: offer.companyName,
+        roleTitle: offer.roleTitle,
+        officialUrl: offer.officialUrl,
+        publishedDate: offer.publishedDate,
+        score: evaluation.score,
+        outcome: 'quota_reached',
+        channel: offer.channel,
+        reason: 'Monthly auto-apply quota reached for your current plan. Remaining compatible offers paused cleanly.',
+        stage: 'Quota reached',
+      });
+      continue;
+    }
+
     const coverLetter = buildTruthfulAutoCoverLetter({
       candidateName,
       profile,
@@ -1117,13 +1142,15 @@ export async function runCandidateAutoApplyBatch(params: {
           classification: 'confirmed_job',
           channel: 'jobfounds_direct',
           officialUrl: offer.officialUrl,
-          subject: `Candidature — ${offer.roleTitle} (${candidateName})`,
+          subject: `Application — ${offer.roleTitle} (${candidateName})`,
           coverLetter,
           cvVersionName: clampStr(primaryCv?.versionName || 'CV Profil JOBFOUNDS', 100),
           attachments: [],
           explicitAuthorization: true,
+          submissionSource: 'auto_apply',
         });
         transmittedCount++;
+        autoQuotaConsumedThisRun++;
         summary.push({
           companyName: offer.companyName,
           roleTitle: offer.roleTitle,
@@ -1132,10 +1159,10 @@ export async function runCandidateAutoApplyBatch(params: {
           score: evaluation.score,
           outcome: 'transmitted',
           channel: 'jobfounds_direct',
-          reason: 'Candidature transmise directement au recruteur sur JOBFOUNDS avec preuve d’enregistrement.',
+          reason: 'Application transmitted directly to the employer on JOBFOUNDS with verifiable receipt.',
           submissionId: submitted.submission.id,
           proofId: submitted.submission.id,
-          stage: 'Candidature transmise',
+          stage: 'Application transmitted',
         });
       } catch (err) {
         if (err instanceof DuplicateApplicationError) {
@@ -1161,14 +1188,16 @@ export async function runCandidateAutoApplyBatch(params: {
           channel: 'resend_email',
           recipientEmail: offer.recipientEmail,
           officialUrl: offer.officialUrl,
-          subject: `Candidature — ${offer.roleTitle} (${candidateName})`,
+          subject: `Application — ${offer.roleTitle} (${candidateName})`,
           coverLetter,
           cvVersionName: clampStr(primaryCv?.versionName || 'CV Profil JOBFOUNDS', 100),
           attachments: [],
           explicitAuthorization: true,
+          submissionSource: 'auto_apply',
         });
         if (submitted.transmitted) {
           transmittedCount++;
+          autoQuotaConsumedThisRun++;
           summary.push({
             companyName: offer.companyName,
             roleTitle: offer.roleTitle,
@@ -1177,10 +1206,10 @@ export async function runCandidateAutoApplyBatch(params: {
             score: evaluation.score,
             outcome: 'transmitted',
             channel: 'resend_email',
-            reason: `Transmise par e-mail vérifié (${offer.recipientEmail}) avec identifiant de preuve Resend.`,
+            reason: `Transmitted via verified corporate email (${offer.recipientEmail}) with Resend delivery proof.`,
             submissionId: submitted.submission.id,
             proofId: submitted.submission.providerMessageId || submitted.submission.id,
-            stage: 'Candidature transmise',
+            stage: 'Application transmitted',
           });
         } else {
           skippedCount++;
@@ -1191,7 +1220,7 @@ export async function runCandidateAutoApplyBatch(params: {
       continue;
     }
 
-    // External employer portal requiring manual submission — NEVER fake transmission!
+    // External employer portal requiring manual submission — NEVER bypass CAPTCHA/antibot or fake transmission!
     if (settings.queueManualPortals) {
       try {
         const prepared = await submitRealApplication({
@@ -1205,13 +1234,15 @@ export async function runCandidateAutoApplyBatch(params: {
           classification: 'confirmed_job',
           channel: 'official_portal',
           officialUrl: offer.officialUrl,
-          subject: `Candidature — ${offer.roleTitle} (${candidateName})`,
+          subject: `Application — ${offer.roleTitle} (${candidateName})`,
           coverLetter,
           cvVersionName: clampStr(primaryCv?.versionName || 'CV Profil JOBFOUNDS', 100),
           attachments: [],
           explicitAuthorization: true,
+          submissionSource: 'auto_apply',
         });
         manualRequiredCount++;
+        autoQuotaConsumedThisRun++;
         summary.push({
           companyName: offer.companyName,
           roleTitle: offer.roleTitle,
@@ -1221,9 +1252,9 @@ export async function runCandidateAutoApplyBatch(params: {
           outcome: 'manual_portal_required',
           channel: 'official_portal',
           reason:
-            'Portail externe employeur détecté : candidature préparée en attente de votre validation finale sur le site officiel (aucun envoi fictif).',
+            'Action required: external employer portal detected. Dossier prepared for your final submission on the official careers page (zero fake submission).',
           submissionId: prepared.submission.id,
-          stage: "En attente d'autorisation",
+          stage: 'Action required',
         });
       } catch (err) {
         if (err instanceof DuplicateApplicationError) {

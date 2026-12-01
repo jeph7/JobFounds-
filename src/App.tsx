@@ -1520,11 +1520,34 @@ export default function App() {
     );
   }
 
+  const handleSelectWorkspaceTab = (
+    tab: WorkspaceTab,
+    subTab?: 'tracker' | 'interview' | 'mobility'
+  ) => {
+    setActiveTab(tab);
+    if (subTab) {
+      setCareerSubTab(subTab);
+      setCareerSubTabSeq((s) => s + 1);
+    }
+  };
+
+  const isCandiboostView =
+    activeTab === 'matching' ||
+    activeTab === 'companies' ||
+    activeTab === 'hidden' ||
+    activeTab === 'watchlist';
+  const isCvBoostView = activeTab === 'cv' || activeTab === 'ats';
+  const isJobBoardView =
+    activeTab === 'jobs' ||
+    activeTab === 'verify' ||
+    (activeTab === 'career' && careerSubTab === 'tracker');
+
   return (
     <div className="min-h-screen bg-jf-ice text-jf-navy flex">
       <Sidebar
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        careerSubTab={careerSubTab}
+        onSelectTab={handleSelectWorkspaceTab}
         lang={lang}
         onToggleLang={handleChangeLang}
         profile={profile}
@@ -1541,6 +1564,7 @@ export default function App() {
       <div className="flex-1 min-w-0 flex flex-col min-h-screen pb-14 lg:pb-0">
         <TopHeader
           activeTab={activeTab}
+          careerSubTab={careerSubTab}
           lang={lang}
           onOpenMobile={() => setMobileMenuOpen(true)}
           primaryActionLabel={tr.topActions[activeTab]}
@@ -1548,6 +1572,151 @@ export default function App() {
         />
 
         <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-8 py-6 sm:py-8">
+          {/* Unified 4-Module Segmented Sub-Navigation Bars */}
+          {isCandiboostView && (
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-3 bg-white border border-jf-border rounded-xl p-2">
+              <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Candiboost views">
+                {(
+                  [
+                    { id: 'matching', label: lang === 'fr' ? 'Matching & Auto-Apply' : 'Matching & Auto-Apply' },
+                    { id: 'companies', label: lang === 'fr' ? 'Entreprises qui recrutent' : 'Hiring Companies' },
+                    { id: 'hidden', label: lang === 'fr' ? 'Opportunités cachées' : 'Hidden Opportunities' },
+                    { id: 'watchlist', label: lang === 'fr' ? 'Alertes & Suivi' : 'Alerts & Radar' },
+                  ] as Array<{ id: WorkspaceTab; label: string }>
+                ).map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === sub.id}
+                    onClick={() => setActiveTab(sub.id)}
+                    className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                      activeTab === sub.id
+                        ? 'bg-jf-navy text-white'
+                        : 'text-slate-600 hover:bg-jf-ice hover:text-jf-navy'
+                    }`}
+                  >
+                    {sub.label}
+                  </button>
+                ))}
+              </div>
+              {entitlements?.quotas && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('account')}
+                  className="px-3 py-1.5 rounded-lg bg-jf-ice border border-jf-border text-xs font-medium text-jf-navy hover:border-jf-blue transition-colors cursor-pointer tabular-nums"
+                >
+                  {lang === 'fr' ? 'Auto-Apply : ' : 'Auto-Apply: '}
+                  {entitlements.quotas.monthlyAutoLimit < 0
+                    ? lang === 'fr'
+                      ? 'Illimité'
+                      : 'Unlimited'
+                    : entitlements.quotas.monthlyAutoLimit === 0
+                      ? lang === 'fr'
+                        ? 'Offre payante'
+                        : 'Paid plan'
+                      : `${entitlements.quotas.remainingAuto ?? 0}/${entitlements.quotas.monthlyAutoLimit}`}
+                </button>
+              )}
+            </div>
+          )}
+
+          {isCvBoostView && (
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-3 bg-white border border-jf-border rounded-xl p-2">
+              <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="CV Boost views">
+                {(
+                  [
+                    { id: 'cv', label: lang === 'fr' ? 'Éditeur CV, Modèles & Lettres' : 'CV Editor, Templates & Letters' },
+                    { id: 'ats', label: lang === 'fr' ? 'Audit ATS & Adaptation au poste' : 'ATS Audit & Role Optimization' },
+                  ] as Array<{ id: WorkspaceTab; label: string }>
+                ).map((sub) => (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeTab === sub.id}
+                    onClick={() => setActiveTab(sub.id)}
+                    className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                      activeTab === sub.id
+                        ? 'bg-jf-navy text-white'
+                        : 'text-slate-600 hover:bg-jf-ice hover:text-jf-navy'
+                    }`}
+                  >
+                    {sub.label}
+                  </button>
+                ))}
+              </div>
+              <span className="px-3 py-1.5 text-xs text-slate-600">
+                {entitlements?.canUseProCvTemplates
+                  ? lang === 'fr'
+                    ? 'Modèles Pro & optimisation ATS débloqués'
+                    : 'Pro templates & ATS tailoring unlocked'
+                  : lang === 'fr'
+                    ? 'Modèle standard inclus · Modèles Pro sur abonnement'
+                    : 'Standard template included · Pro templates on paid plan'}
+              </span>
+            </div>
+          )}
+
+          {isJobBoardView && (
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-3 bg-white border border-jf-border rounded-xl p-2">
+              <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Job Board views">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'jobs'}
+                  onClick={() => setActiveTab('jobs')}
+                  className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'jobs'
+                      ? 'bg-jf-navy text-white'
+                      : 'text-slate-600 hover:bg-jf-ice hover:text-jf-navy'
+                  }`}
+                >
+                  {lang === 'fr' ? 'Offres vérifiées' : 'Verified Jobs'}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'verify'}
+                  onClick={() => setActiveTab('verify')}
+                  className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'verify'
+                      ? 'bg-jf-navy text-white'
+                      : 'text-slate-600 hover:bg-jf-ice hover:text-jf-navy'
+                  }`}
+                >
+                  {lang === 'fr' ? 'Vérifier une offre' : 'Verify Listing'}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={activeTab === 'career' && careerSubTab === 'tracker'}
+                  onClick={() => handleSelectWorkspaceTab('career', 'tracker')}
+                  className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                    activeTab === 'career' && careerSubTab === 'tracker'
+                      ? 'bg-jf-navy text-white'
+                      : 'text-slate-600 hover:bg-jf-ice hover:text-jf-navy'
+                  }`}
+                >
+                  {lang === 'fr' ? `Mes candidatures (${applications.length})` : `My Applications (${applications.length})`}
+                </button>
+              </div>
+              {entitlements?.quotas && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('account')}
+                  className="px-3 py-1.5 rounded-lg bg-jf-ice border border-jf-border text-xs font-semibold text-jf-navy hover:border-jf-blue transition-colors cursor-pointer tabular-nums"
+                >
+                  {lang === 'fr' ? 'Quota candidatures : ' : 'Applications remaining: '}
+                  {entitlements.quotas.monthlyManualLimit < 0
+                    ? lang === 'fr'
+                      ? 'Illimité'
+                      : 'Unlimited'
+                    : `${entitlements.quotas.remainingManual ?? 0} / ${entitlements.quotas.monthlyManualLimit}`}
+                </button>
+              )}
+            </div>
+          )}
           {isVerifiedSignedIn &&
             accountRole === 'candidate' &&
             !quickGuideDismissed &&
@@ -1763,6 +1932,7 @@ export default function App() {
                 openAddFormSignal={0}
                 initialSubTab={careerSubTab}
                 subTabTrigger={careerSubTabSeq}
+                focusedModule={careerSubTab === 'interview' ? 'interview' : 'tracker'}
                 entitlements={entitlements}
                 onUpgradePlan={() => setActiveTab('account')}
               />
@@ -1855,19 +2025,22 @@ export default function App() {
         <footer className="gop-footer-top bg-[#0B1220] text-white/80 px-4 sm:px-8 py-5 text-xs flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <span className="font-display font-extrabold text-sm tracking-tight text-white">
-              JOB<span className="bg-gradient-to-r from-[#60A5FA] to-[#A5B4FC] bg-clip-text text-transparent">FOUNDS</span>
+              JOB<span className="bg-gradient-to-r from-[#60A5FA] to-[#A5B4FC] bg-clip-text text-transparent">FOUNDS</span>®
             </span>
             <span className="text-white/75">
-              © {new Date().getFullYear()} JOBFOUNDS — Global Career & Recruitment Platform
+              © {new Date().getFullYear()} JOBFOUNDS® — Powered by VADIVAN
             </span>
           </div>
-          <span className="text-white/60">{tr.slogan}</span>
+          <span className="text-white/60">
+            {lang === 'fr' ? 'Trouve le meilleur job. Sans stress.' : 'Find the best job. Stress-free.'}
+          </span>
         </footer>
       </div>
 
       <MobileBottomNav
         activeTab={activeTab}
-        onSelectTab={setActiveTab}
+        careerSubTab={careerSubTab}
+        onSelectTab={handleSelectWorkspaceTab}
         onOpenMenu={() => setMobileMenuOpen(true)}
         lang={lang}
       />
@@ -1899,6 +2072,11 @@ export default function App() {
             onSaveTailoredCv={handleSaveTailoredCv}
             onApplicationRecorded={(recordedApp) => {
               handleSaveApplication(recordedApp);
+              fetchBillingStatus()
+                .then((res) => {
+                  if (res?.entitlements) setEntitlements(res.entitlements);
+                })
+                .catch(() => {});
               showNotice(
                 recordedApp.stage === 'Application Sent'
                   ? lang === 'fr'

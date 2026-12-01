@@ -25,7 +25,6 @@ import {
   createStripeWebhookHandler,
   getUserEntitlements,
   requirePremiumPlan,
-  requireStarterPlan,
 } from './serverBillingEngine.ts';
 import {
   analyzeCandidateProfile,
@@ -49,9 +48,11 @@ import {
   listCompanies,
   listEngineDbBackups,
   listOpenEmployerJobs,
+  listUserInterviewSessions,
   logAiUsage,
   logRuntimeError,
   recordSourceCall,
+  saveInterviewSession,
   upsertAutoApplySettings,
   upsertCompany,
 } from './serverEngineDb.ts';
@@ -622,7 +623,22 @@ Return ONLY a valid JSON object in ${outputLang}:
   app.use(
     '/api/cv/import-file',
     requireFirebaseAuth,
-    requireStarterPlan('importation de CV'),
+    (req: AuthedRequest, res, next) => {
+      const entitlements = getUserEntitlements(req.authUser);
+      if (!entitlements.canImportAndEditCv) {
+        res.status(403).json({
+          error:
+            'Votre abonnement est en attente de régularisation. Régularisez votre compte pour importer ou modifier un CV.',
+          code: 'STARTER_REQUIRED',
+          requiredPlan: 'candidate_starter',
+          currentPlan: entitlements.effectivePlanId,
+          subscriptionStatus: entitlements.subscriptionStatus,
+          feature: 'importation de CV',
+        });
+        return;
+      }
+      next();
+    },
     uploadLimiter,
     guardAiRoute('/api/cv/import-file', false)
   );
@@ -1013,12 +1029,12 @@ Return ONLY a valid JSON object:
       const { action, cvData, rawText = '', targetJob = '', lang = 'en' } = req.body ?? {};
       const entitlements = getUserEntitlements(req.authUser);
 
-      // Server-side Free vs Starter vs Premium enforcement:
-      // Starter ($10/mo) allows CV import_parse and grammar/text updates (correct), while Premium ($25/mo) unlocks cover_letter, optimize, and tailor.
+      // Server-side Free vs Professional vs Premium enforcement:
+      // Free & Professional allow CV import_parse and standard grammar/text updates (correct), while Premium ($39.99/mo) unlocks cover_letter, optimize, and tailor.
       if ((action === 'import_parse' || action === 'correct') && !entitlements.canImportAndEditCv) {
         res.status(403).json({
           error:
-            'L’importation et la mise à jour de CV nécessitent un abonnement Plan Starter (10 $ / mois) ou Plan Premium (25 $ / mois).',
+            'Régularisez votre abonnement pour importer et mettre à jour votre CV.',
           code: 'STARTER_REQUIRED',
           requiredPlan: 'candidate_starter',
           currentPlan: entitlements.effectivePlanId,
@@ -1029,7 +1045,7 @@ Return ONLY a valid JSON object:
       if (action === 'cover_letter' && !entitlements.canGenerateCoverLetters) {
         res.status(403).json({
           error:
-            'La création automatique de lettres de motivation est réservée au Plan Premium (25 $ / mois). Votre Plan Starter ne donne pas accès aux lettres de motivation.',
+            'La création automatique de lettres de motivation est réservée au Plan Premium (39,99 $ / mois).',
           code: 'PREMIUM_REQUIRED',
           requiredPlan: 'candidate_premium',
           currentPlan: entitlements.effectivePlanId,
@@ -1040,7 +1056,7 @@ Return ONLY a valid JSON object:
       if ((action === 'optimize' || action === 'tailor') && !entitlements.canOptimizeCv) {
         res.status(403).json({
           error:
-            'L’optimisation et l’adaptation avancée du CV selon les exigences recruteurs sont réservées au Plan Premium (25 $ / mois).',
+            'L’optimisation et l’adaptation avancée du CV selon les exigences recruteurs sont réservées au Plan Premium (39,99 $ / mois).',
           code: 'PREMIUM_REQUIRED',
           requiredPlan: 'candidate_premium',
           currentPlan: entitlements.effectivePlanId,
@@ -1571,6 +1587,281 @@ ${questionCount >= 5 ? 'This was the final question. Mark isComplete = true, lea
     }
   });
 
+  // INTERVIEW PROGRESS HISTORY (Persisted real user simulation sessions)
+  app.get('/api/interview/history', requireFirebaseAuth, (req: AuthedRequest, res) => {
+    const uid = req.authUser!.uid;
+    const sessions = listUserInterviewSessions(uid, 30);
+    const entitlements = getUserEntitlements(req.authUser);
+    res.json({
+      sessions,
+      quotas: entitlements.quotas,
+    });
+  });
+
+  // INTERVIEW FINAL STRUCTURED EVALUATION REPORT + PROGRESS PERSISTENCE
+  app.post('/api/interview/report', requireFirebaseAuth, aiLimiter, async (req: AuthedRequest, res) => {
+    try {
+      const uid = req.authUser!.uid;
+      const entitlements = getUserEntitlements(req.authUser);
+      const q = entitlements.quotas;
+      if (
+        !entitlements.isAdmin &&
+        q &&
+        q.monthlyInterviewLimit >= 0 &&
+        q.usedInterviewsThisMonth >= q.monthlyInterviewLimit
+      ) {
+        res.status(403).json({
+          error: `Monthly interview simulation report quota reached (${q.usedInterviewsThisMonth}/${q.monthlyInterviewLimit}). Upgrade your plan to unlock more simulations.`,
+          code: 'QUOTA_EXCEEDED',
+          used: q.usedInterviewsThisMonth,
+          limit: q.monthlyInterviewLimit,
+          remaining: 0,
+        });
+        return;
+      }
+
+      const {
+        role = '',
+        company = '',
+        details = '',
+        profile = {},
+        transcript = [],
+        lang = 'en',
+      } = req.body ?? {};
+
+      const cleanRole = clampStr(String(role || ''), 180);
+      if (!cleanRole) {
+        res.status(400).json({ error: 'Target role is required to generate an evaluation report.' });
+        return;
+      }
+      const cleanCompany = clampStr(String(company || ''), 160);
+      const cleanTranscript = Array.isArray(transcript) ? transcript.slice(-40) : [];
+      const candidateTurns = cleanTranscript.filter(
+        (m: any) => m && m.speaker === 'candidate' && String(m.text || '').trim().length > 0
+      );
+      if (candidateTurns.length === 0) {
+        res.status(400).json({
+          error: 'Answer at least one interview question before generating the final evaluation report.',
+        });
+        return;
+      }
+
+      const outputLang = getOutputLanguage(lang);
+      const scoredTurns = candidateTurns
+        .map((m: any) => m.feedback)
+        .filter((f: any) => f && typeof f.overallScore === 'number');
+
+      const avg = (vals: number[], fallback = 72) =>
+        vals.length > 0
+          ? Math.round(vals.reduce((sum, v) => sum + v, 0) / vals.length)
+          : fallback;
+
+      let reportPayload: any = null;
+      const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+      if (apiKey) {
+        try {
+          const ai = getAiClient();
+          const prompt = `You are a senior hiring director and executive interview coach evaluating a completed mock interview for "${cleanRole}"${cleanCompany ? ` at ${cleanCompany}` : ''}.
+Context: ${clampStr(String(details || ''), 1200) || 'Standard structured interview'}
+Candidate profile (use ONLY verified facts present here; NEVER invent skills, diplomas, or experience): ${JSON.stringify(profile).slice(0, 2500)}
+Full interview transcript: ${JSON.stringify(cleanTranscript).slice(0, 9000)}
+
+Respond ENTIRELY in ${outputLang}.
+Provide a rigorous, honest, actionable final evaluation report with:
+- overallScore, clarityScore, starScore, relevanceScore (0-100 integers)
+- executiveSummary (2-3 crisp sentences summarizing readiness)
+- strengths (3-5 concrete strengths observed in the candidate's actual answers)
+- weaknesses (2-4 concrete gaps or habits to correct)
+- answersToImprove (up to 4 specific answers from the transcript, showing the question, a brief summary of what the candidate answered, the exact issue, and a stronger truthful rephrasing grounded ONLY in their real experience)
+- recommendations (3-5 actionable recommendations)
+- preparationPlan (3-4 ordered steps with step, focus, and concrete action before the real interview)`;
+
+          const response = await ai.models.generateContent({
+            model: MODEL,
+            contents: prompt,
+            config: {
+              responseMimeType: 'application/json',
+              responseSchema: {
+                type: Type.OBJECT,
+                properties: {
+                  overallScore: { type: Type.INTEGER },
+                  clarityScore: { type: Type.INTEGER },
+                  starScore: { type: Type.INTEGER },
+                  relevanceScore: { type: Type.INTEGER },
+                  executiveSummary: { type: Type.STRING },
+                  strengths: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  weaknesses: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  answersToImprove: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        question: { type: Type.STRING },
+                        userAnswerSummary: { type: Type.STRING },
+                        issue: { type: Type.STRING },
+                        betterPhrasing: { type: Type.STRING },
+                      },
+                      required: ['question', 'userAnswerSummary', 'issue', 'betterPhrasing'],
+                    },
+                  },
+                  recommendations: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  preparationPlan: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        step: { type: Type.STRING },
+                        focus: { type: Type.STRING },
+                        action: { type: Type.STRING },
+                      },
+                      required: ['step', 'focus', 'action'],
+                    },
+                  },
+                },
+                required: [
+                  'overallScore',
+                  'clarityScore',
+                  'starScore',
+                  'relevanceScore',
+                  'executiveSummary',
+                  'strengths',
+                  'weaknesses',
+                  'answersToImprove',
+                  'recommendations',
+                  'preparationPlan',
+                ],
+              },
+            },
+          });
+          reportPayload = parseJsonFromText(response.text);
+        } catch {
+          reportPayload = null;
+        }
+      }
+
+      if (!reportPayload || typeof reportPayload !== 'object') {
+        // Deterministic honest evaluation from actual per-turn feedback scores when AI key is not active
+        const overall = avg(scoredTurns.map((f: any) => Number(f.overallScore || 70)), 70);
+        const clarity = avg(scoredTurns.map((f: any) => Number(f.clarity || 70)), 70);
+        const star = avg(scoredTurns.map((f: any) => Number(f.starStructure || 65)), 65);
+        const relevance = avg(scoredTurns.map((f: any) => Number(f.relevance || 72)), 72);
+        const strengths = scoredTurns
+          .map((f: any) => String(f.strength || '').trim())
+          .filter(Boolean)
+          .slice(0, 4);
+        const weaknesses = scoredTurns
+          .map((f: any) => String(f.improvement || '').trim())
+          .filter(Boolean)
+          .slice(0, 4);
+
+        const isFr = lang === 'fr';
+        reportPayload = {
+          overallScore: overall,
+          clarityScore: clarity,
+          starScore: star,
+          relevanceScore: relevance,
+          executiveSummary: isFr
+            ? `Simulation terminée pour ${cleanRole}${cleanCompany ? ` chez ${cleanCompany}` : ''} (${candidateTurns.length} réponse(s) évaluée(s)). Score global : ${overall}/100.`
+            : `Simulation completed for ${cleanRole}${cleanCompany ? ` at ${cleanCompany}` : ''} (${candidateTurns.length} answer(s) evaluated). Overall score: ${overall}/100.`,
+          strengths:
+            strengths.length > 0
+              ? strengths
+              : [
+                  isFr
+                    ? 'Engagement structuré sur les questions clés du poste.'
+                    : 'Consistent engagement across core role questions.',
+                ],
+          weaknesses:
+            weaknesses.length > 0
+              ? weaknesses
+              : [
+                  isFr
+                    ? 'Quantifier davantage les résultats obtenus avec la méthode STAR.'
+                    : 'Quantify concrete outcomes more systematically using the STAR framework.',
+                ],
+          answersToImprove: candidateTurns.slice(0, 3).map((turn: any, idx: number) => ({
+            question:
+              String(cleanTranscript[Math.max(0, cleanTranscript.indexOf(turn) - 1)]?.text || '') ||
+              (isFr ? `Question ${idx + 1}` : `Question ${idx + 1}`),
+            userAnswerSummary: clampStr(String(turn.text || ''), 220),
+            issue:
+              String(turn.feedback?.improvement || '') ||
+              (isFr
+                ? 'Ajouter un résultat mesurable et le rôle exact joué.'
+                : 'Add a measurable outcome and clarify your individual contribution.'),
+            betterPhrasing: isFr
+              ? `Structurez votre réponse en 4 temps : Contexte précis -> Objectif -> Actions concrètes menées personnellement -> Résultat chiffré pertinent pour ${cleanRole}.`
+              : `Structure your response in 4 parts: Specific context -> Goal -> Personal actions taken -> Quantified result directly relevant to ${cleanRole}.`,
+          })),
+          recommendations: isFr
+            ? [
+                'Préparez 3 exemples réels chiffrés selon la méthode STAR (Situation, Tâche, Action, Résultat).',
+                'Reliez chaque réponse aux priorités concrètes du poste visé.',
+                'Préparez 3 questions précises à poser au recruteur en fin d’entretien.',
+              ]
+            : [
+                'Prepare 3 real quantified stories using the STAR method (Situation, Task, Action, Result).',
+                'Tie each answer directly back to the core priorities of the target role.',
+                'Prepare 3 sharp questions to ask the hiring manager at the end.',
+              ],
+          preparationPlan: isFr
+            ? [
+                {
+                  step: 'Étape 1',
+                  focus: 'Clarification STAR',
+                  action: 'Rédigez vos 3 réalisations clés avec contexte, action personnelle et métrique réelle.',
+                },
+                {
+                  step: 'Étape 2',
+                  focus: 'Alignement entreprise',
+                  action: `Relisez les priorités de ${cleanCompany || 'l’entreprise cible'} et adaptez votre pitch de 90 secondes.`,
+                },
+                {
+                  step: 'Étape 3',
+                  focus: 'Répétition chronométrée',
+                  action: 'Refaites une simulation complète pour viser un score supérieur à 85/100.',
+                },
+              ]
+            : [
+                {
+                  step: 'Step 1',
+                  focus: 'STAR Clarity',
+                  action: 'Write down 3 verified accomplishments with context, personal ownership, and real metrics.',
+                },
+                {
+                  step: 'Step 2',
+                  focus: 'Company Alignment',
+                  action: `Review ${cleanCompany || 'the target company'} priorities and refine your 90-second opening pitch.`,
+                },
+                {
+                  step: 'Step 3',
+                  focus: 'Timed Rehearsal',
+                  action: 'Run one more full mock session aiming for an overall score above 85/100.',
+                },
+              ],
+        };
+      }
+
+      const saved = saveInterviewSession({
+        userId: uid,
+        roleTitle: cleanRole,
+        companyName: cleanCompany,
+        lang: clampStr(String(lang || 'en'), 8),
+        questionsAnswered: candidateTurns.length,
+        report: reportPayload,
+      });
+
+      const updatedEntitlements = getUserEntitlements(req.authUser);
+      res.json({
+        session: saved,
+        quotas: updatedEntitlements.quotas,
+      });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
   // WATCHLIST LIVE SIGNAL CHECK (Google Search Grounding)
   app.post('/api/watchlist/check', async (req, res) => {
     try {
@@ -1624,7 +1915,7 @@ Return ONLY a valid JSON object in ${outputLang}:
       if (mode === 'outreach' && !entitlements.canGenerateCoverLetters) {
         res.status(403).json({
           error:
-            'La création de lettres de motivation et messages d’approche personnalisés est réservée au Plan Premium (25 $ / mois).',
+            'La création de lettres de motivation et messages d’approche personnalisés est réservée au Plan Premium (39,99 $ / mois).',
           code: 'PREMIUM_REQUIRED',
           requiredPlan: 'candidate_premium',
           currentPlan: entitlements.effectivePlanId,
@@ -1762,7 +2053,7 @@ Return ONLY a valid JSON object in ${outputLang}:
       if (deepAi === true && !entitlements.canRunDeepProfileAnalysis) {
         res.status(403).json({
           error:
-            'L’analyse approfondie du profil professionnel est réservée au Plan Premium (25 $ / mois).',
+            'L’analyse approfondie du profil professionnel est réservée au Plan Premium (39,99 $ / mois).',
           code: 'PREMIUM_REQUIRED',
           requiredPlan: 'candidate_premium',
           currentPlan: entitlements.effectivePlanId,

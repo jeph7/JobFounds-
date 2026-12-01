@@ -1,21 +1,16 @@
 import { useState } from 'react';
 import {
-  Bell,
   Briefcase,
   Building2,
   Cloud,
-  Database,
-  FileCheck2,
   FileText,
-  Globe,
   Home,
   Lock,
   LogIn,
   Menu,
+  Mic,
   Radar,
   Shield,
-  ShieldCheck,
-  SlidersHorizontal,
   User,
   X,
 } from 'lucide-react';
@@ -25,9 +20,36 @@ import { CANDIDATE_AVATAR_URL } from '../data/initialData';
 import { PWAInstallButton } from './PWAInstallButton';
 import { BrandLogo } from './ui';
 
+export type CoreModuleId = 'candiboost' | 'cv_boost' | 'job_board' | 'entretien';
+
+export function resolveCoreModule(
+  activeTab: WorkspaceTab,
+  careerSubTab?: 'tracker' | 'interview' | 'mobility'
+): CoreModuleId | null {
+  if (
+    activeTab === 'matching' ||
+    activeTab === 'companies' ||
+    activeTab === 'hidden' ||
+    activeTab === 'watchlist'
+  ) {
+    return 'candiboost';
+  }
+  if (activeTab === 'cv' || activeTab === 'ats') {
+    return 'cv_boost';
+  }
+  if (activeTab === 'jobs' || activeTab === 'verify') {
+    return 'job_board';
+  }
+  if (activeTab === 'career') {
+    return careerSubTab === 'tracker' ? 'job_board' : 'entretien';
+  }
+  return null;
+}
+
 interface SidebarProps {
   activeTab: WorkspaceTab;
-  onSelectTab: (tab: WorkspaceTab) => void;
+  careerSubTab?: 'tracker' | 'interview' | 'mobility';
+  onSelectTab: (tab: WorkspaceTab, subTab?: 'tracker' | 'interview' | 'mobility') => void;
   lang: Lang;
   onToggleLang: (lang: Lang) => void;
   profile: CandidateProfile;
@@ -43,6 +65,7 @@ interface SidebarProps {
 
 export function Sidebar({
   activeTab,
+  careerSubTab,
   onSelectTab,
   lang,
   onToggleLang,
@@ -58,65 +81,72 @@ export function Sidebar({
 }: SidebarProps) {
   const [imgError, setImgError] = useState(false);
   const tr = t(lang);
+  const isFr = lang === 'fr';
+  const activeCore = resolveCoreModule(activeTab, careerSubTab);
 
-  const networkItems: Array<{
-    id: WorkspaceTab;
+  const coreModules: Array<{
+    key: CoreModuleId;
+    tab: WorkspaceTab;
+    subTab?: 'tracker' | 'interview' | 'mobility';
     label: string;
-    icon: typeof Globe;
+    subtitle: string;
+    icon: typeof Radar;
     count?: number;
   }> = [
-    { id: 'recruiters', label: tr.nav.recruiters, icon: Building2, count: messageCount },
-    { id: 'account', label: tr.nav.account, icon: Shield },
+    {
+      key: 'candiboost',
+      tab: 'matching',
+      label: 'Candiboost',
+      subtitle: isFr ? 'Stratégie, radar & auto-apply' : 'Strategy, radar & auto-apply',
+      icon: Radar,
+      count: alertCount,
+    },
+    {
+      key: 'cv_boost',
+      tab: 'cv',
+      label: 'CV Boost',
+      subtitle: isFr ? 'CV, ATS & lettres ciblées' : 'CV, ATS & tailored letters',
+      icon: FileText,
+    },
+    {
+      key: 'job_board',
+      tab: 'jobs',
+      label: 'Job Board',
+      subtitle: isFr ? 'Offres vérifiées & suivi' : 'Verified jobs & tracker',
+      icon: Briefcase,
+      count: trackedCount,
+    },
+    {
+      key: 'entretien',
+      tab: 'career',
+      subTab: 'interview',
+      label: isFr ? 'Entretien' : 'Interview Coach',
+      subtitle: isFr ? 'Simulation vocale & bilan' : 'Live mock coach & scorecard',
+      icon: Mic,
+    },
+  ];
+
+  const utilityItems: Array<{
+    id: WorkspaceTab;
+    label: string;
+    icon: typeof Home;
+    count?: number;
+  }> = [
+    { id: 'home', label: isFr ? 'Accueil public' : 'Public Home', icon: Home },
+    {
+      id: 'recruiters',
+      label: isFr ? 'Espace Employeurs' : 'Employer Portal',
+      icon: Building2,
+      count: messageCount,
+    },
+    { id: 'account', label: isFr ? 'Compte & Offres' : 'Account & Plan', icon: Shield },
   ];
   if (isAdmin) {
-    networkItems.push({ id: 'admin', label: tr.nav.admin, icon: Lock });
+    utilityItems.push({ id: 'admin', label: tr.nav.admin, icon: Lock });
   }
 
-  const groups: Array<{
-    label: string;
-    items: Array<{
-      id: WorkspaceTab;
-      label: string;
-      icon: typeof Globe;
-      count?: number;
-    }>;
-  }> = [
-    {
-      label: tr.navGroups.overview,
-      items: [{ id: 'home', label: tr.nav.home, icon: Home }],
-    },
-    {
-      label: tr.navGroups.intelligence,
-      items: [
-        { id: 'jobs', label: tr.nav.jobs, icon: Globe },
-        { id: 'companies', label: tr.nav.companies, icon: Database },
-        { id: 'hidden', label: tr.nav.hidden, icon: Radar },
-        { id: 'verify', label: tr.nav.verify, icon: ShieldCheck },
-      ],
-    },
-    {
-      label: tr.navGroups.preparation,
-      items: [
-        { id: 'cv', label: tr.nav.cv, icon: FileText },
-        { id: 'ats', label: tr.nav.ats, icon: FileCheck2 },
-        { id: 'matching', label: tr.nav.matching, icon: SlidersHorizontal },
-      ],
-    },
-    {
-      label: tr.navGroups.execution,
-      items: [
-        { id: 'career', label: tr.nav.career, icon: Briefcase, count: trackedCount },
-        { id: 'watchlist', label: tr.nav.watchlist, icon: Bell, count: alertCount },
-      ],
-    },
-    {
-      label: tr.navGroups.network,
-      items: networkItems,
-    },
-  ];
-
-  const handleNav = (id: WorkspaceTab) => {
-    onSelectTab(id);
+  const handleNav = (id: WorkspaceTab, subTab?: 'tracker' | 'interview' | 'mobility') => {
+    onSelectTab(id, subTab);
     onCloseMobile();
   };
 
@@ -142,53 +172,102 @@ export function Sidebar({
         </button>
       </div>
 
-      {/* Navigation Modules */}
-      <nav className="flex-1 overflow-y-auto px-3.5 py-5 space-y-5" aria-label="Primary modules">
-        {groups.map((group) => (
-          <div key={group.label}>
-            <div className="px-3 mb-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[#7C899C]">
-              {group.label}
-            </div>
-            <ul className="space-y-0.5">
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeTab === item.id;
-                return (
-                  <li key={item.id}>
-                    <button
-                      type="button"
-                      onClick={() => handleNav(item.id)}
-                      className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 text-sm rounded-[12px] transition-all whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
-                        isActive
-                          ? 'bg-[#EEF4FF] text-[#1D4ED8] font-semibold border border-[#DCE7FF]'
-                          : 'text-[#4A5568] hover:bg-[#F6F9FE] hover:text-[#0B1220] font-medium border border-transparent'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <Icon
-                          className={`w-4 h-4 shrink-0 ${
-                            isActive ? 'text-[#2563EB]' : 'text-[#7C899C]'
-                          }`}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate">{item.label}</span>
-                      </span>
-                      {typeof item.count === 'number' && item.count > 0 && (
+      {/* 4 Core Modules + Compact Workspace Utilities */}
+      <nav className="flex-1 overflow-y-auto px-3.5 py-5 space-y-6" aria-label="Primary modules">
+        <div>
+          <div className="px-3 mb-2 text-[11px] font-bold uppercase tracking-[0.08em] text-[#7C899C]">
+            {isFr ? 'Modules essentiels' : 'Core Modules'}
+          </div>
+          <ul className="space-y-1">
+            {coreModules.map((mod) => {
+              const Icon = mod.icon;
+              const isActive = activeCore === mod.key;
+              return (
+                <li key={mod.key}>
+                  <button
+                    type="button"
+                    onClick={() => handleNav(mod.tab, mod.subTab)}
+                    className={`w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-[12px] transition-all cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                      isActive
+                        ? 'bg-[#EEF4FF] text-[#1D4ED8] border border-[#DCE7FF]'
+                        : 'text-[#0B1220] hover:bg-[#F6F9FE] border border-transparent'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          isActive ? 'text-[#2563EB]' : 'text-[#7C899C]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="min-w-0">
                         <span
-                          className={`font-mono text-xs tabular-nums shrink-0 ${
-                            isActive ? 'text-[#1D4ED8] font-semibold' : 'text-[#7C899C]'
+                          className={`block text-sm truncate ${
+                            isActive ? 'font-bold text-[#1D4ED8]' : 'font-semibold text-[#0B1220]'
                           }`}
                         >
-                          {item.count}
+                          {mod.label}
                         </span>
-                      )}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+                        <span className="block text-[11px] text-[#7C899C] truncate">
+                          {mod.subtitle}
+                        </span>
+                      </span>
+                    </span>
+                    {typeof mod.count === 'number' && mod.count > 0 && (
+                      <span
+                        className={`font-mono text-xs tabular-nums shrink-0 ${
+                          isActive ? 'text-[#1D4ED8] font-semibold' : 'text-[#7C899C]'
+                        }`}
+                      >
+                        {mod.count}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+
+        <div className="pt-4 border-t border-[#E4E9F2]">
+          <div className="px-3 mb-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[#7C899C]">
+            {isFr ? 'Espace & Gestion' : 'Workspace'}
           </div>
-        ))}
+          <ul className="space-y-0.5">
+            {utilityItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => handleNav(item.id)}
+                    className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 text-sm rounded-[10px] transition-all whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+                      isActive
+                        ? 'bg-[#EEF4FF] text-[#1D4ED8] font-semibold border border-[#DCE7FF]'
+                        : 'text-[#4A5568] hover:bg-[#F6F9FE] hover:text-[#0B1220] font-medium border border-transparent'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon
+                        className={`w-4 h-4 shrink-0 ${
+                          isActive ? 'text-[#2563EB]' : 'text-[#7C899C]'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {typeof item.count === 'number' && item.count > 0 && (
+                      <span className="font-mono text-xs tabular-nums text-[#7C899C] shrink-0">
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       </nav>
 
       {/* Account, PWA Install & 6-Language Switcher */}
@@ -275,18 +354,35 @@ export function Sidebar({
 
 export function TopHeader({
   activeTab,
+  careerSubTab,
   lang,
   onOpenMobile,
   primaryActionLabel,
   onPrimaryAction,
 }: {
   activeTab: WorkspaceTab;
+  careerSubTab?: 'tracker' | 'interview' | 'mobility';
   lang: Lang;
   onOpenMobile: () => void;
   primaryActionLabel: string;
   onPrimaryAction: () => void;
 }) {
   const tr = t(lang);
+  const isFr = lang === 'fr';
+  const core = resolveCoreModule(activeTab, careerSubTab);
+
+  const moduleTitle =
+    core === 'candiboost'
+      ? 'Candiboost'
+      : core === 'cv_boost'
+        ? 'CV Boost'
+        : core === 'job_board'
+          ? 'Job Board'
+          : core === 'entretien'
+            ? isFr
+              ? 'Entretien'
+              : 'Interview Coach'
+            : tr.nav[activeTab];
 
   return (
     <header className="h-14 sm:h-16 bg-white/95 backdrop-blur-md border-b border-[#E4E9F2] px-4 sm:px-8 flex items-center justify-between gap-4 sm:gap-6 sticky top-0 z-30">
@@ -313,9 +409,7 @@ export function TopHeader({
           <span className="text-[#CBD5E1] shrink-0" aria-hidden="true">
             /
           </span>
-          <span className="font-semibold text-[#0B1220] truncate">
-            {tr.nav[activeTab]}
-          </span>
+          <span className="font-semibold text-[#0B1220] truncate">{moduleTitle}</span>
         </div>
       </div>
 
@@ -331,27 +425,43 @@ export function TopHeader({
 }
 
 /**
- * Native-grade Mobile Bottom Navigation (< lg) designed for thumb reach.
- * Height 56px keeps combined sticky chrome under the 15% mobile viewport cap.
+ * Mobile Bottom Navigation (< lg) mapped directly to the 4 core modules + Menu.
  */
 export function MobileBottomNav({
   activeTab,
+  careerSubTab,
   onSelectTab,
   onOpenMenu,
   lang,
 }: {
   activeTab: WorkspaceTab;
-  onSelectTab: (tab: WorkspaceTab) => void;
+  careerSubTab?: 'tracker' | 'interview' | 'mobility';
+  onSelectTab: (tab: WorkspaceTab, subTab?: 'tracker' | 'interview' | 'mobility') => void;
   onOpenMenu: () => void;
   lang: Lang;
 }) {
   const tr = t(lang);
-  const items: Array<{ id: WorkspaceTab | 'menu'; label: string; icon: typeof Globe }> = [
-    { id: 'home', label: tr.mobileNav.home, icon: Home },
-    { id: 'jobs', label: tr.mobileNav.jobs, icon: Globe },
-    { id: 'hidden', label: tr.mobileNav.hidden, icon: Radar },
-    { id: 'career', label: tr.mobileNav.career, icon: Briefcase },
-    { id: 'menu', label: tr.common.all, icon: Menu },
+  const isFr = lang === 'fr';
+  const activeCore = resolveCoreModule(activeTab, careerSubTab);
+
+  const items: Array<{
+    key: CoreModuleId | 'menu';
+    tab?: WorkspaceTab;
+    subTab?: 'tracker' | 'interview' | 'mobility';
+    label: string;
+    icon: typeof Radar;
+  }> = [
+    { key: 'candiboost', tab: 'matching', label: 'Candiboost', icon: Radar },
+    { key: 'cv_boost', tab: 'cv', label: 'CV Boost', icon: FileText },
+    { key: 'job_board', tab: 'jobs', label: 'Job Board', icon: Briefcase },
+    {
+      key: 'entretien',
+      tab: 'career',
+      subTab: 'interview',
+      label: isFr ? 'Entretien' : 'Interview',
+      icon: Mic,
+    },
+    { key: 'menu', label: tr.common.all, icon: Menu },
   ];
 
   return (
@@ -361,24 +471,31 @@ export function MobileBottomNav({
     >
       {items.map((item) => {
         const Icon = item.icon;
-        const isActive = item.id !== 'menu' && activeTab === item.id;
+        const isActive = item.key !== 'menu' && activeCore === item.key;
         return (
           <button
-            key={item.id}
+            key={item.key}
             type="button"
-            onClick={() => (item.id === 'menu' ? onOpenMenu() : onSelectTab(item.id))}
+            onClick={() =>
+              item.key === 'menu'
+                ? onOpenMenu()
+                : item.tab && onSelectTab(item.tab, item.subTab)
+            }
             className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-              isActive ? 'text-[#2563EB] bg-[#EEF4FF]/60 font-semibold' : 'text-[#4A5568] hover:text-[#0B1220]'
+              isActive
+                ? 'text-[#2563EB] bg-[#EEF4FF]/60 font-semibold'
+                : 'text-[#4A5568] hover:text-[#0B1220]'
             }`}
           >
             <Icon
               className={`w-4 h-4 ${isActive ? 'text-[#2563EB]' : 'text-[#7C899C]'}`}
               aria-hidden="true"
             />
-            <span className="truncate max-w-[64px]">{item.label}</span>
+            <span className="truncate max-w-[68px]">{item.label}</span>
           </button>
         );
       })}
     </nav>
   );
 }
+

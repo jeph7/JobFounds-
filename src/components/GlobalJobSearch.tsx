@@ -567,16 +567,20 @@ export function GlobalJobSearch({
         <div className="absolute inset-0 bg-gradient-to-r from-[#06132F]/95 via-[#06132F]/88 to-[#102B52]/80" />
 
         <div className="relative p-6 sm:p-8 space-y-5">
-          <div className="max-w-3xl space-y-2">
+          <div className="max-w-3xl space-y-1.5">
             <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white tracking-tight">
               {L(
                 lang,
-                'Moteur mondial de recherche et de vérification d’emplois',
-                'Global Job Search & Offer Intelligence Engine'
+                'Job Board — Offres vérifiées en direct',
+                'Job Board — Verified Live Openings'
               )}
             </h1>
             <p className="text-sm text-jf-sky leading-relaxed">
-              {tr.slogan}
+              {L(
+                lang,
+                'Trouve le meilleur job. Sans stress. Recherche mondiale d’offres réelles et candidatures directes vérifiées.',
+                'Find the best job. Stress-free. Global verified job openings and direct applications.'
+              )}
             </p>
           </div>
 

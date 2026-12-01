@@ -58,7 +58,10 @@ import {
   submitRealApplication,
   verifyResendDomainStatus,
 } from './serverApplicationEngine.ts';
-import { requirePremiumPlan, requireStarterPlan } from './serverBillingEngine.ts';
+import {
+  getUserEntitlements,
+  requirePremiumPlan,
+} from './serverBillingEngine.ts';
 import { monitorCompanyCareerPage } from './serverCareerMonitor.ts';
 import {
   classifyRecruiterEmailReply,
@@ -1374,9 +1377,39 @@ export function createIntelligenceRouter() {
   router.post(
     '/applications/submit',
     requireFirebaseAuth,
-    requireStarterPlan('envoi de candidatures'),
     applicationSubmitLimiter,
     async (req: AuthedRequest, res) => {
+      const entitlements = getUserEntitlements(req.authUser);
+      const q = entitlements.quotas;
+      if (!entitlements.canSearchAndApply) {
+        res.status(403).json({
+          error:
+            'Abonnement Professionnel (19,99 $ / mois) ou Premium (39,99 $ / mois) requis pour envoyer des candidatures.',
+          code: 'STARTER_REQUIRED',
+          requiredPlan: 'candidate_starter',
+          currentPlan: entitlements.effectivePlanId,
+          subscriptionStatus: entitlements.subscriptionStatus,
+          feature: 'envoi de candidatures',
+        });
+        return;
+      }
+      if (
+        !entitlements.isAdmin &&
+        q &&
+        q.monthlyManualLimit >= 0 &&
+        q.usedManualThisMonth >= q.monthlyManualLimit
+      ) {
+        res.status(403).json({
+          error: `Monthly application quota reached (${q.usedManualThisMonth}/${q.monthlyManualLimit}). Upgrade your plan to continue applying.`,
+          code: 'QUOTA_EXCEEDED',
+          used: q.usedManualThisMonth,
+          limit: q.monthlyManualLimit,
+          remaining: 0,
+          planId: entitlements.effectivePlanId,
+        });
+        return;
+      }
+
       const parsed = ApplicationSubmitSchema.safeParse(req.body ?? {});
       if (!parsed.success) {
         res.status(400).json({
@@ -1386,6 +1419,7 @@ export function createIntelligenceRouter() {
         });
         return;
       }
+
       try {
         const result = await submitRealApplication({
           userId: req.authUser!.uid,
@@ -1410,6 +1444,7 @@ export function createIntelligenceRouter() {
           cvVersionName: parsed.data.cvVersionName,
           attachments: parsed.data.attachments,
           explicitAuthorization: parsed.data.explicitAuthorization,
+          submissionSource: 'manual',
         });
 
         writeAuditLog({
@@ -1432,7 +1467,11 @@ export function createIntelligenceRouter() {
           ipAddress: extractClientIp(req),
         });
 
-        res.json(result);
+        const updatedEntitlements = getUserEntitlements(req.authUser);
+        res.json({
+          ...result,
+          quotas: updatedEntitlements.quotas,
+        });
       } catch (err) {
         if (err instanceof DuplicateApplicationError) {
           res.status(409).json({

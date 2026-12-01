@@ -4,10 +4,17 @@ import {
   type BillingPlanId,
   type BillingSubscriptionRecord,
   type BillingSubscriptionStatus,
+  type PlanQuotaConfigRecord,
+  countUserApplicationsInCurrentMonth,
+  countUserInterviewsInCurrentMonth,
+  getAllPlanQuotaConfigs,
   getBillingSubscription,
   getBillingSubscriptionByCustomerId,
   getBillingSubscriptionBySubscriptionId,
+  getPlanQuotaConfig,
   normalizeBillingPlanId,
+  normalizeQuotaPlanId,
+  updatePlanQuotaConfig,
   upsertBillingSubscription,
   writeAuditLog,
 } from './serverEngineDb.ts';
@@ -16,6 +23,7 @@ import {
   type VerifiedAuthUser,
   createRateLimiter,
   isAdminAuthUser,
+  requireAdminAuth,
   requireFirebaseAuth,
 } from './serverSecurity.ts';
 import { getResendFromEmail } from './serverApplicationEngine.ts';
@@ -31,9 +39,9 @@ function escapeHtmlBasic(str: string): string {
 }
 
 function getPlanDisplayName(planId: BillingPlanId): string {
-  if (planId === 'candidate_premium') return 'Plan Premium (25 $ / mois)';
-  if (planId === 'candidate_starter') return 'Plan Starter (10 $ / mois)';
-  return 'Accès gratuit';
+  if (planId === 'candidate_premium') return 'Plan Premium (39,99 $ / mois)';
+  if (planId === 'candidate_starter') return 'Plan Professionnel (19,99 $ / mois)';
+  return 'Plan Gratuit';
 }
 
 async function sendBillingLifecycleEmail(params: {
@@ -112,6 +120,21 @@ export interface BillingPlanView {
   recommended?: boolean;
 }
 
+export interface UserQuotaSnapshot {
+  planId: BillingPlanId;
+  monthlyManualLimit: number; // -1 = unlimited
+  monthlyAutoLimit: number; // 0 = disabled, -1 = unlimited
+  monthlyInterviewLimit: number; // -1 = unlimited
+  usedManualThisMonth: number;
+  usedAutoThisMonth: number;
+  usedTotalThisMonth: number;
+  remainingManual: number | null; // null = unlimited
+  remainingAuto: number | null; // null = unlimited
+  usedInterviewsThisMonth: number;
+  remainingInterviews: number | null; // null = unlimited
+  config: PlanQuotaConfigRecord;
+}
+
 export interface UserEntitlements {
   effectivePlanId: BillingPlanId;
   subscriptionStatus: BillingSubscriptionStatus;
@@ -128,6 +151,7 @@ export interface UserEntitlements {
   canUseAdvancedMatching: boolean;
   canUseAutoApply: boolean;
   canUseAdvancedTracking: boolean;
+  quotas?: UserQuotaSnapshot;
 }
 
 function getStripeSecretKey(): string {
@@ -187,9 +211,66 @@ function isSubscriptionExpired(sub: BillingSubscriptionRecord): boolean {
   return Date.now() > endMs + 24 * 60 * 60_000;
 }
 
+export function buildUserQuotaSnapshot(
+  uid: string | null | undefined,
+  effectivePlanId: BillingPlanId,
+  isAdmin: boolean
+): UserQuotaSnapshot {
+  const config = getPlanQuotaConfig(effectivePlanId);
+  const usage = uid
+    ? countUserApplicationsInCurrentMonth(uid)
+    : { total: 0, manual: 0, auto: 0 };
+  const interviewsUsed = uid ? countUserInterviewsInCurrentMonth(uid) : 0;
+
+  if (isAdmin) {
+    return {
+      planId: effectivePlanId,
+      monthlyManualLimit: -1,
+      monthlyAutoLimit: -1,
+      monthlyInterviewLimit: -1,
+      usedManualThisMonth: usage.manual,
+      usedAutoThisMonth: usage.auto,
+      usedTotalThisMonth: usage.total,
+      remainingManual: null,
+      remainingAuto: null,
+      usedInterviewsThisMonth: interviewsUsed,
+      remainingInterviews: null,
+      config,
+    };
+  }
+
+  const remainingManual =
+    config.monthlyManualApplications < 0
+      ? null
+      : Math.max(0, config.monthlyManualApplications - usage.manual);
+  const remainingAuto =
+    config.monthlyAutoApplications < 0
+      ? null
+      : Math.max(0, config.monthlyAutoApplications - usage.auto);
+  const remainingInterviews =
+    config.monthlyInterviewSimulations < 0
+      ? null
+      : Math.max(0, config.monthlyInterviewSimulations - interviewsUsed);
+
+  return {
+    planId: effectivePlanId,
+    monthlyManualLimit: config.monthlyManualApplications,
+    monthlyAutoLimit: config.monthlyAutoApplications,
+    monthlyInterviewLimit: config.monthlyInterviewSimulations,
+    usedManualThisMonth: usage.manual,
+    usedAutoThisMonth: usage.auto,
+    usedTotalThisMonth: usage.total,
+    remainingManual,
+    remainingAuto,
+    usedInterviewsThisMonth: interviewsUsed,
+    remainingInterviews,
+    config,
+  };
+}
+
 /**
  * Server-side authoritative entitlement resolver.
- * Never trusts client-supplied plan flags — evaluates SQLite Stripe subscription state + admin RBAC.
+ * Never trusts client-supplied plan flags — evaluates SQLite Stripe subscription state + admin RBAC + admin-configured quotas.
  */
 export function getUserEntitlements(authUser?: VerifiedAuthUser | null): UserEntitlements {
   const stripeProdActive = isStripeBillingConfigured();
@@ -211,6 +292,7 @@ export function getUserEntitlements(authUser?: VerifiedAuthUser | null): UserEnt
       canUseAdvancedMatching: false,
       canUseAutoApply: false,
       canUseAdvancedTracking: false,
+      quotas: buildUserQuotaSnapshot(null, 'free', false),
     };
   }
 
@@ -231,6 +313,7 @@ export function getUserEntitlements(authUser?: VerifiedAuthUser | null): UserEnt
       canUseAdvancedMatching: true,
       canUseAutoApply: true,
       canUseAdvancedTracking: true,
+      quotas: buildUserQuotaSnapshot(authUser.uid, 'candidate_premium', true),
     };
   }
 
@@ -242,13 +325,18 @@ export function getUserEntitlements(authUser?: VerifiedAuthUser | null): UserEnt
   const effectivePlanId: BillingPlanId = isActiveStatus && sub ? sub.planId : 'free';
   const isPremium = effectivePlanId === 'candidate_premium';
   const isStarterPaid = effectivePlanId === 'candidate_starter';
-  // Starter capabilities are available to active Starter/Premium subscribers, and during pre-Stripe rollout
-  // to authenticated users who don't have a past_due/canceled status, while Premium features ALWAYS require
-  // an active candidate_premium subscription (or admin).
+  const quotaSnapshot = buildUserQuotaSnapshot(authUser.uid, effectivePlanId, false);
+  const isPastDue = subStatus === 'past_due';
   const isStarterOrAbove =
     isPremium ||
     isStarterPaid ||
-    (!stripeProdActive && subStatus !== 'past_due' && subStatus !== 'canceled');
+    (!stripeProdActive && !isPastDue && subStatus !== 'canceled');
+
+  // Free users can always import/edit their own CV (standard template) and submit manual
+  // applications up to their admin-configurable monthly quota (unless past_due or quota is 0).
+  const canImportAndEditCv = !isPastDue;
+  const canSearchAndApply =
+    isStarterOrAbove || (!isPastDue && quotaSnapshot.config.monthlyManualApplications !== 0);
 
   return {
     effectivePlanId,
@@ -257,20 +345,21 @@ export function getUserEntitlements(authUser?: VerifiedAuthUser | null): UserEnt
     isStripeProductionActive: stripeProdActive,
     isStarterOrAbove,
     isPremium,
-    canSearchAndApply: isStarterOrAbove,
-    canImportAndEditCv: isStarterOrAbove,
-    canUseProCvTemplates: isPremium,
-    canGenerateCoverLetters: isPremium,
-    canOptimizeCv: isPremium,
+    canSearchAndApply,
+    canImportAndEditCv,
+    canUseProCvTemplates: isPremium && quotaSnapshot.config.allowProCvTemplates,
+    canGenerateCoverLetters: isPremium && quotaSnapshot.config.allowCvBoostAdvanced,
+    canOptimizeCv: isPremium && quotaSnapshot.config.allowCvBoostAdvanced,
     canRunDeepProfileAnalysis: isPremium,
-    canUseAdvancedMatching: isPremium,
-    canUseAutoApply: isPremium,
+    canUseAdvancedMatching: isPremium && quotaSnapshot.config.allowCandiboostAdvanced,
+    canUseAutoApply: isPremium && quotaSnapshot.config.allowAutoApply,
     canUseAdvancedTracking: isPremium,
+    quotas: quotaSnapshot,
   };
 }
 
 /**
- * Express middleware enforcing server-side Plan Premium (25 $ / mois) entitlement.
+ * Express middleware enforcing server-side Plan Premium (39,99 $ / mois) entitlement.
  * Must be placed after attachFirebaseAuth (or requireFirebaseAuth).
  */
 export function requirePremiumPlan(featureLabel = 'fonctionnalité Premium'): express.RequestHandler {
@@ -285,7 +374,7 @@ export function requirePremiumPlan(featureLabel = 'fonctionnalité Premium'): ex
     const entitlements = getUserEntitlements(req.authUser);
     if (!entitlements.isPremium) {
       res.status(403).json({
-        error: `Accès réservé au Plan Premium (25 $ / mois) : ${featureLabel}. Passez au Plan Premium dans Mon compte pour débloquer cette fonctionnalité.`,
+        error: `Accès réservé au Plan Premium (39,99 $ / mois) : ${featureLabel}. Passez au Plan Premium dans Mon compte pour débloquer cette fonctionnalité.`,
         code: 'PREMIUM_REQUIRED',
         requiredPlan: 'candidate_premium',
         currentPlan: entitlements.effectivePlanId,
@@ -298,7 +387,7 @@ export function requirePremiumPlan(featureLabel = 'fonctionnalité Premium'): ex
   };
 }
 
-export function requireStarterPlan(featureLabel = 'fonctionnalité Starter'): express.RequestHandler {
+export function requireStarterPlan(featureLabel = 'fonctionnalité Professionnel'): express.RequestHandler {
   return (req: AuthedRequest, res, next) => {
     if (!req.authUser?.uid) {
       res.status(401).json({
@@ -310,7 +399,7 @@ export function requireStarterPlan(featureLabel = 'fonctionnalité Starter'): ex
     const entitlements = getUserEntitlements(req.authUser);
     if (!entitlements.isStarterOrAbove) {
       res.status(403).json({
-        error: `Abonnement Starter (10 $ / mois) ou Premium (25 $ / mois) requis pour : ${featureLabel}.`,
+        error: `Abonnement Professionnel (19,99 $ / mois) ou Premium (39,99 $ / mois) requis pour : ${featureLabel}.`,
         code: 'STARTER_REQUIRED',
         requiredPlan: 'candidate_starter',
         currentPlan: entitlements.effectivePlanId,
@@ -353,79 +442,75 @@ export function getBillingCatalog(): BillingPlanView[] {
       id: 'candidate_starter',
       audience: 'candidate',
       configured: hasSecret && Boolean(getPlanPriceId('candidate_starter')),
-      priceMonthlyUsd: 10,
-      priceLabelFr: '10 $ / mois',
-      priceLabelEn: '$10 / month',
-      nameFr: 'Plan Starter',
-      nameEn: 'Starter Plan',
+      priceMonthlyUsd: 19.99,
+      priceLabelFr: '19,99 $ / mois',
+      priceLabelEn: '$19.99 / month',
+      nameFr: 'Plan Professionnel',
+      nameEn: 'Professional Plan',
       descriptionFr:
-        'L’essentiel pour rechercher des offres réelles, importer et mettre à jour votre CV et envoyer vos candidatures.',
+        'Pour accélérer vos candidatures manuelles avec un quota étendu, un suivi structuré et un accès complet au Job Board et à la préparation d’entretien.',
       descriptionEn:
-        'Essential tools to search real job openings, import and update your CV, and submit applications.',
+        'Accelerate manual applications with an expanded monthly quota, structured tracking, full Job Board access, and interview preparation.',
       featuresFr: [
-        'Rechercher et consulter les offres d’emploi',
-        'Envoyer des candidatures aux offres disponibles',
-        'Importer son CV (PDF, Word .docx ou texte)',
-        'Modifier et actualiser son CV',
-        'Compléter son profil professionnel',
-        'Recevoir des notifications sur ses candidatures',
+        'Quota mensuel étendu de candidatures manuelles vérifiées',
+        'Recherche internationale d’offres vérifiées et suivi complet',
+        'Importation, édition et mise à jour illimitée de votre CV (PDF, DOCX, texte)',
+        'Préparation et simulations d’entretien avec rapport d’évaluation',
+        'Veille des entreprises qui recrutent réellement',
+        'Notifications en direct sur l’avancement de vos candidatures',
       ],
       featuresEn: [
-        'Search and browse live job offers',
-        'Submit applications to available openings',
-        'Import your CV (PDF, Word .docx, or text)',
-        'Edit and update your CV anytime',
-        'Complete your professional profile',
-        'Receive notifications about your applications',
+        'Expanded monthly manual application quota',
+        'Verified international job search and full application tracking',
+        'Unlimited CV import, editing, and updates (PDF, DOCX, text)',
+        'Interview coaching & simulations with structured evaluation reports',
+        'Active hiring company monitoring & career page signals',
+        'Live notifications on your application progress',
       ],
       limitationsFr: [
-        'Aucun accès aux modèles de CV professionnels JOBFOUNDS',
-        'Aucun accès à la création de lettres de motivation',
-        'Aucun accès aux fonctionnalités Premium (matching avancé, analyse approfondie, candidatures automatiques)',
+        'Aucun accès aux modèles de CV professionnels avancés JOBFOUNDS',
+        'Aucun accès à l’optimisation ATS avancée ni aux lettres automatiques',
+        'Aucun accès aux candidatures automatiques (Auto-Apply)',
       ],
       limitationsEn: [
-        'No access to JOBFOUNDS professional CV templates',
-        'No access to automatic cover letter creation',
-        'No access to Premium features (advanced matching, deep analysis, automatic applications)',
+        'No access to JOBFOUNDS Pro CV templates',
+        'No access to advanced ATS optimization or automated cover letters',
+        'No access to automatic applications (Auto-Apply)',
       ],
     },
     {
       id: 'candidate_premium',
       audience: 'candidate',
       configured: hasSecret && Boolean(getPlanPriceId('candidate_premium')),
-      priceMonthlyUsd: 25,
-      priceLabelFr: '25 $ / mois',
-      priceLabelEn: '$25 / month',
+      priceMonthlyUsd: 39.99,
+      priceLabelFr: '39,99 $ / mois',
+      priceLabelEn: '$39.99 / month',
       nameFr: 'Plan Premium',
       nameEn: 'Premium Plan',
       recommended: true,
       descriptionFr:
-        'Accès complet à toutes les fonctionnalités candidates JOBFOUNDS : modèles pro, lettres automatiques, analyse approfondie et candidatures automatiques.',
+        'Toute la puissance JOBFOUNDS : Candiboost complet, CV Boost Pro + ATS, lettres ciblées, simulations d’entretien étendues et Auto-Apply encadré.',
       descriptionEn:
-        'Full access to all JOBFOUNDS candidate features: pro templates, tailored cover letters, deep analysis, and automatic applications.',
+        'Full JOBFOUNDS suite: full Candiboost intelligence, Pro CV Boost + ATS optimization, tailored cover letters, expanded interview coaching, and controlled Auto-Apply.',
       featuresFr: [
-        'Toutes les fonctionnalités du Plan Starter incluses',
-        'Accès à tous les modèles professionnels de CV JOBFOUNDS',
-        'Création et personnalisation avancée de CV',
-        'Création automatique de lettres de motivation adaptées aux offres',
-        'Optimisation du CV selon les exigences des recruteurs',
-        'Analyse approfondie du profil professionnel et audit ATS',
-        'Matching avancé sur 9 critères avec les offres d’emploi',
-        'Candidatures automatiques selon vos préférences et critères',
+        'Toutes les fonctionnalités du Plan Professionnel incluses',
+        'Modèles de CV professionnels JOBFOUNDS & optimisation ATS complète',
+        'Adaptation ciblée du CV et lettres de motivation sur mesure par offre',
+        'Candiboost avancé : matching 9 critères & détection d’opportunités cachées',
+        'Auto-Apply intelligent avec contrôle strict, anti-doublon et quota mensuel',
+        'Simulations d’entretien étendues (vocal & écrit) avec historique complet',
         'Suivi avancé des candidatures et synchronisation des réponses recruteurs',
-        'Accès à toutes les fonctionnalités Premium disponibles',
+        'Accès complet à toutes les fonctionnalités Premium JOBFOUNDS',
       ],
       featuresEn: [
-        'All Starter Plan features included',
-        'Access to all JOBFOUNDS professional CV templates',
-        'Advanced CV creation and customization',
-        'Automatic tailored cover letters for each job',
-        'CV optimization aligned with recruiter requirements',
-        'Deep professional profile analysis & ATS audit',
-        'Advanced 9-criteria job matching',
-        'Automatic applications based on your preferences and criteria',
+        'All Professional Plan features included',
+        'JOBFOUNDS Pro CV templates & full ATS optimization',
+        'Role-tailored CVs and custom cover letters for each opening',
+        'Advanced Candiboost: 9-criteria matching & hidden opportunity detection',
+        'Controlled Auto-Apply with deduplication and monthly quota governance',
+        'Expanded voice & interactive interview simulations with progress history',
         'Advanced application tracking and recruiter reply sync',
-        'Access to all available Premium features',
+        'Full access to all JOBFOUNDS Premium modules',
       ],
     },
   ];
@@ -718,6 +803,60 @@ export function createBillingRouter(): express.Router {
         currentPeriodEnd: null,
         updatedAt: '',
       },
+    });
+  });
+
+  // Live authenticated quota snapshot
+  router.get('/quotas', billingLimiter, requireFirebaseAuth, (req: AuthedRequest, res) => {
+    const entitlements = getUserEntitlements(req.authUser);
+    res.json({
+      effectivePlanId: entitlements.effectivePlanId,
+      isAdmin: entitlements.isAdmin,
+      quotas: entitlements.quotas,
+    });
+  });
+
+  // Admin: read all configurable plan quotas
+  router.get('/admin/quotas', billingLimiter, requireAdminAuth, (_req: AuthedRequest, res) => {
+    res.json({
+      plans: getAllPlanQuotaConfigs(),
+    });
+  });
+
+  // Admin: update configurable plan quota without code changes
+  router.put('/admin/quotas/:planId', billingLimiter, requireAdminAuth, (req: AuthedRequest, res) => {
+    const rawPlanId = String(req.params.planId || '').trim().toLowerCase();
+    if (!['free', 'candidate_starter', 'candidate_premium'].includes(rawPlanId)) {
+      res.status(400).json({ error: 'Invalid planId. Allowed: free, candidate_starter, candidate_premium.' });
+      return;
+    }
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const planId = normalizeQuotaPlanId(rawPlanId);
+    const updated = updatePlanQuotaConfig(
+      planId,
+      {
+        monthlyManualApplications:
+          body.monthlyManualApplications !== undefined ? Number(body.monthlyManualApplications) : undefined,
+        monthlyAutoApplications:
+          body.monthlyAutoApplications !== undefined ? Number(body.monthlyAutoApplications) : undefined,
+        monthlyInterviewSimulations:
+          body.monthlyInterviewSimulations !== undefined
+            ? Number(body.monthlyInterviewSimulations)
+            : undefined,
+        allowProCvTemplates:
+          typeof body.allowProCvTemplates === 'boolean' ? body.allowProCvTemplates : undefined,
+        allowCvBoostAdvanced:
+          typeof body.allowCvBoostAdvanced === 'boolean' ? body.allowCvBoostAdvanced : undefined,
+        allowCandiboostAdvanced:
+          typeof body.allowCandiboostAdvanced === 'boolean' ? body.allowCandiboostAdvanced : undefined,
+        allowAutoApply:
+          typeof body.allowAutoApply === 'boolean' ? body.allowAutoApply : undefined,
+      },
+      req.authUser?.email || req.authUser?.uid || 'admin'
+    );
+    res.json({
+      plan: updated,
+      plans: getAllPlanQuotaConfigs(),
     });
   });
 
