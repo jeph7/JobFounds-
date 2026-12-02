@@ -274,10 +274,14 @@ export type CvTemplateId =
 export type CvFontFamily = 'sans' | 'serif' | 'mono';
 export type CvLayoutMode = 'single' | 'sidebar' | 'split';
 
+export type CvApplicationStatus = 'draft' | 'sent' | 'interview' | 'offer' | 'rejected';
+
 export interface CvDocument {
   id: string;
   versionName: string;
+  createdAt?: string;
   updatedAt: string;
+  applicationStatus?: CvApplicationStatus;
   template: CvTemplateId;
   accentColor?: string;
   fontFamily?: CvFontFamily;

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowUpRight,
   BarChart3,
   Briefcase,
@@ -11,6 +12,7 @@ import {
   Copy,
   Crown,
   FileCheck2,
+  FileText,
   Globe2,
   Info,
   Loader2,
@@ -24,7 +26,10 @@ import {
   RotateCcw,
   Send,
   ShieldCheck,
+  Target,
   Trash2,
+  TrendingUp,
+  Trophy,
   Unlink,
 } from 'lucide-react';
 import {
@@ -115,6 +120,7 @@ interface CareerHubProps {
   focusedModule?: 'interview' | 'tracker';
   entitlements?: BillingEntitlements | null;
   onUpgradePlan?: () => void;
+  onOpenCvStudio?: () => void;
 }
 
 const CRM_STAGES: ApplicationStage[] = [
@@ -178,6 +184,7 @@ export function CareerHub({
   focusedModule,
   entitlements,
   onUpgradePlan,
+  onOpenCvStudio,
 }: CareerHubProps) {
   const tr = t(lang);
   const canUseAdvancedTracking = entitlements ? entitlements.canUseAdvancedTracking : false;
@@ -322,7 +329,12 @@ export function CareerHub({
     }
   }, [signedIn, applications.length]);
 
-  // Interview Tab Mode: Live Voice Coach, Text Simulator, or Structured Prep Brief
+  // Interview Tab Mode: Hub-first ("Mes entretiens") -> Practice (Live Voice, Text Simulator, Prep Brief)
+  const [interviewView, setInterviewView] = useState<'hub' | 'practice'>('hub');
+  const [selectedInterviewCvId, setSelectedInterviewCvId] = useState<string>(
+    () => cvVersions.find((c) => c.fullName || c.headline || c.skills?.length)?.id ?? ''
+  );
+  const [cvPickerOpen, setCvPickerOpen] = useState(false);
   const [interviewMode, setInterviewMode] = useState<'voice' | 'simulator' | 'brief'>('voice');
   const [intRole, setIntRole] = useState(applications[0]?.role ?? profile.currentTitle);
   const [intCompany, setIntCompany] = useState(applications[0]?.company ?? '');
@@ -332,6 +344,48 @@ export function CareerHub({
   const [reportGenerating, setReportGenerating] = useState(false);
   const [interviewHistory, setInterviewHistory] = useState<InterviewSessionRecord[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
+
+  const selectedInterviewCv = useMemo(
+    () => cvVersions.find((c) => c.id === selectedInterviewCvId) ?? null,
+    [cvVersions, selectedInterviewCvId]
+  );
+
+  const effectiveInterviewDetails = useMemo(() => {
+    const parts: string[] = [];
+    if (intDetails.trim()) parts.push(intDetails.trim());
+    if (selectedInterviewCv) {
+      const cvBits = [
+        selectedInterviewCv.headline ? `CV Headline: ${selectedInterviewCv.headline}` : '',
+        selectedInterviewCv.summary ? `CV Summary: ${selectedInterviewCv.summary}` : '',
+        selectedInterviewCv.skills?.length
+          ? `CV Skills: ${selectedInterviewCv.skills.slice(0, 14).join(', ')}`
+          : '',
+      ].filter(Boolean);
+      if (cvBits.length > 0) parts.push(cvBits.join(' | '));
+    }
+    return parts.join('\n');
+  }, [intDetails, selectedInterviewCv]);
+
+  const interviewStats = useMemo(() => {
+    const total = interviewHistory.length;
+    if (total === 0) {
+      return { total: 0, avgScore: null as number | null, bestScore: null as number | null };
+    }
+    const scores = interviewHistory.map((s) => Number(s.overallScore || 0));
+    const sum = scores.reduce((a, b) => a + b, 0);
+    return {
+      total,
+      avgScore: Math.round(sum / total),
+      bestScore: Math.max(...scores),
+    };
+  }, [interviewHistory]);
+
+  useEffect(() => {
+    if (!cvPickerOpen) return;
+    const close = () => setCvPickerOpen(false);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [cvPickerOpen]);
 
   useEffect(() => {
     if (subTab === 'interview' && signedIn) {
@@ -632,7 +686,7 @@ export function CareerHub({
       const res = await generateInterviewPrep({
         role: intRole,
         company: intCompany,
-        details: intDetails,
+        details: effectiveInterviewDetails,
         profile,
         lang,
       });
@@ -656,7 +710,7 @@ export function CareerHub({
       const res = await simulateInterviewTurn({
         role: intRole,
         company: intCompany,
-        details: intDetails,
+        details: effectiveInterviewDetails,
         profile,
         history: [],
         userAnswer: '',
@@ -696,7 +750,7 @@ export function CareerHub({
       const res = await generateInterviewFinalReport({
         role: intRole || profile.currentTitle || 'Target Role',
         company: intCompany,
-        details: intDetails,
+        details: effectiveInterviewDetails,
         profile,
         transcript: simMessages,
         lang,
@@ -736,7 +790,7 @@ export function CareerHub({
       const res = await simulateInterviewTurn({
         role: intRole,
         company: intCompany,
-        details: intDetails,
+        details: effectiveInterviewDetails,
         profile,
         history: updatedHistory,
         userAnswer: answerText,
@@ -792,7 +846,8 @@ export function CareerHub({
 
   return (
     <div className="space-y-6">
-      {/* Focused Module Header (eliminates redundant cross-module tab clutter) */}
+      {/* Focused Module Header (hidden on Interview tab which has its own dedicated Entraînement header) */}
+      {subTab !== 'interview' && (
       <section className="bg-white border border-jf-border rounded-xl p-6">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="space-y-1">
@@ -891,11 +946,7 @@ export function CareerHub({
               <button
                 type="button"
                 onClick={() => setSubTab('interview')}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
-                  subTab === 'interview'
-                    ? 'bg-jf-navy text-white'
-                    : 'text-jf-dark hover:text-jf-navy'
-                }`}
+                className="px-3 py-1.5 text-xs font-medium rounded-md transition-colors inline-flex items-center gap-1.5 whitespace-nowrap text-jf-dark hover:text-jf-navy cursor-pointer"
               >
                 <MessageSquareText className="w-3.5 h-3.5" />
                 <span>{L(lang, 'Entretiens', 'Interview Coach')}</span>
@@ -916,6 +967,7 @@ export function CareerHub({
           )}
         </div>
       </section>
+      )}
 
       {/* SUB-TAB 1: 10-STATUS RECRUITMENT CRM & RESPONSE TRACKING */}
       {subTab === 'tracker' && (
@@ -1925,19 +1977,295 @@ export function CareerHub({
         </section>
       )}
 
-      {/* SUB-TAB 2: INTERACTIVE INTERVIEW SIMULATOR + PREP BRIEF */}
-      {subTab === 'interview' && (
+      {/* SUB-TAB 2: ENTRAÎNEMENT — MES ENTRETIENS HUB + INTERACTIVE PRACTICE */}
+      {subTab === 'interview' && interviewView === 'hub' && (
+        <div className="space-y-7">
+          {/* Header Row */}
+          <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-5">
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D82AA]">
+                  {lang === 'fr' ? 'ENTRAÎNEMENT' : 'TRAINING'}
+                </p>
+                <h1 className="font-display text-2xl sm:text-[32px] font-bold tracking-tight text-[#14194E]">
+                  {lang === 'fr' ? 'Mes entretiens' : 'My Interviews'}
+                </h1>
+              </div>
+
+              {/* Ajoute ton CV connector pill */}
+              <div className="relative inline-block">
+                <div className="inline-flex items-center gap-2.5 rounded-full bg-white border border-[#E7E8F3] shadow-[0_2px_10px_rgba(20,25,78,0.05)] p-1.5 pr-2">
+                  <span className="w-9 h-9 rounded-full bg-[#EEF0FF] text-[#28307A] inline-flex items-center justify-center shrink-0">
+                    <FileText className="w-4 h-4" />
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (cvVersions.length === 0 && onOpenCvStudio) {
+                        onOpenCvStudio();
+                        return;
+                      }
+                      setCvPickerOpen((prev) => !prev);
+                    }}
+                    className="px-4 py-2 rounded-full bg-[#14194E] hover:bg-[#1D2469] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap max-w-[240px] truncate"
+                  >
+                    {selectedInterviewCv
+                      ? `${selectedInterviewCv.versionName || selectedInterviewCv.headline || 'CV'}`
+                      : lang === 'fr'
+                        ? 'Ajoute ton CV'
+                        : 'Add your CV'}
+                  </button>
+                </div>
+
+                {cvPickerOpen && (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute left-0 top-full mt-2 z-30 w-72 rounded-2xl bg-white border border-[#E2E4F3] shadow-xl p-2 space-y-1"
+                  >
+                    <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#7D82AA]">
+                      {lang === 'fr' ? 'CV lié à tes simulations' : 'CV linked to your practice'}
+                    </div>
+                    {cvVersions.map((cv) => {
+                      const active = selectedInterviewCvId === cv.id;
+                      return (
+                        <button
+                          key={cv.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedInterviewCvId(cv.id);
+                            if (cv.headline && !intRole.trim()) {
+                              setIntRole(cv.headline);
+                            }
+                            setCvPickerOpen(false);
+                          }}
+                          className={`w-full px-3 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#EEF0FF] text-[#14194E] font-semibold'
+                              : 'text-[#353A63] hover:bg-[#F5F6FC]'
+                          }`}
+                        >
+                          <span className="truncate">
+                            {cv.versionName || cv.headline || (lang === 'fr' ? 'CV sans titre' : 'Untitled CV')}
+                          </span>
+                          {active && <Check className="w-3.5 h-3.5 text-[#14194E] shrink-0" />}
+                        </button>
+                      );
+                    })}
+                    {onOpenCvStudio && (
+                      <div className="pt-1 mt-1 border-t border-[#ECEEF8]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCvPickerOpen(false);
+                            onOpenCvStudio();
+                          }}
+                          className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold text-[#14194E] hover:bg-[#EEF0FF] inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>
+                            {lang === 'fr' ? 'Importer ou créer un CV' : 'Import or create a CV'}
+                          </span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setFinalSessionReport(null);
+                setInterviewView('practice');
+              }}
+              className="inline-flex items-center justify-center gap-2 self-start sm:self-auto px-6 py-3.5 rounded-full bg-[#14194E] hover:bg-[#1D2469] active:scale-[0.99] text-white text-sm font-semibold shadow-[0_8px_20px_-8px_rgba(20,25,78,0.55)] transition-all cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-4 h-4 stroke-[2.5]" />
+              <span>{lang === 'fr' ? 'Nouvel entraînement' : 'New practice'}</span>
+            </button>
+          </header>
+
+          {/* 3 Stat Cards in Soft Lavender */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* ENTRETIENS */}
+            <div className="rounded-2xl bg-[#EEF1FF] border border-[#DFE4FF] p-5 sm:p-6 min-h-[156px] flex flex-col justify-between">
+              <div className="w-11 h-11 rounded-2xl bg-white shadow-[0_1px_3px_rgba(20,25,78,0.06)] flex items-center justify-center">
+                <span aria-hidden="true" className="text-[22px] leading-none select-none">
+                  🎯
+                </span>
+              </div>
+              <div className="mt-5 space-y-1">
+                <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#7D82AA]">
+                  {lang === 'fr' ? 'ENTRETIENS' : 'INTERVIEWS'}
+                </div>
+                <div className="text-[32px] font-bold leading-none text-[#14194E] tabular-nums">
+                  {interviewStats.total}
+                </div>
+                <div className="text-xs text-[#7D82AA] pt-0.5">
+                  {lang === 'fr' ? 'tous terminés' : 'all completed'}
+                </div>
+              </div>
+            </div>
+
+            {/* SCORE MOYEN */}
+            <div className="rounded-2xl bg-[#EEF1FF] border border-[#DFE4FF] p-5 sm:p-6 min-h-[156px] flex flex-col justify-between">
+              <div className="w-11 h-11 rounded-2xl bg-white shadow-[0_1px_3px_rgba(20,25,78,0.06)] flex items-center justify-center">
+                <span aria-hidden="true" className="text-[22px] leading-none select-none">
+                  📈
+                </span>
+              </div>
+              <div className="mt-5 space-y-1">
+                <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#7D82AA]">
+                  {lang === 'fr' ? 'SCORE MOYEN' : 'AVERAGE SCORE'}
+                </div>
+                <div className="text-[32px] font-bold leading-none text-[#14194E] tabular-nums">
+                  {interviewStats.avgScore !== null ? `${interviewStats.avgScore}/100` : '—'}
+                </div>
+                <div className="text-xs text-transparent select-none pt-0.5">.</div>
+              </div>
+            </div>
+
+            {/* RECORD */}
+            <div className="rounded-2xl bg-[#EEF1FF] border border-[#DFE4FF] p-5 sm:p-6 min-h-[156px] flex flex-col justify-between">
+              <div className="w-11 h-11 rounded-2xl bg-white shadow-[0_1px_3px_rgba(20,25,78,0.06)] flex items-center justify-center">
+                <span aria-hidden="true" className="text-[22px] leading-none select-none">
+                  🏆
+                </span>
+              </div>
+              <div className="mt-5 space-y-1">
+                <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#7D82AA]">
+                  {lang === 'fr' ? 'RECORD' : 'BEST SCORE'}
+                </div>
+                <div className="text-[32px] font-bold leading-none text-[#14194E] tabular-nums">
+                  {interviewStats.bestScore !== null ? `${interviewStats.bestScore}/100` : '—'}
+                </div>
+                <div className="text-xs text-[#7D82AA] pt-0.5">
+                  {lang === 'fr' ? 'ta meilleure réponse' : 'your best session'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* MES ENTRETIENS List / Empty State */}
+          <section className="space-y-3.5 pt-1">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-[#14194E]" />
+                <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#14194E]">
+                  {lang === 'fr' ? 'MES ENTRETIENS' : 'MY INTERVIEWS'}
+                </h2>
+              </div>
+              {interviewQuotas && (
+                <span className="text-xs text-[#7D82AA] tabular-nums">
+                  {interviewQuotas.monthlyInterviewLimit < 0
+                    ? lang === 'fr'
+                      ? 'Simulations illimitées'
+                      : 'Unlimited simulations'
+                    : `${interviewQuotas.usedInterviewsThisMonth}/${interviewQuotas.monthlyInterviewLimit} ${
+                        lang === 'fr' ? 'ce mois' : 'this month'
+                      }`}
+                </span>
+              )}
+            </div>
+
+            {historyLoading ? (
+              <div className="rounded-2xl border border-dashed border-[#DCE0F4] bg-[#FAF9F5] px-6 py-11 flex items-center justify-center gap-2 text-sm text-[#7D82AA]">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>{lang === 'fr' ? 'Chargement de tes entretiens…' : 'Loading your interviews…'}</span>
+              </div>
+            ) : interviewHistory.length === 0 ? (
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={() => setInterviewView('practice')}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setInterviewView('practice');
+                  }
+                }}
+                className="max-w-xl rounded-2xl border border-dashed border-[#D8DCF2] bg-[#FAF9F5] hover:bg-[#F4F5FC] transition-colors px-6 py-11 text-center cursor-pointer"
+              >
+                <p className="text-sm font-medium text-[#7D82AA]">
+                  {lang === 'fr'
+                    ? 'Ton premier entretien t’attend.'
+                    : 'Your first interview awaits.'}
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                {interviewHistory.map((sess) => (
+                  <button
+                    key={sess.id}
+                    type="button"
+                    onClick={() => {
+                      setFinalSessionReport(sess);
+                      setInterviewView('practice');
+                    }}
+                    className="w-full text-left rounded-2xl bg-white border border-[#E5E7F5] hover:border-[#C7CEF8] hover:shadow-sm px-5 py-4 flex items-center justify-between gap-4 transition-all cursor-pointer"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-sm font-bold text-[#14194E] truncate">
+                        {sess.roleTitle}
+                        {sess.companyName ? ` · ${sess.companyName}` : ''}
+                      </div>
+                      <div className="text-xs text-[#7D82AA] tabular-nums">
+                        {sess.createdAt.slice(0, 10)} · {sess.questionsAnswered}{' '}
+                        {lang === 'fr' ? 'réponse(s)' : 'answer(s)'} · STAR {sess.starScore}%
+                      </div>
+                    </div>
+                    <div className="shrink-0 flex items-center gap-3">
+                      <span className="px-3 py-1.5 rounded-xl bg-[#EEF1FF] text-[#14194E] font-mono text-sm font-bold tabular-nums">
+                        {sess.overallScore}/100
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {subTab === 'interview' && interviewView === 'practice' && (
         <div className="space-y-6">
-          <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          {/* Clean Practice Top Bar with Back to Hub */}
+          <div className="bg-[#FAF9F5] border border-[#ECEBE4] rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setInterviewView('hub')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border border-[#E2E4F3] text-xs font-semibold text-[#14194E] hover:bg-[#EEF1FF] transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>{lang === 'fr' ? 'Mes entretiens' : 'My Interviews'}</span>
+              </button>
+              <span className="text-sm font-bold text-[#14194E]">
+                {lang === 'fr' ? 'Nouvel entraînement' : 'New Practice Session'}
+              </span>
+            </div>
+            {selectedInterviewCv && (
+              <span className="text-xs font-medium text-[#5A608F]">
+                {lang === 'fr' ? 'CV lié : ' : 'Linked CV: '}
+                <strong className="text-[#14194E]">
+                  {selectedInterviewCv.versionName || selectedInterviewCv.headline || 'CV'}
+                </strong>
+              </span>
+            )}
+          </div>
+
+          <div className="bg-white border border-[#E5E7F5] rounded-2xl p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
-              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-[#EEF1FF] rounded-xl">
                 <button
                   type="button"
                   onClick={() => setInterviewMode('voice')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+                  className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap cursor-pointer ${
                     interviewMode === 'voice'
-                      ? 'bg-jf-navy text-white shadow-xs'
-                      : 'text-slate-600'
+                      ? 'bg-[#14194E] text-white shadow-xs'
+                      : 'text-[#474D7A] hover:text-[#14194E]'
                   }`}
                 >
                   {lang === 'fr' ? 'Entraînement vocal en direct' : 'Live Voice Practice'}
@@ -1945,10 +2273,10 @@ export function CareerHub({
                 <button
                   type="button"
                   onClick={() => setInterviewMode('simulator')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+                  className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap cursor-pointer ${
                     interviewMode === 'simulator'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600'
+                      ? 'bg-[#14194E] text-white shadow-xs'
+                      : 'text-[#474D7A] hover:text-[#14194E]'
                   }`}
                 >
                   {lang === 'fr' ? 'Simulateur écrit interactif' : 'Interactive Text Simulator'}
@@ -1956,10 +2284,10 @@ export function CareerHub({
                 <button
                   type="button"
                   onClick={() => setInterviewMode('brief')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+                  className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap cursor-pointer ${
                     interviewMode === 'brief'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600'
+                      ? 'bg-[#14194E] text-white shadow-xs'
+                      : 'text-[#474D7A] hover:text-[#14194E]'
                   }`}
                 >
                   {lang === 'fr' ? 'Dossier de préparation complet' : 'Structured Prep Brief'}
@@ -2052,7 +2380,7 @@ export function CareerHub({
               profile={profile}
               role={intRole}
               company={intCompany}
-              details={intDetails}
+              details={effectiveInterviewDetails}
             />
           )}
 

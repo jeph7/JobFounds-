@@ -1586,9 +1586,17 @@ export default function App() {
     activeTab === 'jobs' ||
     activeTab === 'verify' ||
     (activeTab === 'career' && careerSubTab === 'tracker');
+  const isWarmCanvasHub =
+    (activeTab === 'matching' && jobBoostMode === 'campaigns') ||
+    activeTab === 'cv' ||
+    (activeTab === 'career' && careerSubTab === 'interview');
 
   return (
-    <div className="min-h-screen bg-jf-ice text-jf-navy flex">
+    <div
+      className={`min-h-screen flex ${
+        isWarmCanvasHub ? 'bg-[#FAF9F5] text-[#111111]' : 'bg-jf-ice text-jf-navy'
+      }`}
+    >
       <Sidebar
         activeTab={activeTab}
         careerSubTab={careerSubTab}
@@ -1607,18 +1615,26 @@ export default function App() {
       />
 
       <div className="flex-1 min-w-0 flex flex-col min-h-screen pb-14 lg:pb-0">
-        <TopHeader
-          activeTab={activeTab}
-          careerSubTab={careerSubTab}
-          lang={lang}
-          onOpenMobile={() => setMobileMenuOpen(true)}
-          primaryActionLabel={tr.topActions[activeTab]}
-          onPrimaryAction={() => void handleTopPrimaryAction()}
-        />
+        {!isWarmCanvasHub && (
+          <TopHeader
+            activeTab={activeTab}
+            careerSubTab={careerSubTab}
+            lang={lang}
+            onOpenMobile={() => setMobileMenuOpen(true)}
+            primaryActionLabel={tr.topActions[activeTab]}
+            onPrimaryAction={() => void handleTopPrimaryAction()}
+          />
+        )}
 
-        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-8 py-6 sm:py-8">
-          {/* Unified 4-Module Segmented Sub-Navigation Bars */}
-          {isJobBoostView && (
+        <main
+          className={`flex-1 w-full mx-auto ${
+            isWarmCanvasHub
+              ? 'max-w-[1220px] px-5 sm:px-10 lg:px-12 py-7 sm:py-10'
+              : 'max-w-[1360px] px-4 sm:px-8 py-6 sm:py-8'
+          }`}
+        >
+          {/* Unified 4-Module Segmented Sub-Navigation Bars (hidden on clean warm-canvas hubs so titles open cleanly edge-to-edge) */}
+          {isJobBoostView && !isWarmCanvasHub && (
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3 bg-white border border-jf-border rounded-xl p-2">
               <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Job-Boost views">
                 <button
@@ -1696,12 +1712,12 @@ export default function App() {
             </div>
           )}
 
-          {isCvBoostView && (
+          {isCvBoostView && !isWarmCanvasHub && (
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3 bg-white border border-jf-border rounded-xl p-2">
               <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="CV Boost views">
                 {(
                   [
-                    { id: 'cv', label: lang === 'fr' ? 'Éditeur CV, Modèles & Lettres' : 'CV Editor, Templates & Letters' },
+                    { id: 'cv', label: lang === 'fr' ? 'Mes CV générés' : 'My Generated CVs' },
                     { id: 'ats', label: lang === 'fr' ? 'Audit ATS & Adaptation au poste' : 'ATS Audit & Role Optimization' },
                   ] as Array<{ id: WorkspaceTab; label: string }>
                 ).map((sub) => (
@@ -1796,6 +1812,8 @@ export default function App() {
             accountRole === 'candidate' &&
             !quickGuideDismissed &&
             !isJobBoostView &&
+            !isCvBoostView &&
+            !(activeTab === 'career' && careerSubTab === 'interview') &&
             activeTab !== 'account' &&
             activeTab !== 'settings' &&
             activeTab !== 'admin' &&
@@ -2017,6 +2035,7 @@ export default function App() {
                 focusedModule={careerSubTab === 'interview' ? 'interview' : 'tracker'}
                 entitlements={entitlements}
                 onUpgradePlan={() => setActiveTab('account')}
+                onOpenCvStudio={() => setActiveTab('cv')}
               />
             )}
 
@@ -2095,6 +2114,72 @@ export default function App() {
               />
             )}
           </Suspense>
+
+          {/* Discreet secondary module links below warm-canvas hubs so all tools remain 1 click away without cluttering the top */}
+          {isWarmCanvasHub && activeTab === 'matching' && jobBoostMode === 'campaigns' && (
+            <div className="mt-10 pt-5 border-t border-[#EAE9E2] flex flex-wrap items-center justify-between gap-3 text-xs text-[#7D7C76]">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setJobBoostMode('matching');
+                    setActiveTab('matching');
+                  }}
+                  className="hover:text-[#111111] transition-colors cursor-pointer"
+                >
+                  {lang === 'fr' ? 'Recommandations ciblées' : 'Targeted Recommendations'}
+                </button>
+                <span aria-hidden="true" className="text-[#D4D3CC]">·</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('companies')}
+                  className="hover:text-[#111111] transition-colors cursor-pointer"
+                >
+                  {lang === 'fr' ? 'Entreprises qui recrutent' : 'Hiring Companies'}
+                </button>
+                <span aria-hidden="true" className="text-[#D4D3CC]">·</span>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('watchlist')}
+                  className="hover:text-[#111111] transition-colors cursor-pointer"
+                >
+                  {lang === 'fr' ? 'Alertes & Suivi' : 'Alerts & Radar'}
+                </button>
+              </div>
+              {entitlements?.quotas && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('account')}
+                  className="hover:text-[#111111] transition-colors cursor-pointer tabular-nums"
+                >
+                  {lang === 'fr' ? 'Auto-Apply : ' : 'Auto-Apply: '}
+                  {entitlements.quotas.monthlyAutoLimit < 0
+                    ? lang === 'fr'
+                      ? 'Illimité'
+                      : 'Unlimited'
+                    : entitlements.quotas.monthlyAutoLimit === 0
+                      ? lang === 'fr'
+                        ? 'Offre payante'
+                        : 'Paid plan'
+                      : `${entitlements.quotas.remainingAuto ?? 0}/${entitlements.quotas.monthlyAutoLimit}`}
+                </button>
+              )}
+            </div>
+          )}
+
+          {isWarmCanvasHub && activeTab === 'cv' && (
+            <div className="mt-10 pt-5 border-t border-[#EAE9E2] flex flex-wrap items-center justify-between gap-3 text-xs text-[#7D7C76]">
+              <button
+                type="button"
+                onClick={() => setActiveTab('ats')}
+                className="hover:text-[#111111] transition-colors cursor-pointer"
+              >
+                {lang === 'fr'
+                  ? 'Ouvrir l’Audit ATS & Adaptation au poste →'
+                  : 'Open ATS Audit & Role Optimization →'}
+              </button>
+            </div>
+          )}
         </main>
 
         <footer className="gop-footer-top bg-[#0B1220] text-white/80 px-4 sm:px-8 py-5 text-xs flex flex-wrap items-center justify-between gap-4">

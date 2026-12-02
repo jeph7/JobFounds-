@@ -87,22 +87,52 @@ function formatDateTime(iso: string | null | undefined, isFr: boolean): string {
 }
 
 function renderBadgeIcon(badgeId: string, unlocked: boolean) {
-  const cls = unlocked ? 'w-5 h-5 text-slate-950' : 'w-5 h-5 text-slate-400';
+  const cls = `text-[19px] leading-none select-none transition-all ${
+    unlocked ? '' : 'grayscale opacity-50'
+  }`;
   switch (badgeId) {
     case 'first_send':
-      return <Mail className={cls} />;
+      return (
+        <span aria-hidden="true" className={cls}>
+          ✉️
+        </span>
+      );
     case 'fifty_sends':
-      return <Flame className={cls} />;
+      return (
+        <span aria-hidden="true" className={cls}>
+          🔥
+        </span>
+      );
     case 'hundred_sends':
-      return <Target className={cls} />;
+      return (
+        <span aria-hidden="true" className={cls}>
+          🎯
+        </span>
+      );
     case 'first_open':
-      return <Eye className={cls} />;
+      return (
+        <span aria-hidden="true" className={cls}>
+          👀
+        </span>
+      );
     case 'three_campaigns':
-      return <Rocket className={cls} />;
+      return (
+        <span aria-hidden="true" className={cls}>
+          🚀
+        </span>
+      );
     case 'thousand_sends':
-      return <Trophy className={cls} />;
+      return (
+        <span aria-hidden="true" className={cls}>
+          🏆
+        </span>
+      );
     default:
-      return <Trophy className={cls} />;
+      return (
+        <span aria-hidden="true" className={cls}>
+          🏆
+        </span>
+      );
   }
 }
 
@@ -631,14 +661,14 @@ export function CampaignHub({
   }
 
   return (
-    <div className="bg-[#FAF9F5] border border-slate-200/70 rounded-3xl p-5 sm:p-8 space-y-6">
+    <div className="space-y-6">
       {/* Header matching exact clean layout */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <p className="text-[11px] font-semibold tracking-[0.14em] text-slate-500 uppercase">
+          <p className="text-[11px] font-semibold tracking-[0.14em] text-[#7D7C76] uppercase">
             JOB-BOOST
           </p>
-          <h1 className="text-2xl sm:text-[26px] font-extrabold text-slate-950 tracking-tight mt-0.5">
+          <h1 className="font-display text-2xl sm:text-[32px] font-bold text-[#111111] tracking-tight mt-0.5">
             {isFr ? 'Mes campagnes Job-Boost' : 'My Job-Boost Campaigns'}
           </h1>
         </div>
@@ -646,9 +676,9 @@ export function CampaignHub({
         <button
           type="button"
           onClick={handleOpenCreateForm}
-          className="px-5 py-3 text-sm font-bold text-slate-950 bg-[#F7BD2C] hover:bg-[#EBB01E] rounded-xl shadow-xs inline-flex items-center justify-center gap-2.5 cursor-pointer transition-colors self-start sm:self-auto"
+          className="px-5 py-3 text-sm font-semibold text-[#111111] bg-[#F7BD2C] hover:bg-[#EBAE1E] active:scale-[0.99] rounded-2xl shadow-[0_6px_18px_-6px_rgba(247,189,44,0.65)] inline-flex items-center justify-center gap-2.5 cursor-pointer transition-all self-start sm:self-auto whitespace-nowrap"
         >
-          <span className="w-5 h-5 rounded-full bg-slate-950 text-[#F7BD2C] inline-flex items-center justify-center shrink-0">
+          <span className="w-5 h-5 rounded-full bg-[#14171A] text-white inline-flex items-center justify-center shrink-0">
             <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
           </span>
           <span>{isFr ? 'Créer une campagne' : 'Create campaign'}</span>
@@ -694,45 +724,51 @@ export function CampaignHub({
       <section aria-label={isFr ? 'Indicateurs Job-Boost' : 'Job-Boost metrics'}>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {/* CE MOIS */}
-          <div className="bg-[#F4F4F6] border border-slate-200/75 rounded-2xl p-6 flex flex-col justify-between min-h-[154px]">
-            <div className="w-11 h-11 rounded-xl bg-white shadow-xs flex items-center justify-center">
-              <Target className="w-5 h-5 text-rose-500" />
+          <div className="bg-[#F4F4F6] border border-[#E7E7EB] rounded-2xl p-6 flex flex-col justify-between min-h-[154px]">
+            <div className="w-11 h-11 rounded-2xl bg-white shadow-[0_1px_3px_rgba(0,0,0,0.06)] flex items-center justify-center">
+              <span aria-hidden="true" className="text-[22px] leading-none select-none">
+                🎯
+              </span>
             </div>
             <div className="mt-5">
-              <p className="text-[11px] font-semibold tracking-[0.12em] text-slate-500 uppercase">
+              <p className="text-[11px] font-semibold tracking-[0.12em] text-[#7D7C76] uppercase">
                 {isFr ? 'CE MOIS' : 'THIS MONTH'}
               </p>
-              <p className="text-3xl font-extrabold text-slate-950 tabular-nums mt-1 leading-none">
+              <p className="text-3xl font-extrabold text-[#111111] tabular-nums mt-1 leading-none">
                 {metrics.thisMonth > 0 ? metrics.thisMonth : '—'}
               </p>
             </div>
           </div>
 
           {/* ENVOYÉS */}
-          <div className="bg-[#E5E5E7] border border-slate-300/60 rounded-2xl p-6 flex flex-col justify-between min-h-[154px]">
-            <div className="w-11 h-11 rounded-xl bg-white shadow-xs flex items-center justify-center">
-              <Mail className="w-5 h-5 text-blue-600" />
+          <div className="bg-[#E5E5E7] border border-[#D8D8DC] rounded-2xl p-6 flex flex-col justify-between min-h-[154px]">
+            <div className="w-11 h-11 rounded-2xl bg-white shadow-[0_1px_3px_rgba(0,0,0,0.06)] flex items-center justify-center">
+              <span aria-hidden="true" className="text-[22px] leading-none select-none">
+                📬
+              </span>
             </div>
             <div className="mt-5">
-              <p className="text-[11px] font-semibold tracking-[0.12em] text-slate-600 uppercase">
+              <p className="text-[11px] font-semibold tracking-[0.12em] text-[#5C5C60] uppercase">
                 {isFr ? 'ENVOYÉS' : 'SENT'}
               </p>
-              <p className="text-3xl font-extrabold text-slate-950 tabular-nums mt-1 leading-none">
+              <p className="text-3xl font-extrabold text-[#111111] tabular-nums mt-1 leading-none">
                 {metrics.sent}
               </p>
             </div>
           </div>
 
           {/* OUVERTS */}
-          <div className="bg-[#F7BC2E] border border-[#E6AA1E] rounded-2xl p-6 flex flex-col justify-between min-h-[154px]">
-            <div className="w-11 h-11 rounded-xl bg-white shadow-xs flex items-center justify-center">
-              <Eye className="w-5 h-5 text-slate-900" />
+          <div className="bg-[#F7BC2E] border border-[#E9AE22] rounded-2xl p-6 flex flex-col justify-between min-h-[154px]">
+            <div className="w-11 h-11 rounded-2xl bg-white shadow-[0_1px_3px_rgba(0,0,0,0.06)] flex items-center justify-center">
+              <span aria-hidden="true" className="text-[22px] leading-none select-none">
+                👀
+              </span>
             </div>
             <div className="mt-5">
-              <p className="text-[11px] font-semibold tracking-[0.12em] text-slate-900/75 uppercase">
+              <p className="text-[11px] font-semibold tracking-[0.12em] text-[#4A3809]/80 uppercase">
                 {isFr ? 'OUVERTS' : 'OPENED'}
               </p>
-              <p className="text-3xl font-extrabold text-slate-950 tabular-nums mt-1 leading-none">
+              <p className="text-3xl font-extrabold text-[#111111] tabular-nums mt-1 leading-none">
                 {metrics.opened}
               </p>
             </div>
