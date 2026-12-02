@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeft,
+  ArrowRight,
   Ban,
   Briefcase,
   Check,
@@ -145,6 +147,8 @@ function parseCsvList(input: string): string[] {
   );
 }
 
+type StepIndex = 0 | 1 | 2 | 3;
+
 export function CampaignForm({
   lang,
   profile,
@@ -161,6 +165,7 @@ export function CampaignForm({
   const isFr = lang === 'fr';
   const isEditing = Boolean(editingCampaign);
 
+  const [step, setStep] = useState<StepIndex>(0);
   const [name, setName] = useState(editingCampaign?.name || '');
   const [currentSituation, setCurrentSituation] = useState(editingCampaign?.currentSituation || '');
   const [professionsInput, setProfessionsInput] = useState(
@@ -231,6 +236,48 @@ export function CampaignForm({
     [cvVersions, cvVersionId]
   );
 
+  const stepsMeta: Array<{
+    index: StepIndex;
+    titleFr: string;
+    titleEn: string;
+    subtitleFr: string;
+    subtitleEn: string;
+    icon: typeof Briefcase;
+  }> = [
+    {
+      index: 0,
+      titleFr: 'Profil & Métier',
+      titleEn: 'Profile & Role',
+      subtitleFr: 'Situation actuelle et postes ciblés',
+      subtitleEn: 'Current status and target roles',
+      icon: Briefcase,
+    },
+    {
+      index: 1,
+      titleFr: 'Compétences & Diplômes',
+      titleEn: 'Skills & Education',
+      subtitleFr: 'Compétences, formation, langues',
+      subtitleEn: 'Skills, education, languages',
+      icon: GraduationCap,
+    },
+    {
+      index: 2,
+      titleFr: 'Localisation & Conditions',
+      titleEn: 'Location & Terms',
+      subtitleFr: 'Pays, mode de travail, contrat, salaire',
+      subtitleEn: 'Countries, work mode, contract, pay',
+      icon: Globe,
+    },
+    {
+      index: 3,
+      titleFr: 'CV & Lancement',
+      titleEn: 'CV & Launch',
+      subtitleFr: 'CV associé, exclusions et validation',
+      subtitleEn: 'Linked CV, exclusions & review',
+      icon: FileText,
+    },
+  ];
+
   const toggleItem = (list: string[], value: string, setter: (next: string[]) => void) => {
     if (list.includes(value)) {
       setter(list.filter((item) => item !== value));
@@ -257,6 +304,63 @@ export function CampaignForm({
     setExcludedDraft('');
   };
 
+  const validateStep = (targetStep: StepIndex): string | null => {
+    if (targetStep === 0) {
+      const cleanName = name.trim();
+      const jobTitles = parseCsvList(jobTitlesInput);
+      const professions = parseCsvList(professionsInput);
+      if (cleanName.length < 2) {
+        return isFr
+          ? 'Veuillez saisir un nom de campagne (au moins 2 caractères).'
+          : 'Please enter a campaign name (at least 2 characters).';
+      }
+      if (jobTitles.length === 0 && professions.length === 0) {
+        return isFr
+          ? 'Indiquez au moins un métier ou un intitulé de poste recherché.'
+          : 'Please enter at least one target profession or job title.';
+      }
+    }
+    if (targetStep === 2) {
+      const parsedMin = salaryMin.trim() ? Math.max(0, Math.round(Number(salaryMin))) : 0;
+      const parsedMax = salaryMax.trim() ? Math.max(0, Math.round(Number(salaryMax))) : 0;
+      if (parsedMin > 0 && parsedMax > 0 && parsedMax < parsedMin) {
+        return isFr
+          ? 'La rémunération maximale doit être supérieure ou égale au minimum souhaité.'
+          : 'Maximum salary must be greater than or equal to minimum salary.';
+      }
+    }
+    return null;
+  };
+
+  const handleNextStep = () => {
+    const err = validateStep(step);
+    if (err) {
+      setValidationError(err);
+      return;
+    }
+    setValidationError(null);
+    setStep((prev) => (prev < 3 ? ((prev + 1) as StepIndex) : prev));
+  };
+
+  const handlePrevStep = () => {
+    setValidationError(null);
+    setStep((prev) => (prev > 0 ? ((prev - 1) as StepIndex) : prev));
+  };
+
+  const handleJumpStep = (target: StepIndex) => {
+    if (target > step) {
+      for (let i = step; i < target; i++) {
+        const err = validateStep(i as StepIndex);
+        if (err) {
+          setValidationError(err);
+          return;
+        }
+      }
+    }
+    setValidationError(null);
+    setStep(target);
+  };
+
   const handleValidateAndSubmit = async (launchImmediately: boolean) => {
     setValidationError(null);
     const cleanName = name.trim();
@@ -269,6 +373,7 @@ export function CampaignForm({
     const targetCompanies = parseCsvList(targetCompaniesInput);
 
     if (cleanName.length < 2) {
+      setStep(0);
       setValidationError(
         isFr
           ? 'Veuillez saisir un nom de campagne (au moins 2 caractères).'
@@ -278,6 +383,7 @@ export function CampaignForm({
     }
 
     if (jobTitles.length === 0 && professions.length === 0) {
+      setStep(0);
       setValidationError(
         isFr
           ? 'Indiquez au moins un métier ou un intitulé de poste recherché.'
@@ -287,6 +393,7 @@ export function CampaignForm({
     }
 
     if (launchImmediately && !currentSituation) {
+      setStep(0);
       setValidationError(
         isFr
           ? 'Sélectionnez votre situation professionnelle actuelle avant de lancer la campagne.'
@@ -296,6 +403,7 @@ export function CampaignForm({
     }
 
     if (launchImmediately && countries.length === 0 && workModes.length === 0) {
+      setStep(2);
       setValidationError(
         isFr
           ? 'Indiquez au moins un pays recherché ou un mode de travail (Télétravail, Hybride, Sur place).'
@@ -307,6 +415,7 @@ export function CampaignForm({
     const parsedMin = salaryMin.trim() ? Math.max(0, Math.round(Number(salaryMin))) : 0;
     const parsedMax = salaryMax.trim() ? Math.max(0, Math.round(Number(salaryMax))) : 0;
     if (parsedMin > 0 && parsedMax > 0 && parsedMax < parsedMin) {
+      setStep(2);
       setValidationError(
         isFr
           ? 'La rémunération maximale doit être supérieure ou égale au minimum souhaité.'
@@ -316,6 +425,7 @@ export function CampaignForm({
     }
 
     if (autoApplyEnabled && !canUseAutoCampaign) {
+      setStep(3);
       setValidationError(
         isFr
           ? 'L’envoi automatisé nécessite un abonnement Premium.'
@@ -325,6 +435,7 @@ export function CampaignForm({
     }
 
     if (autoApplyEnabled && !consentGranted) {
+      setStep(3);
       setValidationError(
         isFr
           ? 'Cochez la case de consentement explicite pour activer l’envoi automatisé.'
@@ -370,785 +481,845 @@ export function CampaignForm({
     await onSubmit(payload, launchImmediately);
   };
 
+  const currentStepMeta = stepsMeta[step];
+  const progressPercent = ((step + 1) / stepsMeta.length) * 100;
+
   return (
     <section
-      aria-label={isFr ? 'Formulaire de campagne' : 'Campaign form'}
-      className="bg-white border border-jf-border rounded-xl overflow-hidden"
+      aria-label={isFr ? 'Création de campagne multi-étapes' : 'Multi-step campaign creation'}
+      className="max-w-4xl mx-auto space-y-6"
     >
-      {/* Header */}
-      <div className="px-6 py-4 border-b border-jf-border bg-jf-ice flex items-center justify-between gap-4">
-        <div>
-          <h2 className="text-base font-bold text-jf-navy">
-            {isEditing
-              ? isFr
-                ? `Modifier la campagne — ${editingCampaign?.name}`
-                : `Edit campaign — ${editingCampaign?.name}`
-              : isFr
-                ? 'Créer une campagne de recherche'
-                : 'Create a job search campaign'}
-          </h2>
-          <p className="text-xs text-slate-600 mt-0.5">
-            {isFr
-              ? 'Renseignez précisément votre profil et vos critères. Vos réponses sont enregistrées sur votre compte et modifiables à tout moment.'
-              : 'Complete your profile and target criteria. Your answers are saved to your account and can be edited anytime.'}
-          </p>
-        </div>
+      {/* Clean top back bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
           onClick={onCancel}
           disabled={submitting}
-          className="p-2 text-slate-500 hover:text-jf-navy rounded-lg hover:bg-white transition-colors cursor-pointer"
-          aria-label={isFr ? 'Fermer le formulaire' : 'Close form'}
+          className="inline-flex items-center gap-2 text-xs font-semibold text-slate-600 hover:text-jf-navy transition-colors cursor-pointer"
         >
-          <X className="w-4 h-4" />
+          <ArrowLeft className="w-4 h-4" />
+          <span>{isFr ? 'Retour à Mes campagnes Job-Boost' : 'Back to My Job-Boost Campaigns'}</span>
         </button>
+        <span className="text-xs font-semibold text-jf-blue tabular-nums">
+          {isFr ? `Étape ${step + 1} sur ${stepsMeta.length}` : `Step ${step + 1} of ${stepsMeta.length}`}
+        </span>
       </div>
 
-      <div className="p-6 space-y-8">
-        {validationError && (
-          <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2.5">
-            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{validationError}</span>
-          </div>
-        )}
-
-        {/* SECTION 1 — Profil & postes recherchés */}
-        <div className="space-y-4">
-          <div className="flex items-center gap-2 pb-2 border-b border-jf-border">
-            <Briefcase className="w-4 h-4 text-jf-blue" />
-            <h3 className="text-sm font-bold text-jf-navy">
-              {isFr ? '1. Profil professionnel et postes recherchés' : '1. Professional profile & target roles'}
-            </h3>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {/* Main Wizard Card */}
+      <div className="bg-white border border-jf-border rounded-2xl shadow-[0_12px_32px_-16px_rgba(11,18,32,0.12)] overflow-hidden">
+        {/* Progress Header */}
+        <div className="px-6 sm:px-8 pt-6 pb-5 border-b border-jf-border bg-jf-ice/70 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Nom de la campagne *' : 'Campaign name *'}
-              </label>
-              <input
-                type="text"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder={isFr ? 'Ex. Développeur Full Stack — Paris / Remote' : 'e.g. Full Stack Engineer — Europe / Remote'}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Situation professionnelle actuelle *' : 'Current professional situation *'}
-              </label>
-              <select
-                value={currentSituation}
-                onChange={(e) => setCurrentSituation(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              >
-                <option value="">
-                  {isFr ? 'Sélectionner votre situation...' : 'Select your situation...'}
-                </option>
-                {SITUATION_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {isFr ? opt.labelFr : opt.labelEn}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Profession et métier recherché *' : 'Target profession / field *'}
-              </label>
-              <input
-                type="text"
-                value={professionsInput}
-                onChange={(e) => setProfessionsInput(e.target.value)}
-                placeholder={isFr ? 'Ex. Ingénierie logicielle, Finance, Marketing' : 'e.g. Software Engineering, Finance, Marketing'}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              />
-              <p className="text-[11px] text-slate-500 mt-1">
-                {isFr ? 'Séparez plusieurs métiers par une virgule.' : 'Separate multiple professions with commas.'}
+              <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-jf-blue">
+                {isEditing
+                  ? isFr
+                    ? 'MODIFICATION DE CAMPAGNE'
+                    : 'EDIT CAMPAIGN'
+                  : isFr
+                    ? 'NOUVELLE CAMPAGNE JOB-BOOST'
+                    : 'NEW JOB-BOOST CAMPAIGN'}
+              </p>
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-jf-navy mt-0.5">
+                {isFr ? currentStepMeta.titleFr : currentStepMeta.titleEn}
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                {isFr ? currentStepMeta.subtitleFr : currentStepMeta.subtitleEn}
               </p>
             </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Intitulés précis des postes recherchés *' : 'Exact target job titles *'}
-              </label>
-              <input
-                type="text"
-                value={jobTitlesInput}
-                onChange={(e) => setJobTitlesInput(e.target.value)}
-                placeholder={isFr ? 'Ex. Développeur React, Ingénieur Frontend, Full Stack Engineer' : 'e.g. React Developer, Frontend Engineer, Full Stack Engineer'}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              />
-              <p className="text-[11px] text-slate-500 mt-1">
-                {isFr ? 'Indiquez les titres exacts qui correspondent à vos qualifications.' : 'Enter exact job titles matching your qualifications.'}
-              </p>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Expérience professionnelle' : 'Professional experience'}
-              </label>
-              <select
-                value={experienceLevel}
-                onChange={(e) => setExperienceLevel(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              >
-                <option value="">
-                  {isFr ? 'Sélectionner votre niveau d’expérience...' : 'Select experience level...'}
-                </option>
-                {EXPERIENCE_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {isFr ? opt.labelFr : opt.labelEn}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'CV associé à cette campagne' : 'CV linked to this campaign'}
-              </label>
-              <select
-                value={cvVersionId}
-                onChange={(e) => setCvVersionId(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              >
-                <option value="">
-                  {cvVersions.length > 0
-                    ? isFr
-                      ? 'Sélectionner un CV enregistré...'
-                      : 'Select a saved CV...'
-                    : isFr
-                      ? 'Aucun CV enregistré (créez-en un dans Mes CV)'
-                      : 'No saved CV yet (create one in My CVs)'}
-                </option>
-                {cvVersions.map((cv) => (
-                  <option key={cv.id} value={cv.id}>
-                    {cv.versionName || cv.fullName || cv.id}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        </div>
-
-        {/* SECTION 2 — Compétences, formation, certifications & langues */}
-        <div className="space-y-4">
-          <div className="flex items-center gap-2 pb-2 border-b border-jf-border">
-            <GraduationCap className="w-4 h-4 text-jf-blue" />
-            <h3 className="text-sm font-bold text-jf-navy">
-              {isFr ? '2. Compétences, formation et langues' : '2. Skills, qualifications & languages'}
-            </h3>
+            <button
+              type="button"
+              onClick={onCancel}
+              disabled={submitting}
+              className="self-start sm:self-center p-2 text-slate-400 hover:text-jf-navy rounded-xl hover:bg-white transition-colors cursor-pointer"
+              aria-label={isFr ? 'Fermer' : 'Close'}
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="md:col-span-2">
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Compétences techniques et professionnelles' : 'Technical & professional skills'}
-              </label>
-              <input
-                type="text"
-                value={skillsInput}
-                onChange={(e) => setSkillsInput(e.target.value)}
-                placeholder={isFr ? 'Ex. TypeScript, Node.js, SQL, Gestion de projet, Excel avancé' : 'e.g. TypeScript, Node.js, SQL, Project Management'}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              />
-            </div>
+          {/* Progress Bar */}
+          <div className="w-full h-1.5 rounded-full bg-jf-sky/70 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-[#2563EB] to-[#4F46E5] transition-all duration-300"
+              style={{ width: `${progressPercent}%` }}
+            />
+          </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Formation et qualifications' : 'Education & qualifications'}
-              </label>
-              <select
-                value={educationLevel}
-                onChange={(e) => setEducationLevel(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              >
-                <option value="">
-                  {isFr ? 'Sélectionner votre niveau de formation...' : 'Select education level...'}
-                </option>
-                {EDUCATION_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {isFr ? opt.labelFr : opt.labelEn}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Certifications éventuelles' : 'Certifications (optional)'}
-              </label>
-              <input
-                type="text"
-                value={certificationsInput}
-                onChange={(e) => setCertificationsInput(e.target.value)}
-                placeholder={isFr ? 'Ex. AWS Solutions Architect, PMP, TOEIC 900, CACES' : 'e.g. AWS Solutions Architect, PMP, CPA'}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              />
-            </div>
-
-            <div className="md:col-span-2 space-y-2">
-              <label className="block text-xs font-semibold text-jf-navy">
-                {isFr ? 'Langues maîtrisées' : 'Languages spoken'}
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {LANGUAGE_CHOICES.map((langItem) => {
-                  const active = selectedLanguages.includes(langItem);
-                  return (
-                    <button
-                      key={langItem}
-                      type="button"
-                      onClick={() => toggleItem(selectedLanguages, langItem, setSelectedLanguages)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
-                        active
-                          ? 'bg-jf-navy text-white border-jf-navy'
-                          : 'bg-white text-slate-700 border-jf-border hover:border-jf-blue'
+          {/* 4 Step Tabs */}
+          <nav aria-label="Étapes du formulaire" className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+            {stepsMeta.map((item) => {
+              const Icon = item.icon;
+              const isCurrent = step === item.index;
+              const isCompleted = step > item.index;
+              return (
+                <button
+                  key={item.index}
+                  type="button"
+                  onClick={() => handleJumpStep(item.index)}
+                  className={`flex items-center gap-2.5 px-3 py-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                    isCurrent
+                      ? 'bg-white border-jf-blue shadow-xs'
+                      : isCompleted
+                        ? 'bg-jf-soft/70 border-jf-sky text-jf-navy hover:bg-white'
+                        : 'bg-white/60 border-jf-border text-slate-500 hover:bg-white hover:text-jf-navy'
+                  }`}
+                >
+                  <span
+                    className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0 ${
+                      isCurrent
+                        ? 'bg-jf-blue text-white'
+                        : isCompleted
+                          ? 'bg-jf-navy text-white'
+                          : 'bg-jf-ice text-slate-500 border border-jf-border'
+                    }`}
+                  >
+                    {isCompleted ? <Check className="w-3.5 h-3.5" /> : <Icon className="w-3.5 h-3.5" />}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                      {isFr ? `Étape ${item.index + 1}` : `Step ${item.index + 1}`}
+                    </div>
+                    <div
+                      className={`text-xs truncate ${
+                        isCurrent || isCompleted ? 'font-bold text-jf-navy' : 'font-medium text-slate-600'
                       }`}
                     >
-                      {active && <Check className="w-3 h-3" />}
-                      <span>{langItem}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              <div className="flex items-center gap-2 max-w-md pt-1">
+                      {isFr ? item.titleFr : item.titleEn}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        {/* Step Body */}
+        <div className="p-6 sm:p-8 space-y-6">
+          {validationError && (
+            <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{validationError}</span>
+            </div>
+          )}
+
+          {/* STEP 1: PROFILE & TARGET ROLE */}
+          {step === 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-jf-navy">
+                  {isFr ? 'Nom de la campagne *' : 'Campaign name *'}
+                </span>
                 <input
                   type="text"
-                  value={customLanguageInput}
-                  onChange={(e) => setCustomLanguageInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      addCustomLanguage();
-                    }
-                  }}
-                  placeholder={isFr ? 'Ajouter une autre langue...' : 'Add another language...'}
-                  className="flex-1 px-3 py-1.5 text-xs border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder={isFr ? 'Ex. Développeur Full-Stack — France / Remote' : 'e.g. Full-Stack Engineer — Europe / Remote'}
+                  className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
                 />
-                <button
-                  type="button"
-                  onClick={addCustomLanguage}
-                  className="px-3 py-1.5 text-xs font-semibold text-jf-navy bg-jf-ice border border-jf-border hover:border-jf-blue rounded-lg cursor-pointer"
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-jf-navy">
+                  {isFr ? 'Situation professionnelle actuelle *' : 'Current professional situation *'}
+                </span>
+                <select
+                  value={currentSituation}
+                  onChange={(e) => setCurrentSituation(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
                 >
-                  {isFr ? 'Ajouter' : 'Add'}
-                </button>
+                  <option value="">{isFr ? 'Sélectionner votre situation…' : 'Select your situation…'}</option>
+                  {SITUATION_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {isFr ? opt.labelFr : opt.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-jf-navy">
+                  {isFr ? 'Profession et métier recherché' : 'Profession / Career field'}
+                </span>
+                <input
+                  type="text"
+                  value={professionsInput}
+                  onChange={(e) => setProfessionsInput(e.target.value)}
+                  placeholder={isFr ? 'Ex. Ingénierie logicielle, Finance, Marketing…' : 'e.g. Software Engineering, Finance, Marketing…'}
+                  className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                />
+              </label>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-jf-navy">
+                  {isFr ? 'Expérience professionnelle' : 'Experience level'}
+                </span>
+                <select
+                  value={experienceLevel}
+                  onChange={(e) => setExperienceLevel(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                >
+                  <option value="">{isFr ? 'Sélectionner votre niveau…' : 'Select experience level…'}</option>
+                  {EXPERIENCE_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {isFr ? opt.labelFr : opt.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block space-y-1.5 md:col-span-2">
+                <span className="text-xs font-semibold text-jf-navy">
+                  {isFr ? 'Intitulés précis des postes recherchés * (séparés par virgules)' : 'Exact target job titles * (comma-separated)'}
+                </span>
+                <input
+                  type="text"
+                  value={jobTitlesInput}
+                  onChange={(e) => setJobTitlesInput(e.target.value)}
+                  placeholder={
+                    isFr
+                      ? 'Ex. Développeur Full-Stack, Ingénieur Node.js, Frontend React…'
+                      : 'e.g. Full-Stack Developer, Node.js Engineer, React Frontend…'
+                  }
+                  className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                />
+              </label>
+            </div>
+          )}
+
+          {/* STEP 2: SKILLS, EDUCATION, CERTIFICATIONS & LANGUAGES */}
+          {step === 1 && (
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <label className="block space-y-1.5 md:col-span-2">
+                  <span className="text-xs font-semibold text-jf-navy">
+                    {isFr ? 'Compétences techniques et professionnelles (séparées par virgules)' : 'Technical & professional skills (comma-separated)'}
+                  </span>
+                  <textarea
+                    rows={3}
+                    value={skillsInput}
+                    onChange={(e) => setSkillsInput(e.target.value)}
+                    placeholder={isFr ? 'Ex. TypeScript, React, Node.js, SQL, Gestion de projet, Excel…' : 'e.g. TypeScript, React, Node.js, SQL, Project Management…'}
+                    className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                  />
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-jf-navy">
+                    {isFr ? 'Formation et qualifications' : 'Education & qualifications'}
+                  </span>
+                  <select
+                    value={educationLevel}
+                    onChange={(e) => setEducationLevel(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                  >
+                    <option value="">{isFr ? 'Sélectionner un niveau…' : 'Select education level…'}</option>
+                    {EDUCATION_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {isFr ? opt.labelFr : opt.labelEn}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-jf-navy">
+                    {isFr ? 'Certifications éventuelles' : 'Certifications (optional)'}
+                  </span>
+                  <input
+                    type="text"
+                    value={certificationsInput}
+                    onChange={(e) => setCertificationsInput(e.target.value)}
+                    placeholder={isFr ? 'Ex. AWS Solutions Architect, PMP, TOEIC…' : 'e.g. AWS Solutions Architect, PMP, CISSP…'}
+                    className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                  />
+                </label>
               </div>
-              {selectedLanguages.filter((l) => !LANGUAGE_CHOICES.includes(l)).length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
+
+              {/* Languages */}
+              <div className="space-y-2.5">
+                <span className="text-xs font-semibold text-jf-navy block">
+                  {isFr ? 'Langues maîtrisées' : 'Languages spoken'}
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  {LANGUAGE_CHOICES.map((language) => {
+                    const active = selectedLanguages.includes(language);
+                    return (
+                      <button
+                        key={language}
+                        type="button"
+                        onClick={() => toggleItem(selectedLanguages, language, setSelectedLanguages)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-jf-navy text-white border-jf-navy'
+                            : 'bg-white text-slate-700 border-jf-border hover:border-jf-blue hover:bg-jf-soft/40'
+                        }`}
+                      >
+                        {language}
+                      </button>
+                    );
+                  })}
                   {selectedLanguages
                     .filter((l) => !LANGUAGE_CHOICES.includes(l))
-                    .map((customLang) => (
-                      <span
-                        key={customLang}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-jf-navy text-white rounded-md"
+                    .map((custom) => (
+                      <button
+                        key={custom}
+                        type="button"
+                        onClick={() => toggleItem(selectedLanguages, custom, setSelectedLanguages)}
+                        className="px-3 py-1.5 rounded-lg text-xs font-medium bg-jf-navy text-white border border-jf-navy cursor-pointer inline-flex items-center gap-1"
                       >
-                        {customLang}
+                        <span>{custom}</span>
+                        <X className="w-3 h-3" />
+                      </button>
+                    ))}
+                </div>
+                <div className="flex gap-2 max-w-sm">
+                  <input
+                    type="text"
+                    value={customLanguageInput}
+                    onChange={(e) => setCustomLanguageInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addCustomLanguage();
+                      }
+                    }}
+                    placeholder={isFr ? 'Ajouter une autre langue…' : 'Add another language…'}
+                    className="flex-1 px-3 py-1.5 text-xs border border-jf-border rounded-lg bg-white focus:outline-none focus:border-jf-blue"
+                  />
+                  <button
+                    type="button"
+                    onClick={addCustomLanguage}
+                    className="px-3 py-1.5 text-xs font-semibold text-jf-navy bg-jf-ice border border-jf-border hover:bg-jf-soft rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{isFr ? 'Ajouter' : 'Add'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Target Sectors */}
+              <div className="space-y-2.5">
+                <span className="text-xs font-semibold text-jf-navy block">
+                  {isFr ? 'Secteurs d’activité (facultatif)' : 'Target sectors (optional)'}
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {SECTOR_CHOICES.map((sector) => {
+                    const active = sectors.includes(sector);
+                    return (
+                      <button
+                        key={sector}
+                        type="button"
+                        onClick={() => toggleItem(sectors, sector, setSectors)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-jf-blue text-white border-jf-blue'
+                            : 'bg-white text-slate-600 border-jf-border hover:border-jf-blue hover:bg-jf-soft/40'
+                        }`}
+                      >
+                        {sector}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* STEP 3: LOCATION, WORK MODE, CONTRACT, SALARY & WORK AUTHORIZATION */}
+          {step === 2 && (
+            <div className="space-y-5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-jf-navy">
+                    {isFr ? 'Pays recherchés (séparés par virgules)' : 'Target countries (comma-separated)'}
+                  </span>
+                  <input
+                    type="text"
+                    value={countriesInput}
+                    onChange={(e) => setCountriesInput(e.target.value)}
+                    placeholder={isFr ? 'Ex. France, Canada, Suisse, Belgique…' : 'e.g. France, Canada, Germany, UK…'}
+                    className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                  />
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-jf-navy">
+                    {isFr ? 'Villes recherchées (séparées par virgules)' : 'Target cities (comma-separated)'}
+                  </span>
+                  <input
+                    type="text"
+                    value={citiesInput}
+                    onChange={(e) => setCitiesInput(e.target.value)}
+                    placeholder={isFr ? 'Ex. Paris, Lyon, Montréal, Genève…' : 'e.g. Paris, Montreal, Berlin, London…'}
+                    className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                  />
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-jf-navy">
+                    {isFr ? 'Mobilité géographique' : 'Geographic mobility'}
+                  </span>
+                  <select
+                    value={mobility}
+                    onChange={(e) => setMobility(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                  >
+                    <option value="">{isFr ? 'Sélectionner votre mobilité…' : 'Select mobility…'}</option>
+                    {MOBILITY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {isFr ? opt.labelFr : opt.labelEn}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-jf-navy">
+                    {isFr ? 'Rayon autour des villes (km)' : 'Search radius around cities (km)'}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={500}
+                    value={radiusKm}
+                    onChange={(e) => setRadiusKm(Number(e.target.value || 0))}
+                    className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white tabular-nums focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                  />
+                </label>
+              </div>
+
+              {/* Work Modes & Contracts */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="space-y-2">
+                  <span className="text-xs font-semibold text-jf-navy block">
+                    {isFr ? 'Mode de travail souhaité' : 'Preferred work mode'}
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {WORK_MODE_OPTIONS.map((mode) => {
+                      const active = workModes.includes(mode.value);
+                      return (
+                        <button
+                          key={mode.value}
+                          type="button"
+                          onClick={() => toggleItem(workModes, mode.value, setWorkModes)}
+                          className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-jf-blue text-white border-jf-blue'
+                              : 'bg-white text-slate-700 border-jf-border hover:border-jf-blue hover:bg-jf-soft/40'
+                          }`}
+                        >
+                          {isFr ? mode.labelFr : mode.labelEn}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <span className="text-xs font-semibold text-jf-navy block">
+                    {isFr ? 'Types de contrats recherchés' : 'Contract types'}
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {CONTRACT_OPTIONS.map((ct) => {
+                      const active = contractTypes.includes(ct.value);
+                      return (
+                        <button
+                          key={ct.value}
+                          type="button"
+                          onClick={() => toggleItem(contractTypes, ct.value, setContractTypes)}
+                          className={`px-3 py-2 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-jf-navy text-white border-jf-navy'
+                              : 'bg-white text-slate-700 border-jf-border hover:border-jf-blue hover:bg-jf-soft/40'
+                          }`}
+                        >
+                          {isFr ? ct.labelFr : ct.labelEn}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Salary & Availability */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-jf-navy">
+                    {isFr ? 'Salaire minimum souhaité (annuel)' : 'Desired min salary (annual)'}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1000}
+                    value={salaryMin}
+                    onChange={(e) => setSalaryMin(e.target.value)}
+                    placeholder="45000"
+                    className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white tabular-nums focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                  />
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-jf-navy">
+                    {isFr ? 'Salaire cible / max (annuel)' : 'Target / max salary (annual)'}
+                  </span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1000}
+                    value={salaryMax}
+                    onChange={(e) => setSalaryMax(e.target.value)}
+                    placeholder="65000"
+                    className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white tabular-nums focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                  />
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-jf-navy">
+                    {isFr ? 'Devise' : 'Currency'}
+                  </span>
+                  <select
+                    value={salaryCurrency}
+                    onChange={(e) => setSalaryCurrency(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                  >
+                    {CURRENCY_OPTIONS.map((cur) => (
+                      <option key={cur} value={cur}>
+                        {cur}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-jf-navy">
+                    {isFr ? 'Disponibilité' : 'Availability'}
+                  </span>
+                  <select
+                    value={availability}
+                    onChange={(e) => setAvailability(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                  >
+                    <option value="">{isFr ? 'Sélectionner votre disponibilité…' : 'Select availability…'}</option>
+                    {AVAILABILITY_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {isFr ? opt.labelFr : opt.labelEn}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-jf-navy">
+                    {isFr ? 'Autorisation de travail' : 'Work authorization'}
+                  </span>
+                  <select
+                    value={workAuthorization}
+                    onChange={(e) => setWorkAuthorization(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                  >
+                    <option value="">{isFr ? 'Sélectionner votre statut…' : 'Select status…'}</option>
+                    {WORK_AUTH_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {isFr ? opt.labelFr : opt.labelEn}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <label className="flex items-start gap-2.5 p-3.5 rounded-xl bg-jf-ice border border-jf-border cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={visaSponsorshipRequired}
+                  onChange={(e) => setVisaSponsorshipRequired(e.target.checked)}
+                  className="mt-0.5 accent-jf-blue"
+                />
+                <span className="text-xs text-jf-navy font-medium">
+                  {isFr
+                    ? 'J’ai besoin d’un parrainage de visa / permis de travail dans le pays ciblé.'
+                    : 'I require visa / work permit sponsorship in my target country.'}
+                </span>
+              </label>
+            </div>
+          )}
+
+          {/* STEP 4: CV, EXCLUSIONS, AUTOMATION & REVIEW */}
+          {step === 3 && (
+            <div className="space-y-6">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-jf-navy">
+                    {isFr ? 'CV associé à cette campagne' : 'CV linked to this campaign'}
+                  </span>
+                  <select
+                    value={cvVersionId}
+                    onChange={(e) => setCvVersionId(e.target.value)}
+                    className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                  >
+                    <option value="">{isFr ? 'Aucun CV sélectionné' : 'No CV selected'}</option>
+                    {cvVersions.map((cv) => (
+                      <option key={cv.id} value={cv.id}>
+                        {cv.versionName || cv.fullName || cv.id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-semibold text-jf-navy">
+                    {isFr ? 'Entreprises prioritaires à cibler (facultatif)' : 'Priority target companies (optional)'}
+                  </span>
+                  <input
+                    type="text"
+                    value={targetCompaniesInput}
+                    onChange={(e) => setTargetCompaniesInput(e.target.value)}
+                    placeholder={isFr ? 'Ex. Stripe, Doctolib, Capgemini…' : 'e.g. Stripe, Shopify, Siemens…'}
+                    className="w-full px-3.5 py-2.5 text-sm border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                  />
+                </label>
+              </div>
+
+              {/* Excluded Companies */}
+              <div className="space-y-2">
+                <span className="text-xs font-semibold text-jf-navy block">
+                  {isFr ? 'Entreprises à exclure de cette campagne' : 'Companies to exclude from this campaign'}
+                </span>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={excludedDraft}
+                    onChange={(e) => setExcludedDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addExcludedCompany();
+                      }
+                    }}
+                    placeholder={isFr ? 'Nom d’une entreprise à ignorer…' : 'Company name to skip…'}
+                    className="flex-1 px-3.5 py-2 text-xs border border-jf-border rounded-xl bg-white focus:outline-none focus:border-jf-blue"
+                  />
+                  <button
+                    type="button"
+                    onClick={addExcludedCompany}
+                    className="px-3.5 py-2 text-xs font-semibold text-jf-navy bg-jf-ice border border-jf-border hover:bg-jf-soft rounded-xl inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Ban className="w-3.5 h-3.5" />
+                    <span>{isFr ? 'Exclure' : 'Exclude'}</span>
+                  </button>
+                </div>
+                {(excludedCompanies.length > 0 || globalExclusions.length > 0) && (
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {excludedCompanies.map((company) => (
+                      <span
+                        key={company}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800"
+                      >
+                        <span>{company}</span>
                         <button
                           type="button"
                           onClick={() =>
-                            setSelectedLanguages(selectedLanguages.filter((x) => x !== customLang))
+                            setExcludedCompanies((prev) => prev.filter((item) => item !== company))
                           }
-                          className="hover:text-rose-200 cursor-pointer"
+                          className="hover:text-rose-950 cursor-pointer"
                         >
                           <X className="w-3 h-3" />
                         </button>
                       </span>
                     ))}
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* SECTION 3 — Localisation, mobilité, mode de travail, contrats & rémunération */}
-        <div className="space-y-4">
-          <div className="flex items-center gap-2 pb-2 border-b border-jf-border">
-            <Globe className="w-4 h-4 text-jf-blue" />
-            <h3 className="text-sm font-bold text-jf-navy">
-              {isFr ? '3. Localisation, conditions et rémunération' : '3. Location, work preferences & compensation'}
-            </h3>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Pays recherchés' : 'Target countries'}
-              </label>
-              <input
-                type="text"
-                value={countriesInput}
-                onChange={(e) => setCountriesInput(e.target.value)}
-                placeholder={isFr ? 'Ex. France, Canada, Belgique, Suisse, International' : 'e.g. France, Canada, United Kingdom, Remote'}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Villes recherchées' : 'Target cities'}
-              </label>
-              <input
-                type="text"
-                value={citiesInput}
-                onChange={(e) => setCitiesInput(e.target.value)}
-                placeholder={isFr ? 'Ex. Paris, Lyon, Montréal, Bruxelles' : 'e.g. Paris, Montreal, London'}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Mobilité géographique' : 'Geographic mobility'}
-              </label>
-              <select
-                value={mobility}
-                onChange={(e) => setMobility(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              >
-                <option value="">
-                  {isFr ? 'Sélectionner votre mobilité...' : 'Select mobility...'}
-                </option>
-                {MOBILITY_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {isFr ? opt.labelFr : opt.labelEn}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Rayon géographique autour des villes (km)' : 'Search radius around cities (km)'}
-              </label>
-              <input
-                type="number"
-                min={0}
-                max={500}
-                value={radiusKm}
-                onChange={(e) => setRadiusKm(Number(e.target.value || 0))}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white tabular-nums"
-              />
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-jf-navy">
-                {isFr ? 'Mode de travail souhaité' : 'Preferred work mode'}
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {WORK_MODE_OPTIONS.map((opt) => {
-                  const active = workModes.includes(opt.value);
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => toggleItem(workModes, opt.value, setWorkModes)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
-                        active
-                          ? 'bg-jf-navy text-white border-jf-navy'
-                          : 'bg-white text-slate-700 border-jf-border hover:border-jf-blue'
-                      }`}
-                    >
-                      {active && <Check className="w-3 h-3" />}
-                      <span>{isFr ? opt.labelFr : opt.labelEn}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <label className="block text-xs font-semibold text-jf-navy">
-                {isFr ? 'Types de contrats recherchés' : 'Contract types'}
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {CONTRACT_OPTIONS.map((opt) => {
-                  const active = contractTypes.includes(opt.value);
-                  return (
-                    <button
-                      key={opt.value}
-                      type="button"
-                      onClick={() => toggleItem(contractTypes, opt.value, setContractTypes)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
-                        active
-                          ? 'bg-jf-navy text-white border-jf-navy'
-                          : 'bg-white text-slate-700 border-jf-border hover:border-jf-blue'
-                      }`}
-                    >
-                      {active && <Check className="w-3 h-3" />}
-                      <span>{isFr ? opt.labelFr : opt.labelEn}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-jf-navy mb-1">
-                  {isFr ? 'Rémunération annuelle min.' : 'Minimum annual salary'}
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={1000}
-                  value={salaryMin}
-                  onChange={(e) => setSalaryMin(e.target.value)}
-                  placeholder="45000"
-                  className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-jf-navy mb-1">
-                  {isFr ? 'Rémunération annuelle max.' : 'Maximum annual salary'}
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={1000}
-                  value={salaryMax}
-                  onChange={(e) => setSalaryMax(e.target.value)}
-                  placeholder="65000"
-                  className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white tabular-nums"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-jf-navy mb-1">
-                  {isFr ? 'Devise' : 'Currency'}
-                </label>
-                <select
-                  value={salaryCurrency}
-                  onChange={(e) => setSalaryCurrency(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-                >
-                  {CURRENCY_OPTIONS.map((cur) => (
-                    <option key={cur} value={cur}>
-                      {cur}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* SECTION 4 — Disponibilité, autorisation de travail, exclusions & envoi */}
-        <div className="space-y-4">
-          <div className="flex items-center gap-2 pb-2 border-b border-jf-border">
-            <ShieldCheck className="w-4 h-4 text-jf-blue" />
-            <h3 className="text-sm font-bold text-jf-navy">
-              {isFr ? '4. Disponibilité, autorisation de travail et préférences' : '4. Availability, work authorization & preferences'}
-            </h3>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Disponibilité' : 'Availability'}
-              </label>
-              <select
-                value={availability}
-                onChange={(e) => setAvailability(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              >
-                <option value="">
-                  {isFr ? 'Sélectionner votre disponibilité...' : 'Select availability...'}
-                </option>
-                {AVAILABILITY_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {isFr ? opt.labelFr : opt.labelEn}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Autorisation de travail' : 'Work authorization'}
-              </label>
-              <select
-                value={workAuthorization}
-                onChange={(e) => {
-                  setWorkAuthorization(e.target.value);
-                  if (e.target.value === 'Parrainage de visa requis') {
-                    setVisaSponsorshipRequired(true);
-                  }
-                }}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              >
-                <option value="">
-                  {isFr ? 'Sélectionner votre statut...' : 'Select work authorization...'}
-                </option>
-                {WORK_AUTH_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {isFr ? opt.labelFr : opt.labelEn}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="md:col-span-2">
-              <label className="inline-flex items-center gap-2.5 text-xs font-medium text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={visaSponsorshipRequired}
-                  onChange={(e) => setVisaSponsorshipRequired(e.target.checked)}
-                  className="rounded border-jf-border text-jf-blue focus:ring-jf-blue"
-                />
-                <span>
-                  {isFr
-                    ? 'J’ai besoin d’un parrainage de visa ou d’un accompagnement permis de travail'
-                    : 'I require visa sponsorship or work permit support'}
-                </span>
-              </label>
-            </div>
-
-            <div className="md:col-span-2 space-y-2">
-              <label className="block text-xs font-semibold text-jf-navy">
-                {isFr ? 'Secteurs prioritaires (optionnel)' : 'Priority sectors (optional)'}
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {SECTOR_CHOICES.map((sec) => {
-                  const active = sectors.includes(sec);
-                  return (
-                    <button
-                      key={sec}
-                      type="button"
-                      onClick={() => toggleItem(sectors, sec, setSectors)}
-                      className={`px-2.5 py-1 text-xs rounded-md border transition-colors cursor-pointer ${
-                        active
-                          ? 'bg-jf-navy text-white border-jf-navy'
-                          : 'bg-white text-slate-600 border-jf-border hover:border-jf-blue'
-                      }`}
-                    >
-                      {sec}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Entreprises cibles prioritaires (optionnel)' : 'Priority target companies (optional)'}
-              </label>
-              <input
-                type="text"
-                value={targetCompaniesInput}
-                onChange={(e) => setTargetCompaniesInput(e.target.value)}
-                placeholder={isFr ? 'Ex. Stripe, Doctolib, Qonto' : 'e.g. Stripe, Doctolib, Qonto'}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Entreprises à exclure (employeur actuel, etc.)' : 'Excluded companies (current employer, etc.)'}
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={excludedDraft}
-                  onChange={(e) => setExcludedDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      addExcludedCompany();
-                    }
-                  }}
-                  placeholder={isFr ? 'Nom de l’entreprise à ignorer...' : 'Company name to exclude...'}
-                  className="flex-1 px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-                />
-                <button
-                  type="button"
-                  onClick={addExcludedCompany}
-                  className="px-3 py-2 text-xs font-semibold text-jf-navy bg-jf-ice border border-jf-border hover:border-jf-blue rounded-lg inline-flex items-center gap-1 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>{isFr ? 'Exclure' : 'Exclude'}</span>
-                </button>
-              </div>
-              {(excludedCompanies.length > 0 || globalExclusions.length > 0) && (
-                <div className="flex flex-wrap gap-1.5 mt-2">
-                  {excludedCompanies.map((comp) => (
-                    <span
-                      key={comp}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 text-xs bg-rose-50 text-rose-700 border border-rose-200 rounded"
-                    >
-                      <Ban className="w-3 h-3" />
-                      {comp}
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExcludedCompanies(excludedCompanies.filter((x) => x !== comp))
-                        }
-                        className="hover:text-rose-900 cursor-pointer"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </span>
-                  ))}
-                  {globalExclusions
-                    .filter(
-                      (g) =>
-                        !excludedCompanies.some(
-                          (e) => e.toLowerCase() === g.companyName.toLowerCase()
-                        )
-                    )
-                    .slice(0, 6)
-                    .map((g) => (
+                    {globalExclusions.map((ex) => (
                       <span
-                        key={g.id}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 text-xs bg-slate-100 text-slate-600 border border-slate-200 rounded"
+                        key={ex.id}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-jf-ice border border-jf-border text-xs text-slate-600"
                       >
-                        <Ban className="w-3 h-3" />
-                        {g.companyName}
+                        <span>{ex.companyName}</span>
+                        <span className="text-[10px] text-slate-400">({isFr ? 'global' : 'global'})</span>
                       </span>
                     ))}
-                </div>
-              )}
-            </div>
-
-            <div className="md:col-span-2">
-              <label className="block text-xs font-semibold text-jf-navy mb-1">
-                {isFr ? 'Signature e-mail pour les candidatures' : 'Email signature for applications'}
-              </label>
-              <textarea
-                rows={3}
-                value={emailSignature}
-                onChange={(e) => setEmailSignature(e.target.value)}
-                placeholder={isFr ? 'Cordialement,\nPrénom Nom\nTéléphone' : 'Best regards,\nFull Name\nPhone'}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white"
-              />
-            </div>
-
-            {/* Automation Option (Premium gated) */}
-            <div className="md:col-span-2 p-4 rounded-xl border border-jf-border bg-jf-ice space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="flex items-start gap-2.5">
-                  <FileText className="w-4 h-4 text-jf-blue shrink-0 mt-0.5" />
-                  <div>
-                    <div className="text-xs font-bold text-jf-navy">
-                      {isFr ? 'Mode d’envoi des candidatures' : 'Application dispatch mode'}
-                    </div>
-                    <p className="text-xs text-slate-600 mt-0.5">
-                      {canUseAutoCampaign
-                        ? isFr
-                          ? 'Par défaut, JOBFOUNDS recherche et prépare chaque candidature pour votre validation. Vous pouvez activer l’envoi automatique sur les offres vérifiées compatibles.'
-                          : 'By default, JOBFOUNDS discovers and prepares each application for your review. You can enable automated dispatch for verified matching offers.'
-                        : isFr
-                          ? 'Votre compte inclut la recherche continue et la préparation des candidatures. L’envoi automatisé en arrière-plan est inclus dans le Plan Premium.'
-                          : 'Your account includes continuous search and application preparation. Background automated dispatch is included in the Premium Plan.'}
-                    </p>
                   </div>
-                </div>
-                {!canUseAutoCampaign && (
-                  <button
-                    type="button"
-                    onClick={onUpgradePlan}
-                    className="px-3 py-1.5 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark rounded-lg inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
-                  >
-                    <Lock className="w-3.5 h-3.5" />
-                    <span>{isFr ? 'Plan Premium' : 'Premium Plan'}</span>
-                  </button>
                 )}
               </div>
 
-              {canUseAutoCampaign && (
-                <div className="space-y-2 pt-1">
-                  <label className="flex items-center gap-2.5 text-xs font-semibold text-jf-navy cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={autoApplyEnabled}
-                      onChange={(e) => {
-                        setAutoApplyEnabled(e.target.checked);
-                        if (!e.target.checked) setConsentGranted(false);
-                      }}
-                      className="rounded border-jf-border text-jf-blue focus:ring-jf-blue"
-                    />
-                    <span>
-                      {isFr
-                        ? 'Activer l’envoi automatisé des candidatures vérifiées en arrière-plan'
-                        : 'Enable automated dispatch of verified applications in the background'}
-                    </span>
-                  </label>
+              {/* Email Signature */}
+              <label className="block space-y-1.5">
+                <span className="text-xs font-semibold text-jf-navy">
+                  {isFr ? 'Signature utilisée pour vos candidatures' : 'Application email signature'}
+                </span>
+                <textarea
+                  rows={2}
+                  value={emailSignature}
+                  onChange={(e) => setEmailSignature(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-xs border border-jf-border rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-jf-blue/30 focus:border-jf-blue"
+                />
+              </label>
 
-                  {autoApplyEnabled && (
-                    <label className="flex items-start gap-2.5 text-xs text-slate-700 pl-6 cursor-pointer">
+              {/* Auto-apply option */}
+              <div className="p-4 rounded-xl bg-jf-ice border border-jf-border space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2 text-xs font-bold text-jf-navy">
+                      <ShieldCheck className="w-4 h-4 text-jf-blue" />
+                      <span>
+                        {isFr ? 'Envoi automatisé des candidatures vérifiées' : 'Automated sending for verified matches'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600">
+                      {isFr
+                        ? 'En mode standard, chaque offre trouvée est présentée pour validation manuelle. En mode Premium, les offres compatibles peuvent être envoyées automatiquement.'
+                        : 'In standard mode, discovered offers await your manual approval. With Premium, compatible offers can be sent automatically.'}
+                    </p>
+                  </div>
+                  {canUseAutoCampaign ? (
+                    <label className="inline-flex items-center gap-2 text-xs font-semibold text-jf-navy shrink-0 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={consentGranted}
-                        onChange={(e) => setConsentGranted(e.target.checked)}
-                        className="mt-0.5 rounded border-jf-border text-jf-blue focus:ring-jf-blue"
+                        checked={autoApplyEnabled}
+                        onChange={(e) => setAutoApplyEnabled(e.target.checked)}
+                        className="accent-jf-blue"
                       />
-                      <span>
-                        {isFr
-                          ? 'Je donne mon consentement explicite pour que JOBFOUNDS transmette mon CV et ma lettre personnalisée aux offres réelles correspondant à mes critères (en excluant les entreprises listées).'
-                          : 'I explicitly authorize JOBFOUNDS to submit my CV and tailored cover letter to verified matching offers (excluding my blocked companies).'}
-                      </span>
+                      <span>{isFr ? 'Activer' : 'Enable'}</span>
                     </label>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={onUpgradePlan}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-jf-border text-xs font-semibold text-jf-blue hover:bg-jf-soft shrink-0 cursor-pointer"
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span>{isFr ? 'Passer en Premium' : 'Upgrade to Premium'}</span>
+                    </button>
                   )}
                 </div>
+
+                {autoApplyEnabled && canUseAutoCampaign && (
+                  <label className="flex items-start gap-2 pt-2 border-t border-jf-border cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={consentGranted}
+                      onChange={(e) => setConsentGranted(e.target.checked)}
+                      className="mt-0.5 accent-jf-blue"
+                    />
+                    <span className="text-xs text-slate-700">
+                      {isFr
+                        ? 'J’autorise explicitement JOBFOUNDS à soumettre mes candidatures vérifiées correspondant aux critères exacts de cette campagne.'
+                        : 'I explicitly authorize JOBFOUNDS to submit verified applications matching this campaign’s exact criteria.'}
+                    </span>
+                  </label>
+                )}
+              </div>
+
+              {/* Clean Review Summary */}
+              <div className="p-4 rounded-xl bg-jf-soft/60 border border-jf-sky space-y-2.5">
+                <div className="text-xs font-bold uppercase tracking-wider text-jf-blue">
+                  {isFr ? 'Récapitulatif de votre campagne' : 'Campaign summary'}
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-1.5 text-xs text-slate-700">
+                  <div>
+                    <span className="text-slate-500">{isFr ? 'Nom : ' : 'Name: '}</span>
+                    <strong className="text-jf-navy">{name || '—'}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{isFr ? 'Situation : ' : 'Situation: '}</span>
+                    <strong className="text-jf-navy">{currentSituation || '—'}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{isFr ? 'Postes : ' : 'Roles: '}</span>
+                    <strong className="text-jf-navy">{jobTitlesInput || professionsInput || '—'}</strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{isFr ? 'Localisation : ' : 'Location: '}</span>
+                    <strong className="text-jf-navy">
+                      {[countriesInput, citiesInput].filter(Boolean).join(' · ') ||
+                        (workModes.length > 0 ? workModes.join(', ') : '—')}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{isFr ? 'Contrats : ' : 'Contracts: '}</span>
+                    <strong className="text-jf-navy">
+                      {contractTypes.length > 0 ? contractTypes.join(', ') : '—'}
+                    </strong>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">{isFr ? 'CV lié : ' : 'Linked CV: '}</span>
+                    <strong className="text-jf-navy">
+                      {selectedCv?.versionName || (isFr ? 'Aucun' : 'None')}
+                    </strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Footer Navigation Controls */}
+          <div className="pt-5 border-t border-jf-border flex flex-wrap items-center justify-between gap-3">
+            <div>
+              {step === 0 ? (
+                <button
+                  type="button"
+                  onClick={onCancel}
+                  disabled={submitting}
+                  className="px-4 py-2.5 text-xs font-semibold text-slate-600 hover:text-jf-navy bg-white border border-jf-border rounded-xl cursor-pointer"
+                >
+                  {isFr ? 'Annuler' : 'Cancel'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handlePrevStep}
+                  disabled={submitting}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-jf-navy bg-white border border-jf-border hover:bg-jf-ice rounded-xl cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>{isFr ? 'Précédent' : 'Previous'}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {step < 3 ? (
+                <button
+                  type="button"
+                  onClick={handleNextStep}
+                  disabled={submitting}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white gop-grad-btn rounded-xl cursor-pointer"
+                >
+                  <span>{isFr ? 'Continuer' : 'Continue'}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void handleValidateAndSubmit(false)}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-jf-navy bg-jf-ice border border-jf-border hover:bg-jf-soft rounded-xl cursor-pointer disabled:opacity-60"
+                  >
+                    {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                    <span>{isFr ? 'Enregistrer en brouillon' : 'Save as draft'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => void handleValidateAndSubmit(true)}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 text-xs sm:text-sm font-semibold text-white gop-grad-btn rounded-xl cursor-pointer disabled:opacity-60"
+                  >
+                    {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Rocket className="w-4 h-4" />}
+                    <span>
+                      {isEditing
+                        ? isFr
+                          ? 'Mettre à jour et relancer'
+                          : 'Update & run search'
+                        : isFr
+                          ? 'Lancer la campagne'
+                          : 'Launch campaign'}
+                    </span>
+                  </button>
+                </>
               )}
             </div>
           </div>
-        </div>
-      </div>
-
-      {/* Footer Actions */}
-      <div className="px-6 py-4 border-t border-jf-border bg-jf-ice flex flex-wrap items-center justify-between gap-3">
-        <button
-          type="button"
-          onClick={onCancel}
-          disabled={submitting}
-          className="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-jf-border hover:border-slate-400 rounded-lg cursor-pointer disabled:opacity-50"
-        >
-          {isFr ? 'Annuler' : 'Cancel'}
-        </button>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          {!isEditing && (
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => void handleValidateAndSubmit(false)}
-              className="px-4 py-2 text-xs font-semibold text-jf-navy bg-white border border-jf-border hover:border-jf-blue rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              {submitting ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Save className="w-3.5 h-3.5" />
-              )}
-              <span>{isFr ? 'Enregistrer en brouillon' : 'Save as draft'}</span>
-            </button>
-          )}
-
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => void handleValidateAndSubmit(!isEditing)}
-            className="px-5 py-2 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            {submitting ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : isEditing ? (
-              <Save className="w-3.5 h-3.5" />
-            ) : (
-              <Rocket className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {isEditing
-                ? isFr
-                  ? 'Enregistrer les modifications'
-                  : 'Save changes'
-                : isFr
-                  ? 'Créer et lancer la campagne'
-                  : 'Create & launch campaign'}
-            </span>
-          </button>
         </div>
       </div>
     </section>

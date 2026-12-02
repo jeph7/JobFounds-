@@ -1592,11 +1592,7 @@ export default function App() {
     (activeTab === 'career' && careerSubTab === 'interview');
 
   return (
-    <div
-      className={`min-h-screen flex ${
-        isWarmCanvasHub ? 'bg-[#FAF9F5] text-[#111111]' : 'bg-jf-ice text-jf-navy'
-      }`}
-    >
+    <div className="min-h-screen flex bg-jf-ice text-jf-navy">
       <Sidebar
         activeTab={activeTab}
         careerSubTab={careerSubTab}
@@ -2115,9 +2111,9 @@ export default function App() {
             )}
           </Suspense>
 
-          {/* Discreet secondary module links below warm-canvas hubs so all tools remain 1 click away without cluttering the top */}
+          {/* Discreet secondary module links below clean hub views so all tools remain 1 click away without cluttering the top */}
           {isWarmCanvasHub && activeTab === 'matching' && jobBoostMode === 'campaigns' && (
-            <div className="mt-10 pt-5 border-t border-[#EAE9E2] flex flex-wrap items-center justify-between gap-3 text-xs text-[#7D7C76]">
+            <div className="mt-10 pt-5 border-t border-jf-border flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
               <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
                 <button
                   type="button"
@@ -2125,23 +2121,23 @@ export default function App() {
                     setJobBoostMode('matching');
                     setActiveTab('matching');
                   }}
-                  className="hover:text-[#111111] transition-colors cursor-pointer"
+                  className="hover:text-jf-blue transition-colors cursor-pointer"
                 >
                   {lang === 'fr' ? 'Recommandations ciblées' : 'Targeted Recommendations'}
                 </button>
-                <span aria-hidden="true" className="text-[#D4D3CC]">·</span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
                 <button
                   type="button"
                   onClick={() => setActiveTab('companies')}
-                  className="hover:text-[#111111] transition-colors cursor-pointer"
+                  className="hover:text-jf-blue transition-colors cursor-pointer"
                 >
                   {lang === 'fr' ? 'Entreprises qui recrutent' : 'Hiring Companies'}
                 </button>
-                <span aria-hidden="true" className="text-[#D4D3CC]">·</span>
+                <span aria-hidden="true" className="text-slate-300">·</span>
                 <button
                   type="button"
                   onClick={() => setActiveTab('watchlist')}
-                  className="hover:text-[#111111] transition-colors cursor-pointer"
+                  className="hover:text-jf-blue transition-colors cursor-pointer"
                 >
                   {lang === 'fr' ? 'Alertes & Suivi' : 'Alerts & Radar'}
                 </button>
@@ -2150,7 +2146,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('account')}
-                  className="hover:text-[#111111] transition-colors cursor-pointer tabular-nums"
+                  className="hover:text-jf-blue transition-colors cursor-pointer tabular-nums"
                 >
                   {lang === 'fr' ? 'Auto-Apply : ' : 'Auto-Apply: '}
                   {entitlements.quotas.monthlyAutoLimit < 0
@@ -2168,11 +2164,11 @@ export default function App() {
           )}
 
           {isWarmCanvasHub && activeTab === 'cv' && (
-            <div className="mt-10 pt-5 border-t border-[#EAE9E2] flex flex-wrap items-center justify-between gap-3 text-xs text-[#7D7C76]">
+            <div className="mt-10 pt-5 border-t border-jf-border flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
               <button
                 type="button"
                 onClick={() => setActiveTab('ats')}
-                className="hover:text-[#111111] transition-colors cursor-pointer"
+                className="hover:text-jf-blue transition-colors cursor-pointer"
               >
                 {lang === 'fr'
                   ? 'Ouvrir l’Audit ATS & Adaptation au poste →'

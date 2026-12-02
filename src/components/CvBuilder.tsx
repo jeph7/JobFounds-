@@ -618,10 +618,10 @@ export function CvBuilder({
         {/* Header */}
         <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
-            <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D7C76]">
+            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-jf-blue">
               CVBOOST
             </p>
-            <h1 className="font-display text-2xl sm:text-[32px] font-bold tracking-tight text-[#111111]">
+            <h1 className="font-display text-2xl sm:text-[32px] font-bold tracking-tight text-jf-navy">
               {isFr ? 'Mes CV générés' : 'My Generated CVs'}
             </h1>
           </div>
@@ -629,9 +629,9 @@ export function CvBuilder({
           <button
             type="button"
             onClick={() => handleCreateBlankVersion('editor')}
-            className="inline-flex items-center justify-center gap-2.5 self-start sm:self-auto px-5 py-3 rounded-2xl bg-[#F7BD2C] hover:bg-[#EBAE1E] active:scale-[0.99] text-[#111111] text-sm font-semibold shadow-[0_6px_18px_-6px_rgba(247,189,44,0.65)] transition-all cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center justify-center gap-2.5 self-start sm:self-auto px-5 py-3 rounded-2xl gop-grad-btn text-white text-sm font-semibold cursor-pointer whitespace-nowrap"
           >
-            <span className="w-5 h-5 rounded-full bg-[#14171A] text-white inline-flex items-center justify-center">
+            <span className="w-5 h-5 rounded-full bg-white/20 text-white inline-flex items-center justify-center">
               <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
             </span>
             <span>{isFr ? 'Créer un CV' : 'Create a CV'}</span>
@@ -646,14 +646,14 @@ export function CvBuilder({
               onClick={() => setStatusFilter('all')}
               className={`inline-flex items-center gap-2 px-4 py-2 rounded-full text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
                 statusFilter === 'all'
-                  ? 'bg-[#0F211C] text-white shadow-xs'
-                  : 'bg-white border border-[#E5E4DE] text-[#3F403D] hover:bg-[#F3F2EC]'
+                  ? 'bg-jf-navy text-white shadow-xs'
+                  : 'bg-white border border-jf-border text-jf-dark hover:bg-jf-soft/60'
               }`}
             >
               <span>{isFr ? 'Tous' : 'All'}</span>
               <span
                 className={`tabular-nums ${
-                  statusFilter === 'all' ? 'text-white/75' : 'text-[#8C8B84]'
+                  statusFilter === 'all' ? 'text-white/75' : 'text-slate-400'
                 }`}
               >
                 {statusCounts.all}
@@ -669,14 +669,14 @@ export function CvBuilder({
                   onClick={() => setStatusFilter(st.id)}
                   className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-full text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     active
-                      ? 'bg-[#0F211C] text-white shadow-xs'
-                      : 'bg-white border border-[#E5E4DE] text-[#2D2E2B] hover:bg-[#F3F2EC]'
+                      ? 'bg-jf-navy text-white shadow-xs'
+                      : 'bg-white border border-jf-border text-jf-dark hover:bg-jf-soft/60'
                   }`}
                 >
                   <span className={`w-1.5 h-1.5 rounded-full ${active ? 'bg-white' : st.dotClass}`} />
                   <span>{isFr ? st.labelFr : st.labelEn}</span>
                   <span
-                    className={`tabular-nums ${active ? 'text-white/75' : 'text-[#8C8B84]'}`}
+                    className={`tabular-nums ${active ? 'text-white/75' : 'text-slate-400'}`}
                   >
                     {statusCounts[st.id]}
                   </span>
@@ -687,7 +687,7 @@ export function CvBuilder({
 
           <div className="flex items-center gap-3 self-start lg:self-auto w-full lg:w-auto">
             <div className="relative flex-1 sm:w-64">
-              <Search className="w-4 h-4 text-[#8C8B84] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
@@ -695,16 +695,16 @@ export function CvBuilder({
                 placeholder={
                   isFr ? 'Rechercher un poste, une entreprise…' : 'Search a role, company…'
                 }
-                className="w-full pl-9 pr-3.5 py-2 rounded-full bg-white border border-[#E5E4DE] text-xs text-[#111111] placeholder:text-[#989790] focus:outline-none focus:border-[#111111]"
+                className="w-full pl-9 pr-3.5 py-2 rounded-full bg-white border border-jf-border text-xs text-jf-navy placeholder:text-slate-400 focus:outline-none focus:border-jf-blue"
               />
             </div>
 
             <button
               type="button"
               onClick={() => setSortOrder((prev) => (prev === 'newest' ? 'oldest' : 'newest'))}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#2D2E2B] hover:text-[#111111] whitespace-nowrap cursor-pointer px-2 py-1.5"
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-jf-dark hover:text-jf-blue whitespace-nowrap cursor-pointer px-2 py-1.5"
             >
-              <ArrowDownUp className="w-3.5 h-3.5 text-[#6E6D67]" />
+              <ArrowDownUp className="w-3.5 h-3.5 text-slate-500" />
               <span>
                 {sortOrder === 'newest'
                   ? isFr
@@ -720,7 +720,7 @@ export function CvBuilder({
 
         {/* Counter */}
         <div className="flex items-center justify-between gap-3">
-          <p className="text-xs font-medium text-[#7D7C76] tabular-nums">
+          <p className="text-xs font-medium text-slate-500 tabular-nums">
             {filteredVersions.length} CV
           </p>
           <button
@@ -732,7 +732,7 @@ export function CvBuilder({
                 setView('import');
               }
             }}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5A5954] hover:text-[#111111] cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-jf-blue cursor-pointer"
           >
             <FileUp className="w-3.5 h-3.5" />
             <span>{isFr ? 'Importer un fichier CV (PDF, DOCX)' : 'Import a CV file (PDF, DOCX)'}</span>
@@ -741,8 +741,8 @@ export function CvBuilder({
 
         {/* CV Cards Grid */}
         {filteredVersions.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-[#DFDDD4] bg-[#FAF9F5] px-6 py-14 text-center space-y-4">
-            <p className="text-sm text-[#7D7C76]">
+          <div className="rounded-2xl border border-dashed border-jf-sky bg-white/70 px-6 py-14 text-center space-y-4">
+            <p className="text-sm text-slate-500">
               {versions.length === 0
                 ? isFr
                   ? 'Aucun CV enregistré pour le moment.'
@@ -755,7 +755,7 @@ export function CvBuilder({
               <button
                 type="button"
                 onClick={() => handleCreateBlankVersion('editor')}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#F7BD2C] hover:bg-[#EBAE1E] text-[#111111] text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl gop-grad-btn text-white text-xs font-semibold cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>{isFr ? 'Créer un CV' : 'Create a CV'}</span>
@@ -763,7 +763,7 @@ export function CvBuilder({
               <button
                 type="button"
                 onClick={() => handleCreateBlankVersion('import')}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-[#E5E4DE] text-[#2D2E2B] hover:bg-[#F3F2EC] text-xs font-semibold cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-jf-border text-jf-navy hover:bg-jf-soft/60 text-xs font-semibold cursor-pointer"
               >
                 <FileUp className="w-3.5 h-3.5" />
                 <span>{isFr ? 'Importer un CV' : 'Import CV'}</span>
@@ -786,7 +786,7 @@ export function CvBuilder({
               return (
                 <article
                   key={cv.id}
-                  className="group rounded-2xl bg-white border border-[#E7E6E0] shadow-[0_1px_2px_rgba(0,0,0,0.03)] hover:shadow-[0_10px_28px_-14px_rgba(17,17,17,0.18)] transition-all flex flex-col"
+                  className="group rounded-2xl bg-white border border-jf-border shadow-[0_2px_8px_rgba(11,18,32,0.03)] hover:shadow-[0_12px_28px_-14px_rgba(37,99,235,0.22)] hover:border-jf-sky transition-all flex flex-col"
                 >
                   {/* Visual Preview Area */}
                   {generated ? (
@@ -804,13 +804,13 @@ export function CvBuilder({
                           setView('editor');
                         }
                       }}
-                      className="relative h-56 overflow-hidden rounded-t-2xl bg-[#F4F4F2] border-b border-[#EFECE6] cursor-pointer"
+                      className="relative h-56 overflow-hidden rounded-t-2xl bg-jf-ice border-b border-jf-border cursor-pointer"
                     >
                       <div className="pointer-events-none origin-top-left scale-[0.42] w-[238%] select-none">
                         <CvDocumentRenderer cv={cv} lang={lang} miniature />
                       </div>
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/25 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
-                        <span className="px-3.5 py-2 rounded-xl bg-white/95 text-[#111111] text-xs font-semibold shadow-sm">
+                      <div className="absolute inset-0 bg-gradient-to-t from-jf-navy/35 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
+                        <span className="px-3.5 py-2 rounded-xl bg-white/95 text-jf-navy text-xs font-semibold shadow-sm">
                           {isFr ? 'Ouvrir l’éditeur' : 'Open editor'}
                         </span>
                         <button
@@ -820,7 +820,7 @@ export function CvBuilder({
                             handleDuplicateVersion(cv);
                           }}
                           title={isFr ? 'Dupliquer' : 'Duplicate'}
-                          className="p-2 rounded-xl bg-white/95 text-[#2D2E2B] hover:text-[#111111] shadow-sm cursor-pointer"
+                          className="p-2 rounded-xl bg-white/95 text-jf-dark hover:text-jf-blue shadow-sm cursor-pointer"
                         >
                           <CopyPlus className="w-3.5 h-3.5" />
                         </button>
@@ -838,8 +838,8 @@ export function CvBuilder({
                       </div>
                     </div>
                   ) : (
-                    <div className="relative h-56 rounded-t-2xl bg-[#C8CCCF]/80 border-b border-[#E4E4E0] flex flex-col items-center justify-center gap-3 px-4">
-                      <FilePlus2 className="w-7 h-7 text-[#6E7378]/70" />
+                    <div className="relative h-56 rounded-t-2xl bg-slate-200/70 border-b border-jf-border flex flex-col items-center justify-center gap-3 px-4">
+                      <FilePlus2 className="w-7 h-7 text-slate-500/80" />
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
@@ -847,21 +847,21 @@ export function CvBuilder({
                             onSelectVersion(cv.id);
                             setView('guided');
                           }}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white/95 hover:bg-white text-[#4A4E54] hover:text-[#111111] text-xs font-semibold shadow-xs transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-jf-soft text-jf-navy hover:text-jf-blue text-xs font-semibold shadow-xs transition-colors cursor-pointer"
                         >
-                          <Sparkles className="w-3.5 h-3.5 text-[#7A7E85]" />
+                          <Sparkles className="w-3.5 h-3.5 text-jf-blue" />
                           <span>{isFr ? 'Générer' : 'Generate'}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => handleDeleteVersion(cv.id)}
                           title={isFr ? 'Supprimer ce brouillon' : 'Delete draft'}
-                          className="p-2 rounded-xl bg-white/95 hover:bg-rose-50 text-[#7A7E85] hover:text-rose-600 shadow-xs transition-colors cursor-pointer"
+                          className="p-2 rounded-xl bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 shadow-xs transition-colors cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      <span className="text-xs font-medium text-[#5A5F66]">
+                      <span className="text-xs font-medium text-slate-600">
                         {isFr ? 'CV à générer' : 'CV to generate'}
                       </span>
                     </div>
@@ -875,7 +875,7 @@ export function CvBuilder({
                         onSelectVersion(cv.id);
                         setView(generated ? 'editor' : 'guided');
                       }}
-                      className="text-left text-sm font-bold text-[#111111] hover:text-[#1D4ED8] transition-colors truncate cursor-pointer"
+                      className="text-left text-sm font-bold text-jf-navy hover:text-jf-blue transition-colors truncate cursor-pointer"
                     >
                       {cardTitle}
                     </button>
@@ -888,27 +888,27 @@ export function CvBuilder({
                             e.stopPropagation();
                             setOpenStatusMenuId((prev) => (prev === cv.id ? null : cv.id));
                           }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#EFEFED] hover:bg-[#E6E5E0] text-[#4A4B47] text-xs font-medium transition-colors cursor-pointer"
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-jf-ice border border-jf-border hover:bg-jf-soft text-jf-dark text-xs font-medium transition-colors cursor-pointer"
                         >
                           <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dotClass}`} />
                           <span>{isFr ? statusMeta.labelFr : statusMeta.labelEn}</span>
-                          <ChevronDown className="w-3 h-3 text-[#7D7C76]" />
+                          <ChevronDown className="w-3 h-3 text-slate-500" />
                         </button>
 
                         {openStatusMenuId === cv.id && (
                           <div
                             onClick={(e) => e.stopPropagation()}
-                            className="absolute left-0 bottom-full mb-1.5 z-30 w-40 rounded-xl bg-white border border-[#E5E4DE] shadow-lg py-1"
+                            className="absolute left-0 bottom-full mb-1.5 z-30 w-40 rounded-xl bg-white border border-jf-border shadow-lg py-1"
                           >
                             {CV_STATUS_META.map((opt) => (
                               <button
                                 key={opt.id}
                                 type="button"
                                 onClick={() => handleUpdateCvStatus(cv.id, opt.id)}
-                                className={`w-full px-3 py-1.5 text-left text-xs flex items-center gap-2 hover:bg-[#F5F4EF] cursor-pointer ${
+                                className={`w-full px-3 py-1.5 text-left text-xs flex items-center gap-2 hover:bg-jf-soft/60 cursor-pointer ${
                                   cvStatus === opt.id
-                                    ? 'font-semibold text-[#111111]'
-                                    : 'text-[#4A4B47]'
+                                    ? 'font-semibold text-jf-navy'
+                                    : 'text-slate-600'
                                 }`}
                               >
                                 <span className={`w-1.5 h-1.5 rounded-full ${opt.dotClass}`} />
@@ -920,7 +920,7 @@ export function CvBuilder({
                       </div>
 
                       {cardDate && (
-                        <span className="text-[11px] font-medium text-[#8C8B84] tabular-nums">
+                        <span className="text-[11px] font-medium text-slate-400 tabular-nums">
                           {cardDate}
                         </span>
                       )}
@@ -940,23 +940,23 @@ export function CvBuilder({
   return (
     <div className="space-y-5">
       {/* Top Executive Header & Primary Action Bar */}
-      <div className="rounded-2xl border border-[#ECEBE4] bg-[#FAF9F5] p-5 shadow-xs">
+      <div className="rounded-2xl border border-jf-border bg-white p-5 shadow-xs">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="space-y-1.5">
             <button
               type="button"
               onClick={() => setView('library')}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#66655F] hover:text-[#111111] cursor-pointer"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-jf-blue cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>{isFr ? 'Retour à Mes CV générés' : 'Back to My Generated CVs'}</span>
             </button>
             <div className="flex items-center gap-2">
-              <h2 className="text-xl font-bold text-[#111111]">
+              <h2 className="text-xl font-bold text-jf-navy">
                 {currentCv.versionName || (isFr ? 'CV sans titre' : 'Untitled CV')}
               </h2>
             </div>
-            <p className="text-xs text-[#6E6D67]">
+            <p className="text-xs text-slate-600">
               {isFr
                 ? 'Importez votre CV réel (PDF, DOC, DOCX, TXT), choisissez parmi 13 modèles professionnels, adaptez sans invention et exportez en PDF ou Word.'
                 : 'Import your real CV (PDF, DOC, DOCX, TXT), choose from 13 executive templates, tailor truthfully, and export to PDF or DOCX.'}
@@ -967,7 +967,7 @@ export function CvBuilder({
             <button
               type="button"
               onClick={() => exportCvAsPdf(currentCv, lang)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#111111] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#2A2A2A] whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-jf-navy px-3.5 py-2 text-xs font-semibold text-white hover:bg-jf-dark whitespace-nowrap cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" />
               {isFr ? 'Exporter PDF' : 'Export PDF'}
@@ -976,7 +976,7 @@ export function CvBuilder({
               type="button"
               disabled={exportingWord}
               onClick={handleExportWord}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-[#E5E4DE] bg-white px-3.5 py-2 text-xs font-semibold text-[#2D2E2B] hover:bg-[#F3F2EC] whitespace-nowrap disabled:opacity-60 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-jf-border bg-white px-3.5 py-2 text-xs font-semibold text-jf-navy hover:bg-jf-ice whitespace-nowrap disabled:opacity-60 cursor-pointer"
             >
               {exportingWord ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FileText className="h-3.5 w-3.5" />}
               {isFr ? 'Exporter DOCX' : 'Export DOCX'}
@@ -985,7 +985,7 @@ export function CvBuilder({
         </div>
 
         {/* Workspace Navigation & Version Switcher */}
-        <div className="mt-4 flex flex-col gap-3 border-t border-[#E6E5DE] pt-4 lg:flex-row lg:items-center lg:justify-between">
+        <div className="mt-4 flex flex-col gap-3 border-t border-jf-border pt-4 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap gap-1.5">
             {navItems.map((tab) => (
               <button
@@ -994,8 +994,8 @@ export function CvBuilder({
                 onClick={() => setView(tab.id)}
                 className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   view === tab.id
-                    ? 'bg-[#0F211C] text-white shadow-xs'
-                    : 'bg-white border border-[#E5E4DE] text-[#2D2E2B] hover:bg-[#F3F2EC]'
+                    ? 'bg-jf-blue text-white shadow-xs'
+                    : 'bg-jf-ice border border-jf-border text-jf-navy hover:bg-jf-soft'
                 }`}
               >
                 {tab.icon}
@@ -1010,7 +1010,7 @@ export function CvBuilder({
               value={currentCv.id}
               onChange={(e) => onSelectVersion(e.target.value)}
               aria-label={isFr ? 'Version de CV' : 'CV Version'}
-              className="rounded-xl border border-[#E5E4DE] bg-white px-3 py-1.5 text-xs font-semibold text-[#111111] max-w-[210px]"
+              className="rounded-xl border border-jf-border bg-jf-ice px-3 py-1.5 text-xs font-semibold text-jf-navy max-w-[210px]"
             >
               {versions.map((v) => (
                 <option key={v.id} value={v.id}>
@@ -1022,7 +1022,7 @@ export function CvBuilder({
               type="button"
               onClick={() => handleDuplicateVersion(currentCv)}
               title={isFr ? 'Dupliquer cette version' : 'Duplicate version'}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#E5E4DE] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#2D2E2B] hover:bg-[#F3F2EC] whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-xl border border-jf-border bg-white px-2.5 py-1.5 text-xs font-semibold text-jf-navy hover:bg-jf-ice whitespace-nowrap cursor-pointer"
             >
               <CopyPlus className="h-3.5 w-3.5" />
               {isFr ? 'Dupliquer' : 'Duplicate'}
@@ -1031,7 +1031,7 @@ export function CvBuilder({
               type="button"
               onClick={() => handleCreateBlankVersion('editor')}
               title={isFr ? 'Nouvelle version vierge' : 'New blank version'}
-              className="inline-flex items-center gap-1 rounded-xl bg-[#F7BD2C] hover:bg-[#EBAE1E] px-2.5 py-1.5 text-xs font-semibold text-[#111111] whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-xl gop-grad-btn px-2.5 py-1.5 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
             >
               <Plus className="h-3.5 w-3.5" />
               {isFr ? 'Nouveau' : 'New'}

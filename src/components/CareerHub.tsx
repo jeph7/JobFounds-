@@ -1984,18 +1984,18 @@ export function CareerHub({
           <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-5">
             <div className="space-y-3">
               <div className="space-y-1">
-                <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D82AA]">
+                <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-jf-blue">
                   {lang === 'fr' ? 'ENTRAÎNEMENT' : 'TRAINING'}
                 </p>
-                <h1 className="font-display text-2xl sm:text-[32px] font-bold tracking-tight text-[#14194E]">
+                <h1 className="font-display text-2xl sm:text-[32px] font-bold tracking-tight text-jf-navy">
                   {lang === 'fr' ? 'Mes entretiens' : 'My Interviews'}
                 </h1>
               </div>
 
               {/* Ajoute ton CV connector pill */}
               <div className="relative inline-block">
-                <div className="inline-flex items-center gap-2.5 rounded-full bg-white border border-[#E7E8F3] shadow-[0_2px_10px_rgba(20,25,78,0.05)] p-1.5 pr-2">
-                  <span className="w-9 h-9 rounded-full bg-[#EEF0FF] text-[#28307A] inline-flex items-center justify-center shrink-0">
+                <div className="inline-flex items-center gap-2.5 rounded-full bg-white border border-jf-border shadow-[0_2px_10px_rgba(11,18,32,0.05)] p-1.5 pr-2">
+                  <span className="w-9 h-9 rounded-full bg-jf-soft text-jf-blue inline-flex items-center justify-center shrink-0">
                     <FileText className="w-4 h-4" />
                   </span>
                   <button
@@ -2008,7 +2008,7 @@ export function CareerHub({
                       }
                       setCvPickerOpen((prev) => !prev);
                     }}
-                    className="px-4 py-2 rounded-full bg-[#14194E] hover:bg-[#1D2469] text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap max-w-[240px] truncate"
+                    className="px-4 py-2 rounded-full bg-jf-navy hover:bg-jf-dark text-white text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap max-w-[240px] truncate"
                   >
                     {selectedInterviewCv
                       ? `${selectedInterviewCv.versionName || selectedInterviewCv.headline || 'CV'}`
@@ -2021,9 +2021,9 @@ export function CareerHub({
                 {cvPickerOpen && (
                   <div
                     onClick={(e) => e.stopPropagation()}
-                    className="absolute left-0 top-full mt-2 z-30 w-72 rounded-2xl bg-white border border-[#E2E4F3] shadow-xl p-2 space-y-1"
+                    className="absolute left-0 top-full mt-2 z-30 w-72 rounded-2xl bg-white border border-jf-border shadow-xl p-2 space-y-1"
                   >
-                    <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#7D82AA]">
+                    <div className="px-2.5 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
                       {lang === 'fr' ? 'CV lié à tes simulations' : 'CV linked to your practice'}
                     </div>
                     {cvVersions.map((cv) => {
@@ -2041,26 +2041,26 @@ export function CareerHub({
                           }}
                           className={`w-full px-3 py-2 rounded-xl text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
                             active
-                              ? 'bg-[#EEF0FF] text-[#14194E] font-semibold'
-                              : 'text-[#353A63] hover:bg-[#F5F6FC]'
+                              ? 'bg-jf-soft text-jf-blue font-semibold'
+                              : 'text-jf-dark hover:bg-jf-ice'
                           }`}
                         >
                           <span className="truncate">
                             {cv.versionName || cv.headline || (lang === 'fr' ? 'CV sans titre' : 'Untitled CV')}
                           </span>
-                          {active && <Check className="w-3.5 h-3.5 text-[#14194E] shrink-0" />}
+                          {active && <Check className="w-3.5 h-3.5 text-jf-blue shrink-0" />}
                         </button>
                       );
                     })}
                     {onOpenCvStudio && (
-                      <div className="pt-1 mt-1 border-t border-[#ECEEF8]">
+                      <div className="pt-1 mt-1 border-t border-jf-border">
                         <button
                           type="button"
                           onClick={() => {
                             setCvPickerOpen(false);
                             onOpenCvStudio();
                           }}
-                          className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold text-[#14194E] hover:bg-[#EEF0FF] inline-flex items-center gap-1.5 cursor-pointer"
+                          className="w-full px-3 py-2 rounded-xl text-left text-xs font-semibold text-jf-blue hover:bg-jf-soft inline-flex items-center gap-1.5 cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
                           <span>
@@ -2080,47 +2080,47 @@ export function CareerHub({
                 setFinalSessionReport(null);
                 setInterviewView('practice');
               }}
-              className="inline-flex items-center justify-center gap-2 self-start sm:self-auto px-6 py-3.5 rounded-full bg-[#14194E] hover:bg-[#1D2469] active:scale-[0.99] text-white text-sm font-semibold shadow-[0_8px_20px_-8px_rgba(20,25,78,0.55)] transition-all cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 self-start sm:self-auto px-6 py-3.5 rounded-full gop-grad-btn text-white text-sm font-semibold cursor-pointer whitespace-nowrap"
             >
               <Plus className="w-4 h-4 stroke-[2.5]" />
               <span>{lang === 'fr' ? 'Nouvel entraînement' : 'New practice'}</span>
             </button>
           </header>
 
-          {/* 3 Stat Cards in Soft Lavender */}
+          {/* 3 Stat Cards in JOBFOUNDS Soft Blue */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {/* ENTRETIENS */}
-            <div className="rounded-2xl bg-[#EEF1FF] border border-[#DFE4FF] p-5 sm:p-6 min-h-[156px] flex flex-col justify-between">
-              <div className="w-11 h-11 rounded-2xl bg-white shadow-[0_1px_3px_rgba(20,25,78,0.06)] flex items-center justify-center">
+            <div className="rounded-2xl bg-white border border-jf-border p-5 sm:p-6 min-h-[156px] flex flex-col justify-between shadow-[0_2px_8px_rgba(11,18,32,0.03)]">
+              <div className="w-11 h-11 rounded-2xl bg-jf-ice border border-jf-border flex items-center justify-center">
                 <span aria-hidden="true" className="text-[22px] leading-none select-none">
                   🎯
                 </span>
               </div>
               <div className="mt-5 space-y-1">
-                <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#7D82AA]">
+                <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-slate-500">
                   {lang === 'fr' ? 'ENTRETIENS' : 'INTERVIEWS'}
                 </div>
-                <div className="text-[32px] font-bold leading-none text-[#14194E] tabular-nums">
+                <div className="text-[32px] font-bold leading-none text-jf-navy tabular-nums">
                   {interviewStats.total}
                 </div>
-                <div className="text-xs text-[#7D82AA] pt-0.5">
+                <div className="text-xs text-slate-500 pt-0.5">
                   {lang === 'fr' ? 'tous terminés' : 'all completed'}
                 </div>
               </div>
             </div>
 
             {/* SCORE MOYEN */}
-            <div className="rounded-2xl bg-[#EEF1FF] border border-[#DFE4FF] p-5 sm:p-6 min-h-[156px] flex flex-col justify-between">
-              <div className="w-11 h-11 rounded-2xl bg-white shadow-[0_1px_3px_rgba(20,25,78,0.06)] flex items-center justify-center">
+            <div className="rounded-2xl bg-jf-soft border border-jf-sky p-5 sm:p-6 min-h-[156px] flex flex-col justify-between">
+              <div className="w-11 h-11 rounded-2xl bg-white shadow-[0_1px_3px_rgba(11,18,32,0.06)] flex items-center justify-center">
                 <span aria-hidden="true" className="text-[22px] leading-none select-none">
                   📈
                 </span>
               </div>
               <div className="mt-5 space-y-1">
-                <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#7D82AA]">
+                <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-jf-blue">
                   {lang === 'fr' ? 'SCORE MOYEN' : 'AVERAGE SCORE'}
                 </div>
-                <div className="text-[32px] font-bold leading-none text-[#14194E] tabular-nums">
+                <div className="text-[32px] font-bold leading-none text-jf-navy tabular-nums">
                   {interviewStats.avgScore !== null ? `${interviewStats.avgScore}/100` : '—'}
                 </div>
                 <div className="text-xs text-transparent select-none pt-0.5">.</div>
@@ -2128,20 +2128,20 @@ export function CareerHub({
             </div>
 
             {/* RECORD */}
-            <div className="rounded-2xl bg-[#EEF1FF] border border-[#DFE4FF] p-5 sm:p-6 min-h-[156px] flex flex-col justify-between">
-              <div className="w-11 h-11 rounded-2xl bg-white shadow-[0_1px_3px_rgba(20,25,78,0.06)] flex items-center justify-center">
+            <div className="rounded-2xl bg-jf-soft border border-jf-sky p-5 sm:p-6 min-h-[156px] flex flex-col justify-between">
+              <div className="w-11 h-11 rounded-2xl bg-white shadow-[0_1px_3px_rgba(11,18,32,0.06)] flex items-center justify-center">
                 <span aria-hidden="true" className="text-[22px] leading-none select-none">
                   🏆
                 </span>
               </div>
               <div className="mt-5 space-y-1">
-                <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#7D82AA]">
+                <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-jf-blue">
                   {lang === 'fr' ? 'RECORD' : 'BEST SCORE'}
                 </div>
-                <div className="text-[32px] font-bold leading-none text-[#14194E] tabular-nums">
+                <div className="text-[32px] font-bold leading-none text-jf-navy tabular-nums">
                   {interviewStats.bestScore !== null ? `${interviewStats.bestScore}/100` : '—'}
                 </div>
-                <div className="text-xs text-[#7D82AA] pt-0.5">
+                <div className="text-xs text-slate-500 pt-0.5">
                   {lang === 'fr' ? 'ta meilleure réponse' : 'your best session'}
                 </div>
               </div>
@@ -2152,13 +2152,13 @@ export function CareerHub({
           <section className="space-y-3.5 pt-1">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-[#14194E]" />
-                <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-[#14194E]">
+                <span className="w-2 h-2 rounded-full bg-jf-blue" />
+                <h2 className="text-[11px] font-bold uppercase tracking-[0.12em] text-jf-navy">
                   {lang === 'fr' ? 'MES ENTRETIENS' : 'MY INTERVIEWS'}
                 </h2>
               </div>
               {interviewQuotas && (
-                <span className="text-xs text-[#7D82AA] tabular-nums">
+                <span className="text-xs text-slate-500 tabular-nums">
                   {interviewQuotas.monthlyInterviewLimit < 0
                     ? lang === 'fr'
                       ? 'Simulations illimitées'
@@ -2171,8 +2171,8 @@ export function CareerHub({
             </div>
 
             {historyLoading ? (
-              <div className="rounded-2xl border border-dashed border-[#DCE0F4] bg-[#FAF9F5] px-6 py-11 flex items-center justify-center gap-2 text-sm text-[#7D82AA]">
-                <Loader2 className="w-4 h-4 animate-spin" />
+              <div className="rounded-2xl border border-dashed border-jf-sky bg-white/70 px-6 py-11 flex items-center justify-center gap-2 text-sm text-slate-500">
+                <Loader2 className="w-4 h-4 animate-spin text-jf-blue" />
                 <span>{lang === 'fr' ? 'Chargement de tes entretiens…' : 'Loading your interviews…'}</span>
               </div>
             ) : interviewHistory.length === 0 ? (
@@ -2186,9 +2186,9 @@ export function CareerHub({
                     setInterviewView('practice');
                   }
                 }}
-                className="max-w-xl rounded-2xl border border-dashed border-[#D8DCF2] bg-[#FAF9F5] hover:bg-[#F4F5FC] transition-colors px-6 py-11 text-center cursor-pointer"
+                className="max-w-xl rounded-2xl border border-dashed border-jf-sky bg-white/70 hover:bg-white transition-colors px-6 py-11 text-center cursor-pointer"
               >
-                <p className="text-sm font-medium text-[#7D82AA]">
+                <p className="text-sm font-medium text-slate-500">
                   {lang === 'fr'
                     ? 'Ton premier entretien t’attend.'
                     : 'Your first interview awaits.'}
@@ -2204,20 +2204,20 @@ export function CareerHub({
                       setFinalSessionReport(sess);
                       setInterviewView('practice');
                     }}
-                    className="w-full text-left rounded-2xl bg-white border border-[#E5E7F5] hover:border-[#C7CEF8] hover:shadow-sm px-5 py-4 flex items-center justify-between gap-4 transition-all cursor-pointer"
+                    className="w-full text-left rounded-2xl bg-white border border-jf-border hover:border-jf-blue/50 hover:shadow-sm px-5 py-4 flex items-center justify-between gap-4 transition-all cursor-pointer"
                   >
                     <div className="min-w-0 space-y-1">
-                      <div className="text-sm font-bold text-[#14194E] truncate">
+                      <div className="text-sm font-bold text-jf-navy truncate">
                         {sess.roleTitle}
                         {sess.companyName ? ` · ${sess.companyName}` : ''}
                       </div>
-                      <div className="text-xs text-[#7D82AA] tabular-nums">
+                      <div className="text-xs text-slate-500 tabular-nums">
                         {sess.createdAt.slice(0, 10)} · {sess.questionsAnswered}{' '}
                         {lang === 'fr' ? 'réponse(s)' : 'answer(s)'} · STAR {sess.starScore}%
                       </div>
                     </div>
                     <div className="shrink-0 flex items-center gap-3">
-                      <span className="px-3 py-1.5 rounded-xl bg-[#EEF1FF] text-[#14194E] font-mono text-sm font-bold tabular-nums">
+                      <span className="px-3 py-1.5 rounded-xl bg-jf-soft text-jf-blue font-mono text-sm font-bold tabular-nums">
                         {sess.overallScore}/100
                       </span>
                     </div>
@@ -2232,40 +2232,40 @@ export function CareerHub({
       {subTab === 'interview' && interviewView === 'practice' && (
         <div className="space-y-6">
           {/* Clean Practice Top Bar with Back to Hub */}
-          <div className="bg-[#FAF9F5] border border-[#ECEBE4] rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="bg-white border border-jf-border rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => setInterviewView('hub')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white border border-[#E2E4F3] text-xs font-semibold text-[#14194E] hover:bg-[#EEF1FF] transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-jf-ice border border-jf-border text-xs font-semibold text-jf-navy hover:bg-jf-soft hover:text-jf-blue transition-colors cursor-pointer"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
                 <span>{lang === 'fr' ? 'Mes entretiens' : 'My Interviews'}</span>
               </button>
-              <span className="text-sm font-bold text-[#14194E]">
+              <span className="text-sm font-bold text-jf-navy">
                 {lang === 'fr' ? 'Nouvel entraînement' : 'New Practice Session'}
               </span>
             </div>
             {selectedInterviewCv && (
-              <span className="text-xs font-medium text-[#5A608F]">
+              <span className="text-xs font-medium text-slate-500">
                 {lang === 'fr' ? 'CV lié : ' : 'Linked CV: '}
-                <strong className="text-[#14194E]">
+                <strong className="text-jf-navy">
                   {selectedInterviewCv.versionName || selectedInterviewCv.headline || 'CV'}
                 </strong>
               </span>
             )}
           </div>
 
-          <div className="bg-white border border-[#E5E7F5] rounded-2xl p-6 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
-              <div className="flex flex-wrap items-center gap-1 p-1 bg-[#EEF1FF] rounded-xl">
+          <div className="bg-white border border-jf-border rounded-2xl p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-jf-border">
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-jf-ice border border-jf-border rounded-xl">
                 <button
                   type="button"
                   onClick={() => setInterviewMode('voice')}
                   className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap cursor-pointer ${
                     interviewMode === 'voice'
-                      ? 'bg-[#14194E] text-white shadow-xs'
-                      : 'text-[#474D7A] hover:text-[#14194E]'
+                      ? 'bg-jf-blue text-white shadow-xs'
+                      : 'text-slate-600 hover:text-jf-navy'
                   }`}
                 >
                   {lang === 'fr' ? 'Entraînement vocal en direct' : 'Live Voice Practice'}
@@ -2275,8 +2275,8 @@ export function CareerHub({
                   onClick={() => setInterviewMode('simulator')}
                   className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap cursor-pointer ${
                     interviewMode === 'simulator'
-                      ? 'bg-[#14194E] text-white shadow-xs'
-                      : 'text-[#474D7A] hover:text-[#14194E]'
+                      ? 'bg-jf-blue text-white shadow-xs'
+                      : 'text-slate-600 hover:text-jf-navy'
                   }`}
                 >
                   {lang === 'fr' ? 'Simulateur écrit interactif' : 'Interactive Text Simulator'}
@@ -2286,8 +2286,8 @@ export function CareerHub({
                   onClick={() => setInterviewMode('brief')}
                   className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg whitespace-nowrap cursor-pointer ${
                     interviewMode === 'brief'
-                      ? 'bg-[#14194E] text-white shadow-xs'
-                      : 'text-[#474D7A] hover:text-[#14194E]'
+                      ? 'bg-jf-blue text-white shadow-xs'
+                      : 'text-slate-600 hover:text-jf-navy'
                   }`}
                 >
                   {lang === 'fr' ? 'Dossier de préparation complet' : 'Structured Prep Brief'}
