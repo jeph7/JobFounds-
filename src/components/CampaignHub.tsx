@@ -1,13 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Activity,
-  Award,
   Ban,
   Briefcase,
-  Calendar,
   Check,
   CheckCheck,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
@@ -17,17 +13,21 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  Flame,
   Globe,
   Loader2,
-  MailOpen,
+  Mail,
   Pause,
   Play,
   Plus,
   RefreshCw,
+  Rocket,
   Search,
   Send,
   ShieldCheck,
+  Target,
   Trash2,
+  Trophy,
   X,
 } from 'lucide-react';
 import { CandidateProfile, CvDocument, Lang } from '../types';
@@ -86,6 +86,26 @@ function formatDateTime(iso: string | null | undefined, isFr: boolean): string {
   });
 }
 
+function renderBadgeIcon(badgeId: string, unlocked: boolean) {
+  const cls = unlocked ? 'w-5 h-5 text-slate-950' : 'w-5 h-5 text-slate-400';
+  switch (badgeId) {
+    case 'first_send':
+      return <Mail className={cls} />;
+    case 'fifty_sends':
+      return <Flame className={cls} />;
+    case 'hundred_sends':
+      return <Target className={cls} />;
+    case 'first_open':
+      return <Eye className={cls} />;
+    case 'three_campaigns':
+      return <Rocket className={cls} />;
+    case 'thousand_sends':
+      return <Trophy className={cls} />;
+    default:
+      return <Trophy className={cls} />;
+  }
+}
+
 export function CampaignHub({
   lang,
   profile,
@@ -116,7 +136,7 @@ export function CampaignHub({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  // Structured campaign creation / edit form state (ZERO chatbot)
+  // Structured campaign creation / edit form (ZERO chatbot)
   const [formOpen, setFormOpen] = useState(false);
   const [editingCampaign, setEditingCampaign] = useState<CampaignRecord | null>(null);
 
@@ -242,11 +262,10 @@ export function CampaignHub({
       setSelectedCampaignId(res.campaign.id);
       await Promise.all([loadDashboardData(), loadSelectedOpportunities(res.campaign.id)]);
       onRefreshApplications?.();
-      const totalFound = res.opportunities.length;
       onNotify(
         isFr
-          ? `Recherche terminée : ${totalFound} offre(s) vérifiée(s) retenue(s) pour « ${res.campaign.name} ».`
-          : `Search completed: ${totalFound} verified opportunity(ies) found for "${res.campaign.name}".`
+          ? `Recherche terminée : ${res.opportunities.length} offre(s) vérifiée(s) pour « ${res.campaign.name} ».`
+          : `Search completed: ${res.opportunities.length} verified offer(s) for "${res.campaign.name}".`
       );
     } catch (err) {
       setErrorBanner(
@@ -568,28 +587,42 @@ export function CampaignHub({
     monthKey: new Date().toISOString().slice(0, 7),
   };
 
-  const badges: JobBoostBadge[] = dashboard?.badges || [];
+  const defaultEmptyBadges: JobBoostBadge[] = [
+    { id: 'first_send', titleFr: 'Premier envoi', titleEn: 'First send', descriptionFr: '', descriptionEn: '', unlocked: false, current: 0, target: 1, unlockedAt: null },
+    { id: 'fifty_sends', titleFr: '50 envois', titleEn: '50 sends', descriptionFr: '', descriptionEn: '', unlocked: false, current: 0, target: 50, unlockedAt: null },
+    { id: 'hundred_sends', titleFr: '100 envois', titleEn: '100 sends', descriptionFr: '', descriptionEn: '', unlocked: false, current: 0, target: 100, unlockedAt: null },
+    { id: 'first_open', titleFr: '1ère ouverture', titleEn: '1st open', descriptionFr: '', descriptionEn: '', unlocked: false, current: 0, target: 1, unlockedAt: null },
+    { id: 'three_campaigns', titleFr: '3 campagnes', titleEn: '3 campaigns', descriptionFr: '', descriptionEn: '', unlocked: false, current: 0, target: 3, unlockedAt: null },
+    { id: 'thousand_sends', titleFr: '1 000 envois', titleEn: '1,000 sends', descriptionFr: '', descriptionEn: '', unlocked: false, current: 0, target: 1000, unlockedAt: null },
+  ];
+
+  const badges: JobBoostBadge[] =
+    dashboard?.badges && dashboard.badges.length > 0 ? dashboard.badges : defaultEmptyBadges;
   const unlockedBadgesCount = badges.filter((b) => b.unlocked).length;
-  const openRate = metrics.sent > 0 ? Math.round((metrics.opened / metrics.sent) * 100) : 0;
 
   if (!signedIn) {
     return (
-      <div className="bg-white border border-jf-border rounded-xl p-8 text-center space-y-4">
-        <div className="w-11 h-11 rounded-xl bg-jf-ice border border-jf-border flex items-center justify-center mx-auto">
-          <Briefcase className="w-5 h-5 text-jf-blue" />
+      <div className="bg-[#FAF9F5] border border-slate-200/80 rounded-3xl p-10 text-center space-y-4">
+        <div className="w-12 h-12 rounded-2xl bg-white border border-slate-200 flex items-center justify-center mx-auto">
+          <Briefcase className="w-5 h-5 text-slate-900" />
         </div>
         <div className="space-y-1 max-w-md mx-auto">
-          <h2 className="text-lg font-bold text-jf-navy">Job-Boost</h2>
-          <p className="text-sm text-slate-600">
+          <p className="text-[11px] font-semibold tracking-[0.12em] text-slate-500 uppercase">
+            JOB-BOOST
+          </p>
+          <h2 className="text-xl font-extrabold text-slate-950">
+            {isFr ? 'Mes campagnes Job-Boost' : 'My Job-Boost Campaigns'}
+          </h2>
+          <p className="text-sm text-slate-600 pt-1">
             {isFr
-              ? 'Connectez-vous pour créer vos campagnes de recherche d’emploi, suivre vos candidatures envoyées et consulter votre journal d’activité.'
-              : 'Sign in to create your job search campaigns, track sent applications, and view your live activity log.'}
+              ? 'Connectez-vous pour créer vos campagnes, suivre vos candidatures et consulter votre journal d’activité.'
+              : 'Sign in to create your campaigns, track sent applications, and view your live activity log.'}
           </p>
         </div>
         <button
           type="button"
           onClick={onRequireSignIn}
-          className="px-5 py-2.5 text-sm font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg cursor-pointer"
+          className="px-5 py-2.5 text-sm font-bold text-slate-950 bg-[#F7BD2C] hover:bg-[#EBB01E] rounded-xl cursor-pointer transition-colors"
         >
           {isFr ? 'Se connecter' : 'Sign in'}
         </button>
@@ -598,53 +631,32 @@ export function CampaignHub({
   }
 
   return (
-    <div className="space-y-6">
-      {/* Header Bar */}
+    <div className="bg-[#FAF9F5] border border-slate-200/70 rounded-3xl p-5 sm:p-8 space-y-6">
+      {/* Header matching exact clean layout */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold text-jf-navy tracking-tight">Job-Boost</h1>
-          <p className="text-sm text-slate-600 mt-0.5">
-            {isFr
-              ? 'Créez vos campagnes, lancez la recherche d’offres vérifiées et suivez vos résultats en temps réel.'
-              : 'Create your search campaigns, discover verified job openings, and track your real-time progress.'}
+          <p className="text-[11px] font-semibold tracking-[0.14em] text-slate-500 uppercase">
+            JOB-BOOST
           </p>
+          <h1 className="text-2xl sm:text-[26px] font-extrabold text-slate-950 tracking-tight mt-0.5">
+            {isFr ? 'Mes campagnes Job-Boost' : 'My Job-Boost Campaigns'}
+          </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowExclusionsPanel((v) => !v)}
-            className="px-3.5 py-2 text-xs font-semibold text-jf-navy bg-white border border-jf-border hover:border-jf-blue rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Ban className="w-3.5 h-3.5 text-slate-500" />
-            <span>
-              {isFr ? 'Entreprises exclues' : 'Excluded companies'} ({exclusions.length})
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void loadDashboardData()}
-            disabled={loading}
-            className="px-3 py-2 text-xs font-semibold text-jf-navy bg-white border border-jf-border hover:border-jf-blue rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>{isFr ? 'Actualiser' : 'Refresh'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleOpenCreateForm}
-            className="px-4 py-2 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{isFr ? 'Créer une campagne' : 'Create campaign'}</span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleOpenCreateForm}
+          className="px-5 py-3 text-sm font-bold text-slate-950 bg-[#F7BD2C] hover:bg-[#EBB01E] rounded-xl shadow-xs inline-flex items-center justify-center gap-2.5 cursor-pointer transition-colors self-start sm:self-auto"
+        >
+          <span className="w-5 h-5 rounded-full bg-slate-950 text-[#F7BD2C] inline-flex items-center justify-center shrink-0">
+            <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
+          </span>
+          <span>{isFr ? 'Créer une campagne' : 'Create campaign'}</span>
+        </button>
       </div>
 
       {errorBanner && (
-        <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">
           <span>{errorBanner}</span>
           <button
             type="button"
@@ -657,84 +669,7 @@ export function CampaignHub({
         </div>
       )}
 
-      {/* Global Exclusions Drawer */}
-      {showExclusionsPanel && (
-        <section className="bg-white border border-jf-border rounded-xl p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-bold text-jf-navy">
-                {isFr ? 'Entreprises exclues de toutes vos campagnes' : 'Companies excluded across all campaigns'}
-              </h2>
-              <p className="text-xs text-slate-600 mt-0.5">
-                {isFr
-                  ? 'Les offres de ces entreprises sont automatiquement ignorées lors de chaque recherche.'
-                  : 'Openings from these companies are automatically filtered out on every search.'}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setShowExclusionsPanel(false)}
-              className="p-1.5 text-slate-500 hover:text-jf-navy cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="flex flex-col sm:flex-row gap-2">
-            <input
-              type="text"
-              value={newExcludedName}
-              onChange={(e) => setNewExcludedName(e.target.value)}
-              placeholder={isFr ? 'Nom de l’entreprise...' : 'Company name...'}
-              className="flex-1 px-3 py-2 text-xs border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue"
-            />
-            <input
-              type="text"
-              value={newExcludedReason}
-              onChange={(e) => setNewExcludedReason(e.target.value)}
-              placeholder={isFr ? 'Motif (optionnel)...' : 'Reason (optional)...'}
-              className="flex-1 px-3 py-2 text-xs border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue"
-            />
-            <button
-              type="button"
-              disabled={busyAction === 'add_exclusion' || newExcludedName.trim().length < 2}
-              onClick={() => void handleAddGlobalExclusion()}
-              className="px-4 py-2 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark rounded-lg disabled:opacity-50 cursor-pointer"
-            >
-              {isFr ? 'Ajouter' : 'Add'}
-            </button>
-          </div>
-
-          {exclusions.length === 0 ? (
-            <p className="text-xs text-slate-500">
-              {isFr ? 'Aucune entreprise exclue pour le moment.' : 'No excluded companies yet.'}
-            </p>
-          ) : (
-            <div className="flex flex-wrap gap-2">
-              {exclusions.map((ex) => (
-                <div
-                  key={ex.id}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 text-xs bg-jf-ice border border-jf-border rounded-lg text-jf-navy"
-                >
-                  <span className="font-medium">{ex.companyName}</span>
-                  {ex.reason && <span className="text-slate-500">· {ex.reason}</span>}
-                  <button
-                    type="button"
-                    disabled={busyAction === `del_excl_${ex.id}`}
-                    onClick={() => void handleRemoveGlobalExclusion(ex.id)}
-                    className="text-slate-400 hover:text-rose-600 cursor-pointer"
-                    aria-label="Retirer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* Structured Professional Campaign Creation / Edit Form (ZERO Chatbot) */}
+      {/* Structured Campaign Creation / Edit Form (opens cleanly when clicked — ZERO chatbot) */}
       {formOpen && (
         <CampaignForm
           key={editingCampaign?.id || 'create_new_campaign'}
@@ -755,197 +690,234 @@ export function CampaignHub({
         />
       )}
 
-      {/* 3 Primary Real KPI Cards: Ce mois · Envoyés · Ouverts */}
+      {/* 3 Primary Real Stat Cards: CE MOIS · ENVOYÉS · OUVERTS */}
       <section aria-label={isFr ? 'Indicateurs Job-Boost' : 'Job-Boost metrics'}>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <div className="bg-white border border-jf-border rounded-xl p-5 flex items-start justify-between gap-3">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                {isFr ? 'Ce mois' : 'This month'}
-              </p>
-              <p className="text-3xl font-bold text-jf-navy tabular-nums mt-1.5">
-                {metrics.thisMonth}
-              </p>
-              <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
-                {isFr
-                  ? `${metrics.thisMonthRuns} recherche(s) · ${metrics.thisMonthDiscovered} offre(s) · ${metrics.thisMonthSent} envoyée(s)`
-                  : `${metrics.thisMonthRuns} search(es) · ${metrics.thisMonthDiscovered} offer(s) · ${metrics.thisMonthSent} sent`}
-              </p>
+          {/* CE MOIS */}
+          <div className="bg-[#F4F4F6] border border-slate-200/75 rounded-2xl p-6 flex flex-col justify-between min-h-[154px]">
+            <div className="w-11 h-11 rounded-xl bg-white shadow-xs flex items-center justify-center">
+              <Target className="w-5 h-5 text-rose-500" />
             </div>
-            <div className="w-10 h-10 rounded-lg bg-jf-ice border border-jf-border flex items-center justify-center shrink-0">
-              <Calendar className="w-5 h-5 text-jf-blue" />
+            <div className="mt-5">
+              <p className="text-[11px] font-semibold tracking-[0.12em] text-slate-500 uppercase">
+                {isFr ? 'CE MOIS' : 'THIS MONTH'}
+              </p>
+              <p className="text-3xl font-extrabold text-slate-950 tabular-nums mt-1 leading-none">
+                {metrics.thisMonth > 0 ? metrics.thisMonth : '—'}
+              </p>
             </div>
           </div>
 
-          <div className="bg-white border border-jf-border rounded-xl p-5 flex items-start justify-between gap-3">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                {isFr ? 'Envoyés' : 'Sent'}
+          {/* ENVOYÉS */}
+          <div className="bg-[#E5E5E7] border border-slate-300/60 rounded-2xl p-6 flex flex-col justify-between min-h-[154px]">
+            <div className="w-11 h-11 rounded-xl bg-white shadow-xs flex items-center justify-center">
+              <Mail className="w-5 h-5 text-blue-600" />
+            </div>
+            <div className="mt-5">
+              <p className="text-[11px] font-semibold tracking-[0.12em] text-slate-600 uppercase">
+                {isFr ? 'ENVOYÉS' : 'SENT'}
               </p>
-              <p className="text-3xl font-bold text-jf-navy tabular-nums mt-1.5">
+              <p className="text-3xl font-extrabold text-slate-950 tabular-nums mt-1 leading-none">
                 {metrics.sent}
               </p>
-              <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
-                {isFr
-                  ? `${metrics.repliesReceived} réponse(s) · ${metrics.interviewsCount} entretien(s)`
-                  : `${metrics.repliesReceived} reply(ies) · ${metrics.interviewsCount} interview(s)`}
-              </p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-jf-ice border border-jf-border flex items-center justify-center shrink-0">
-              <Send className="w-5 h-5 text-jf-blue" />
             </div>
           </div>
 
-          <div className="bg-white border border-jf-border rounded-xl p-5 flex items-start justify-between gap-3">
-            <div>
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                {isFr ? 'Ouverts' : 'Opened'}
+          {/* OUVERTS */}
+          <div className="bg-[#F7BC2E] border border-[#E6AA1E] rounded-2xl p-6 flex flex-col justify-between min-h-[154px]">
+            <div className="w-11 h-11 rounded-xl bg-white shadow-xs flex items-center justify-center">
+              <Eye className="w-5 h-5 text-slate-900" />
+            </div>
+            <div className="mt-5">
+              <p className="text-[11px] font-semibold tracking-[0.12em] text-slate-900/75 uppercase">
+                {isFr ? 'OUVERTS' : 'OPENED'}
               </p>
-              <p className="text-3xl font-bold text-jf-navy tabular-nums mt-1.5">
+              <p className="text-3xl font-extrabold text-slate-950 tabular-nums mt-1 leading-none">
                 {metrics.opened}
               </p>
-              <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
-                {metrics.sent > 0
-                  ? isFr
-                    ? `Taux d’ouverture : ${openRate}%`
-                    : `Open rate: ${openRate}%`
-                  : isFr
-                    ? 'En attente de votre première candidature envoyée'
-                    : 'Waiting for your first sent application'}
-              </p>
-            </div>
-            <div className="w-10 h-10 rounded-lg bg-jf-ice border border-jf-border flex items-center justify-center shrink-0">
-              <MailOpen className="w-5 h-5 text-jf-blue" />
             </div>
           </div>
         </div>
       </section>
 
-      {/* Mes badges — Strictly unlocked from real DB milestones */}
-      <section className="bg-white border border-jf-border rounded-xl p-5 space-y-4">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <Award className="w-4 h-4 text-jf-blue" />
-            <h2 className="text-sm font-bold text-jf-navy">
-              {isFr ? 'Mes badges' : 'My badges'}
-            </h2>
+      {/* MES BADGES · X/6 — Exact Horizontal Dashed Timeline Strip */}
+      <section
+        aria-label={isFr ? 'Mes badges' : 'My badges'}
+        className="bg-[#FDFCF9] border border-slate-200/80 rounded-2xl px-6 py-5"
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center gap-6">
+          <div className="inline-flex items-center gap-2 shrink-0">
+            <span className="w-2 h-2 rounded-full bg-[#F5B727]" />
+            <span className="text-[11px] font-bold tracking-[0.09em] text-slate-700 uppercase tabular-nums">
+              {isFr ? 'MES BADGES' : 'MY BADGES'} · {unlockedBadgesCount}/{badges.length}
+            </span>
           </div>
-          <span className="text-xs font-medium text-slate-500 tabular-nums">
-            {unlockedBadgesCount} / {badges.length}{' '}
-            {isFr ? 'débloqué(s)' : 'unlocked'}
-          </span>
-        </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-          {badges.map((badge) => {
-            const pct = badge.target > 0 ? Math.min(100, Math.round((badge.current / badge.target) * 100)) : 0;
-            return (
+          <div className="relative flex-1 overflow-x-auto pb-1 lg:pb-0">
+            <div className="relative min-w-[540px] px-2">
+              {/* Dashed amber horizontal connector */}
               <div
-                key={badge.id}
-                className={`p-3.5 rounded-lg border transition-colors ${
-                  badge.unlocked
-                    ? 'bg-emerald-50/40 border-emerald-200'
-                    : 'bg-jf-ice/60 border-jf-border'
-                }`}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0">
+                aria-hidden="true"
+                className="absolute left-6 right-6 top-[22px] border-t-2 border-dashed border-[#F5B727]"
+              />
+
+              <div className="relative grid grid-cols-6 gap-2">
+                {badges.map((badge) => (
+                  <div
+                    key={badge.id}
+                    title={`${isFr ? badge.titleFr : badge.titleEn} (${badge.current}/${badge.target})`}
+                    className="flex flex-col items-center text-center gap-2"
+                  >
                     <div
-                      className={`w-7 h-7 rounded-md flex items-center justify-center shrink-0 ${
+                      className={`w-11 h-11 rounded-full flex items-center justify-center transition-all ${
                         badge.unlocked
-                          ? 'bg-emerald-100 text-emerald-700'
-                          : 'bg-white border border-jf-border text-slate-400'
+                          ? 'bg-[#F7BD2C] text-slate-950 ring-4 ring-[#F7BD2C]/25 shadow-xs'
+                          : 'bg-slate-100 border border-slate-200/90 text-slate-400'
                       }`}
                     >
-                      {badge.unlocked ? (
-                        <CheckCircle2 className="w-4 h-4" />
-                      ) : (
-                        <Award className="w-4 h-4" />
-                      )}
+                      {renderBadgeIcon(badge.id, badge.unlocked)}
                     </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold text-jf-navy truncate">
-                        {isFr ? badge.titleFr : badge.titleEn}
-                      </p>
-                      <p className="text-[11px] font-medium text-slate-500">
-                        {badge.unlocked
-                          ? isFr
-                            ? 'Obtenu'
-                            : 'Unlocked'
-                          : isFr
-                            ? 'En cours'
-                            : 'In progress'}
-                      </p>
-                    </div>
+                    <span
+                      className={`text-xs leading-tight ${
+                        badge.unlocked
+                          ? 'font-bold text-slate-950'
+                          : 'font-medium text-slate-500'
+                      }`}
+                    >
+                      {isFr ? badge.titleFr : badge.titleEn}
+                    </span>
                   </div>
-                  <span className="text-[11px] font-mono font-semibold text-jf-navy tabular-nums shrink-0">
-                    {badge.current}/{badge.target}
-                  </span>
-                </div>
-
-                <p className="text-[11px] text-slate-600 mt-2 leading-relaxed">
-                  {isFr ? badge.descriptionFr : badge.descriptionEn}
-                </p>
-
-                <div className="mt-2.5 h-1.5 w-full bg-slate-200/70 rounded-full overflow-hidden">
-                  <div
-                    className={`h-full rounded-full transition-all ${
-                      badge.unlocked ? 'bg-emerald-600' : 'bg-jf-blue'
-                    }`}
-                    style={{ width: `${pct}%` }}
-                  />
-                </div>
+                ))}
               </div>
-            );
-          })}
+            </div>
+          </div>
         </div>
       </section>
 
-      {/* Mes campagnes + Journal d'activité Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Mes campagnes (Left / Main 7 columns) */}
-        <section className="lg:col-span-7 bg-white border border-jf-border rounded-xl p-5 space-y-4">
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <Briefcase className="w-4 h-4 text-jf-blue" />
-              <h2 className="text-sm font-bold text-jf-navy">
-                {isFr ? 'Mes campagnes' : 'My campaigns'}
+      {/* Optional Global Exclusions Drawer (discreetly toggleable from Mes campagnes bar) */}
+      {showExclusionsPanel && (
+        <section className="bg-white border border-slate-200/80 rounded-2xl p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-slate-950">
+                {isFr ? 'Entreprises exclues' : 'Excluded companies'}
               </h2>
-              <span className="text-xs text-slate-500 tabular-nums">({campaigns.length})</span>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {isFr
+                  ? 'Les offres de ces entreprises sont automatiquement ignorées sur toutes vos campagnes.'
+                  : 'Offers from these companies are automatically skipped across all your campaigns.'}
+              </p>
             </div>
             <button
               type="button"
-              onClick={handleOpenCreateForm}
-              className="text-xs font-semibold text-jf-blue hover:underline inline-flex items-center gap-1 cursor-pointer"
+              onClick={() => setShowExclusionsPanel(false)}
+              className="p-1.5 text-slate-400 hover:text-slate-900 cursor-pointer"
             >
-              <Plus className="w-3.5 h-3.5" />
-              <span>{isFr ? 'Nouvelle campagne' : 'New campaign'}</span>
+              <X className="w-4 h-4" />
             </button>
           </div>
 
-          {loading && campaigns.length === 0 ? (
-            <div className="py-10 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin text-jf-blue" />
-              <span>{isFr ? 'Chargement de vos campagnes...' : 'Loading your campaigns...'}</span>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={newExcludedName}
+              onChange={(e) => setNewExcludedName(e.target.value)}
+              placeholder={isFr ? 'Nom de l’entreprise...' : 'Company name...'}
+              className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
+            />
+            <input
+              type="text"
+              value={newExcludedReason}
+              onChange={(e) => setNewExcludedReason(e.target.value)}
+              placeholder={isFr ? 'Motif (optionnel)...' : 'Reason (optional)...'}
+              className="flex-1 px-3 py-2 text-xs border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900"
+            />
+            <button
+              type="button"
+              disabled={busyAction === 'add_exclusion' || newExcludedName.trim().length < 2}
+              onClick={() => void handleAddGlobalExclusion()}
+              className="px-4 py-2 text-xs font-semibold text-white bg-slate-950 hover:bg-slate-800 rounded-xl disabled:opacity-50 cursor-pointer"
+            >
+              {isFr ? 'Ajouter' : 'Add'}
+            </button>
+          </div>
+
+          {exclusions.length === 0 ? (
+            <p className="text-xs text-slate-400">
+              {isFr ? 'Aucune entreprise exclue pour le moment.' : 'No excluded companies yet.'}
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {exclusions.map((ex) => (
+                <div
+                  key={ex.id}
+                  className="inline-flex items-center gap-2 px-3 py-1.5 text-xs bg-[#FAF9F5] border border-slate-200 rounded-lg text-slate-800"
+                >
+                  <span className="font-medium">{ex.companyName}</span>
+                  {ex.reason && <span className="text-slate-400">· {ex.reason}</span>}
+                  <button
+                    type="button"
+                    disabled={busyAction === `del_excl_${ex.id}`}
+                    onClick={() => void handleRemoveGlobalExclusion(ex.id)}
+                    className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                    aria-label="Retirer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
             </div>
-          ) : campaigns.length === 0 ? (
-            <div className="py-10 px-4 text-center border border-dashed border-jf-border rounded-lg space-y-3">
-              <p className="text-sm font-semibold text-jf-navy">
-                {isFr ? 'Aucune campagne créée pour le moment' : 'No campaigns created yet'}
-              </p>
-              <p className="text-xs text-slate-600 max-w-md mx-auto">
-                {isFr
-                  ? 'Cliquez sur « Créer une campagne » pour renseigner votre profil, vos postes cibles et lancer la recherche d’offres réelles.'
-                  : 'Click "Create campaign" to enter your profile, target roles, and launch your real job search.'}
-              </p>
+          )}
+        </section>
+      )}
+
+      {/* Bottom Two-Column Layout: Left MES CAMPAGNES · Right Journal d'activité */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left: MES CAMPAGNES */}
+        <section className="lg:col-span-7 space-y-4">
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <div className="inline-flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-slate-900" />
+              <h2 className="text-[11px] font-bold tracking-[0.09em] text-slate-800 uppercase">
+                {isFr ? 'MES CAMPAGNES' : 'MY CAMPAIGNS'}
+              </h2>
+            </div>
+
+            <div className="flex items-center gap-3 text-xs text-slate-500">
               <button
                 type="button"
-                onClick={handleOpenCreateForm}
-                className="px-4 py-2 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                onClick={() => setShowExclusionsPanel((v) => !v)}
+                className="hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{isFr ? 'Créer une campagne' : 'Create campaign'}</span>
+                <Ban className="w-3.5 h-3.5" />
+                <span>
+                  {isFr ? 'Exclusions' : 'Exclusions'} ({exclusions.length})
+                </span>
               </button>
+              <button
+                type="button"
+                onClick={() => void loadDashboardData()}
+                disabled={loading}
+                className="hover:text-slate-900 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                title={isFr ? 'Actualiser' : 'Refresh'}
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+          </div>
+
+          {loading && campaigns.length === 0 ? (
+            <div className="py-12 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-slate-500" />
+              <span>{isFr ? 'Chargement...' : 'Loading...'}</span>
+            </div>
+          ) : campaigns.length === 0 ? (
+            <div className="py-10 text-left space-y-2">
+              <p className="text-sm text-slate-500">
+                {isFr
+                  ? 'Aucune campagne pour le moment. Cliquez sur « Créer une campagne » pour démarrer.'
+                  : 'No campaigns yet. Click "Create campaign" to get started.'}
+              </p>
             </div>
           ) : (
             <div className="space-y-3">
@@ -956,30 +928,30 @@ export function CampaignHub({
                   <div
                     key={cmp.id}
                     onClick={() => setSelectedCampaignId(cmp.id)}
-                    className={`p-4 rounded-xl border transition-colors cursor-pointer space-y-3 ${
+                    className={`p-5 rounded-2xl border transition-all cursor-pointer space-y-3 ${
                       isSelected
-                        ? 'border-jf-blue bg-jf-ice/50'
-                        : 'border-jf-border bg-white hover:border-slate-300'
+                        ? 'bg-white border-slate-900 shadow-xs'
+                        : 'bg-white border-slate-200/80 hover:border-slate-300'
                     }`}
                   >
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="text-sm font-bold text-jf-navy truncate">{cmp.name}</h3>
+                          <h3 className="text-sm font-bold text-slate-950 truncate">{cmp.name}</h3>
                           <span
-                            className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                            className={`text-[11px] font-semibold px-2 py-0.5 rounded-md ${
                               cmp.status === 'active'
-                                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                ? 'bg-emerald-50 text-emerald-700'
                                 : cmp.status === 'paused'
-                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                  : 'bg-slate-100 text-slate-600 border-slate-200'
+                                  ? 'bg-amber-50 text-amber-800'
+                                  : 'bg-slate-100 text-slate-600'
                             }`}
                           >
                             {campaignStatusText(cmp.status)}
                           </span>
                         </div>
 
-                        <p className="text-xs text-slate-600 truncate">
+                        <p className="text-xs text-slate-500 truncate">
                           {[
                             cmp.jobTitles.slice(0, 3).join(', ') || cmp.professions.slice(0, 2).join(', '),
                             cmp.countries.slice(0, 2).join(', '),
@@ -990,20 +962,17 @@ export function CampaignHub({
                             (isFr ? 'Critères enregistrés' : 'Saved criteria')}
                         </p>
 
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 tabular-nums">
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-500 tabular-nums pt-0.5">
                           <span>
-                            {cmp.stats?.offersDiscovered || 0}{' '}
-                            {isFr ? 'offre(s)' : 'offer(s)'}
+                            {cmp.stats?.offersDiscovered || 0} {isFr ? 'offre(s)' : 'offer(s)'}
                           </span>
                           <span>·</span>
                           <span>
-                            {cmp.stats?.sentCount || 0}{' '}
-                            {isFr ? 'envoyée(s)' : 'sent'}
+                            {cmp.stats?.sentCount || 0} {isFr ? 'envoyée(s)' : 'sent'}
                           </span>
                           <span>·</span>
                           <span>
-                            {cmp.stats?.openedCount || 0}{' '}
-                            {isFr ? 'ouverte(s)' : 'opened'}
+                            {cmp.stats?.openedCount || 0} {isFr ? 'ouverte(s)' : 'opened'}
                           </span>
                           <span>·</span>
                           <span>
@@ -1021,7 +990,7 @@ export function CampaignHub({
                           type="button"
                           disabled={isRunning}
                           onClick={() => void handleRunCampaign(cmp.id)}
-                          className="px-2.5 py-1.5 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          className="px-3 py-1.5 text-xs font-bold text-slate-950 bg-[#F7BD2C] hover:bg-[#EBB01E] rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                         >
                           {isRunning ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1042,8 +1011,8 @@ export function CampaignHub({
                         <button
                           type="button"
                           onClick={() => handleOpenEditForm(cmp)}
-                          className="p-1.5 text-slate-600 hover:text-jf-navy bg-white border border-jf-border hover:border-jf-blue rounded-lg cursor-pointer"
-                          title={isFr ? 'Modifier la campagne' : 'Edit campaign'}
+                          className="p-1.5 text-slate-500 hover:text-slate-950 bg-[#FAF9F5] border border-slate-200 hover:border-slate-400 rounded-lg cursor-pointer"
+                          title={isFr ? 'Modifier' : 'Edit'}
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
@@ -1052,15 +1021,15 @@ export function CampaignHub({
                           type="button"
                           disabled={busyAction === `toggle_${cmp.id}`}
                           onClick={() => void handleToggleCampaignStatus(cmp)}
-                          className="p-1.5 text-slate-600 hover:text-jf-navy bg-white border border-jf-border hover:border-jf-blue rounded-lg cursor-pointer disabled:opacity-50"
+                          className="p-1.5 text-slate-500 hover:text-slate-950 bg-[#FAF9F5] border border-slate-200 hover:border-slate-400 rounded-lg cursor-pointer disabled:opacity-50"
                           title={
                             cmp.status === 'active'
                               ? isFr
                                 ? 'Mettre en pause'
-                                : 'Pause campaign'
+                                : 'Pause'
                               : isFr
                                 ? 'Activer'
-                                : 'Resume campaign'
+                                : 'Resume'
                           }
                         >
                           {cmp.status === 'active' ? (
@@ -1074,8 +1043,8 @@ export function CampaignHub({
                           type="button"
                           disabled={busyAction === `delete_${cmp.id}`}
                           onClick={() => void handleDeleteCampaign(cmp)}
-                          className="p-1.5 text-slate-500 hover:text-rose-600 bg-white border border-jf-border hover:border-rose-300 rounded-lg cursor-pointer disabled:opacity-50"
-                          title={isFr ? 'Supprimer la campagne' : 'Delete campaign'}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 bg-[#FAF9F5] border border-slate-200 hover:border-rose-300 rounded-lg cursor-pointer disabled:opacity-50"
+                          title={isFr ? 'Supprimer' : 'Delete'}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -1088,24 +1057,28 @@ export function CampaignHub({
           )}
         </section>
 
-        {/* Journal d'activité (Right 5 columns) */}
-        <section className="lg:col-span-5 bg-white border border-jf-border rounded-xl p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Activity className="w-4 h-4 text-jf-blue" />
-              <h2 className="text-sm font-bold text-jf-navy">
+        {/* Right: Journal d'activité Card matching exact clean aesthetic */}
+        <section className="lg:col-span-5 bg-white border border-slate-200/80 rounded-2xl overflow-hidden min-h-[360px] flex flex-col">
+          <div className="px-6 py-5 border-b border-slate-100 flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-base font-bold text-slate-950">
                 {isFr ? 'Journal d’activité' : 'Activity log'}
               </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                {isFr
+                  ? 'Ce qui s’est passé sur ta campagne.'
+                  : 'What happened on your campaign.'}
+              </p>
             </div>
 
-            {campaigns.length > 0 && (
+            {campaigns.length > 1 && (
               <select
-                aria-label={isFr ? 'Filtrer le journal par campagne' : 'Filter activity by campaign'}
+                aria-label={isFr ? 'Filtrer par campagne' : 'Filter by campaign'}
                 value={activityCampaignFilter}
                 onChange={(e) => setActivityCampaignFilter(e.target.value)}
-                className="px-2 py-1 text-[11px] bg-white border border-jf-border rounded-md text-slate-700 max-w-[170px]"
+                className="px-2 py-1 text-[11px] bg-[#FAF9F5] border border-slate-200 rounded-lg text-slate-700 max-w-[140px]"
               >
-                <option value="all">{isFr ? 'Toutes les campagnes' : 'All campaigns'}</option>
+                <option value="all">{isFr ? 'Toutes' : 'All'}</option>
                 {campaigns.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
@@ -1116,26 +1089,25 @@ export function CampaignHub({
           </div>
 
           {filteredActivityLog.length === 0 ? (
-            <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-jf-border rounded-lg">
-              {isFr
-                ? 'Aucune activité enregistrée pour le moment. Les créations de campagnes, recherches et envois apparaîtront ici.'
-                : 'No activity recorded yet. Campaign creations, searches, and applications will appear here.'}
+            <div className="flex-1 flex items-center justify-center px-6 py-16 text-center">
+              <p className="text-sm text-slate-400">
+                {isFr
+                  ? 'Aucune activité pour le moment.'
+                  : 'No activity yet.'}
+              </p>
             </div>
           ) : (
-            <ul className="divide-y divide-jf-border max-h-[420px] overflow-y-auto pr-1">
+            <ul className="divide-y divide-slate-100 px-6 py-2 max-h-[420px] overflow-y-auto">
               {filteredActivityLog.map((entry) => (
-                <li key={entry.id} className="py-3 first:pt-0 last:pb-0 space-y-1">
+                <li key={entry.id} className="py-3.5 space-y-1">
                   <div className="flex items-start justify-between gap-2">
-                    <p className="text-xs font-semibold text-jf-navy leading-snug">{entry.title}</p>
+                    <p className="text-xs font-semibold text-slate-900 leading-snug">{entry.title}</p>
                     <span className="text-[11px] text-slate-400 whitespace-nowrap tabular-nums">
                       {formatDateTime(entry.createdAt, isFr)}
                     </span>
                   </div>
                   {entry.description && (
-                    <p className="text-[11px] text-slate-600 leading-relaxed">{entry.description}</p>
-                  )}
-                  {entry.campaignName && (
-                    <p className="text-[11px] text-slate-400">{entry.campaignName}</p>
+                    <p className="text-[11px] text-slate-500 leading-relaxed">{entry.description}</p>
                   )}
                 </li>
               ))}
@@ -1144,19 +1116,19 @@ export function CampaignHub({
         </section>
       </div>
 
-      {/* Selected Campaign Results & Opportunities */}
+      {/* Selected Campaign Verified Opportunities Workspace */}
       {selectedCampaign && (
-        <section className="bg-white border border-jf-border rounded-xl p-5 space-y-4">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-jf-border">
+        <section className="bg-white border border-slate-200/80 rounded-2xl p-6 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-slate-100">
             <div>
-              <h2 className="text-sm font-bold text-jf-navy">
+              <h2 className="text-sm font-bold text-slate-950">
                 {isFr
-                  ? `Offres identifiées — ${selectedCampaign.name}`
-                  : `Discovered openings — ${selectedCampaign.name}`}
+                  ? `Offres trouvées — ${selectedCampaign.name}`
+                  : `Discovered offers — ${selectedCampaign.name}`}
               </h2>
-              <p className="text-xs text-slate-600 mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5">
                 {isFr
-                  ? 'Offres vérifiées issues des plateformes d’emploi et des pages carrières officielles des entreprises.'
+                  ? 'Offres vérifiées issues des plateformes d’emploi et des pages carrières officielles.'
                   : 'Verified openings from job platforms and official company career pages.'}
               </p>
             </div>
@@ -1168,8 +1140,8 @@ export function CampaignHub({
                   type="text"
                   value={oppSearch}
                   onChange={(e) => setOppSearch(e.target.value)}
-                  placeholder={isFr ? 'Filtrer par poste, entreprise...' : 'Filter by role, company...'}
-                  className="pl-8 pr-3 py-1.5 text-xs border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white w-48"
+                  placeholder={isFr ? 'Filtrer poste, entreprise...' : 'Filter role, company...'}
+                  className="pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl focus:outline-none focus:border-slate-900 bg-[#FAF9F5] w-48"
                 />
               </div>
 
@@ -1180,7 +1152,7 @@ export function CampaignHub({
                     e.target.value as 'all' | 'api_discovery' | 'hidden_discovery' | 'employer_direct'
                   )
                 }
-                className="px-2.5 py-1.5 text-xs border border-jf-border rounded-lg bg-white"
+                className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-xl bg-[#FAF9F5]"
               >
                 <option value="all">{isFr ? 'Toutes les sources' : 'All sources'}</option>
                 <option value="api_discovery">{isFr ? 'Offres publiées' : 'Published jobs'}</option>
@@ -1191,7 +1163,7 @@ export function CampaignHub({
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="px-2.5 py-1.5 text-xs border border-jf-border rounded-lg bg-white"
+                className="px-2.5 py-1.5 text-xs border border-slate-200 rounded-xl bg-[#FAF9F5]"
               >
                 <option value="all">{isFr ? 'Tous les statuts' : 'All statuses'}</option>
                 <option value="matched">{statusLabel('matched')}</option>
@@ -1207,17 +1179,17 @@ export function CampaignHub({
           </div>
 
           {oppsLoading ? (
-            <div className="py-10 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
-              <Loader2 className="w-4 h-4 animate-spin text-jf-blue" />
-              <span>{isFr ? 'Chargement des offres...' : 'Loading opportunities...'}</span>
+            <div className="py-10 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-slate-500" />
+              <span>{isFr ? 'Chargement des offres...' : 'Loading offers...'}</span>
             </div>
           ) : filteredOpportunities.length === 0 ? (
-            <div className="py-10 text-center space-y-3 border border-dashed border-jf-border rounded-lg">
-              <p className="text-xs text-slate-600">
+            <div className="py-10 text-center space-y-3">
+              <p className="text-xs text-slate-500">
                 {opportunities.length === 0
                   ? isFr
-                    ? 'Aucune offre chargée pour cette campagne. Lancez une recherche pour découvrir des offres réelles correspondant à vos critères.'
-                    : 'No offers loaded for this campaign yet. Launch a search to find real verified openings.'
+                    ? 'Aucune offre chargée pour cette campagne. Lancez la recherche pour récupérer des offres vérifiées.'
+                    : 'No offers loaded for this campaign yet. Run a search to fetch verified openings.'
                   : isFr
                     ? 'Aucune offre ne correspond à vos filtres actuels.'
                     : 'No offers match your current filters.'}
@@ -1227,7 +1199,7 @@ export function CampaignHub({
                   type="button"
                   disabled={runningCampaignId === selectedCampaign.id}
                   onClick={() => void handleRunCampaign(selectedCampaign.id)}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  className="px-4 py-2 text-xs font-bold text-slate-950 bg-[#F7BD2C] hover:bg-[#EBB01E] rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                 >
                   {runningCampaignId === selectedCampaign.id ? (
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1259,13 +1231,13 @@ export function CampaignHub({
                 return (
                   <div
                     key={opp.id}
-                    className="p-4 rounded-xl border border-jf-border bg-white space-y-3"
+                    className="p-4 rounded-xl border border-slate-200/80 bg-[#FAF9F5]/60 space-y-3"
                   >
                     <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
                       <div className="space-y-1.5 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-bold text-jf-navy">{opp.roleTitle}</span>
-                          <span className="text-xs font-medium text-slate-700">— {opp.companyName}</span>
+                          <span className="text-sm font-bold text-slate-950">{opp.roleTitle}</span>
+                          <span className="text-xs font-medium text-slate-600">— {opp.companyName}</span>
                           <span
                             className={`px-2 py-0.5 text-[11px] font-mono font-semibold border rounded tabular-nums ${tier.cls}`}
                           >
@@ -1301,7 +1273,7 @@ export function CampaignHub({
                             {opp.verificationStatus}
                           </span>
                           {isOpened && (
-                            <span className="inline-flex items-center gap-1 text-jf-blue font-medium">
+                            <span className="inline-flex items-center gap-1 text-amber-700 font-semibold">
                               <Eye className="w-3.5 h-3.5" />
                               {isFr ? 'Ouverte' : 'Opened'}
                             </span>
@@ -1317,7 +1289,7 @@ export function CampaignHub({
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <span
-                          className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border ${
+                          className={`px-2.5 py-1 text-[11px] font-semibold rounded-lg border ${
                             opp.status === 'sent' ||
                             opp.status === 'confirmed' ||
                             opp.status === 'interview' ||
@@ -1327,7 +1299,7 @@ export function CampaignHub({
                                 ? 'bg-amber-50 text-amber-800 border-amber-200'
                                 : opp.status === 'failed' || opp.status === 'rejected'
                                   ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                  : 'bg-jf-ice text-jf-navy border-jf-border'
+                                  : 'bg-white text-slate-700 border-slate-200'
                           }`}
                         >
                           {statusLabel(opp.status)}
@@ -1337,12 +1309,12 @@ export function CampaignHub({
                           type="button"
                           disabled={downloadingOppId === opp.id}
                           onClick={() => void handleDownloadTailoredPdf(opp)}
-                          className="px-2.5 py-1.5 text-xs font-semibold text-jf-navy bg-white border border-jf-border hover:border-jf-blue disabled:opacity-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          className="px-2.5 py-1.5 text-xs font-semibold text-slate-800 bg-white border border-slate-200 hover:border-slate-400 disabled:opacity-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
                         >
                           {downloadingOppId === opp.id ? (
                             <Loader2 className="w-3.5 h-3.5 animate-spin" />
                           ) : (
-                            <Download className="w-3.5 h-3.5 text-jf-blue" />
+                            <Download className="w-3.5 h-3.5 text-slate-600" />
                           )}
                           <span>CV PDF</span>
                         </button>
@@ -1352,7 +1324,7 @@ export function CampaignHub({
                             type="button"
                             disabled={busyAction === `open_${opp.id}`}
                             onClick={() => void handleMarkOppOpened(opp)}
-                            className="px-2.5 py-1.5 text-xs font-semibold text-jf-blue bg-jf-ice border border-jf-border hover:border-jf-blue disabled:opacity-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                            className="px-2.5 py-1.5 text-xs font-semibold text-slate-900 bg-[#F7BD2C]/25 border border-[#F7BD2C] hover:bg-[#F7BD2C]/40 disabled:opacity-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Eye className="w-3.5 h-3.5" />
                             <span>{isFr ? 'Marquer ouverte' : 'Mark opened'}</span>
@@ -1390,7 +1362,7 @@ export function CampaignHub({
                               description: opp.description || undefined,
                             })
                           }
-                          className="px-3 py-1.5 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          className="px-3 py-1.5 text-xs font-bold text-white bg-slate-950 hover:bg-slate-800 rounded-lg inline-flex items-center gap-1 cursor-pointer"
                         >
                           <Send className="w-3.5 h-3.5" />
                           <span>{isFr ? 'Postuler' : 'Apply'}</span>
@@ -1401,7 +1373,7 @@ export function CampaignHub({
                             href={safeUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="px-2.5 py-1.5 text-xs font-semibold text-jf-blue bg-jf-ice border border-jf-border hover:border-jf-blue rounded-lg inline-flex items-center gap-1"
+                            className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:border-slate-400 rounded-lg inline-flex items-center gap-1"
                           >
                             <span>{isFr ? 'Offre' : 'Link'}</span>
                             <ExternalLink className="w-3 h-3" />
@@ -1418,7 +1390,7 @@ export function CampaignHub({
                               e.target.value as CampaignOpportunityStatus
                             )
                           }
-                          className="px-2 py-1.5 text-[11px] bg-white border border-jf-border rounded-lg"
+                          className="px-2 py-1.5 text-[11px] bg-white border border-slate-200 rounded-lg"
                         >
                           <option value="verified">{statusLabel('verified')}</option>
                           <option value="matched">{statusLabel('matched')}</option>
@@ -1435,7 +1407,7 @@ export function CampaignHub({
                         <button
                           type="button"
                           onClick={() => setExpandedOppId(isExpanded ? null : opp.id)}
-                          className="p-1.5 text-slate-500 hover:text-jf-navy border border-jf-border rounded-lg cursor-pointer"
+                          className="p-1.5 text-slate-500 hover:text-slate-950 bg-white border border-slate-200 rounded-lg cursor-pointer"
                           aria-label="Détails"
                         >
                           {isExpanded ? (
@@ -1448,18 +1420,18 @@ export function CampaignHub({
                     </div>
 
                     {isExpanded && (
-                      <div className="pt-3 border-t border-jf-border grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                      <div className="pt-3 border-t border-slate-200/80 grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
                         <div className="space-y-2">
-                          <div className="font-semibold text-jf-navy flex items-center justify-between gap-2">
+                          <div className="font-semibold text-slate-900 flex items-center justify-between gap-2">
                             <span className="inline-flex items-center gap-1.5">
-                              <FileText className="w-3.5 h-3.5 text-jf-blue" />
+                              <FileText className="w-3.5 h-3.5 text-slate-600" />
                               <span>{isFr ? 'Lettre préparée' : 'Prepared cover letter'}</span>
                             </span>
                             {opp.coverLetterPreview && (
                               <button
                                 type="button"
                                 onClick={() => void handleCopyCoverLetter(opp)}
-                                className="text-[11px] text-jf-blue hover:underline inline-flex items-center gap-1 cursor-pointer"
+                                className="text-[11px] text-slate-700 hover:underline inline-flex items-center gap-1 cursor-pointer"
                               >
                                 {copiedOppId === opp.id ? (
                                   <CheckCheck className="w-3 h-3 text-emerald-600" />
@@ -1478,7 +1450,7 @@ export function CampaignHub({
                               </button>
                             )}
                           </div>
-                          <pre className="p-3 bg-jf-ice border border-jf-border rounded-lg whitespace-pre-wrap font-sans text-xs text-slate-700 max-h-52 overflow-y-auto">
+                          <pre className="p-3 bg-white border border-slate-200 rounded-lg whitespace-pre-wrap font-sans text-xs text-slate-700 max-h-52 overflow-y-auto">
                             {opp.coverLetterPreview ||
                               (isFr
                                 ? 'Cliquez sur « Postuler » pour préparer votre candidature.'
@@ -1487,7 +1459,7 @@ export function CampaignHub({
                         </div>
 
                         <div className="space-y-2">
-                          <div className="font-semibold text-jf-navy">
+                          <div className="font-semibold text-slate-900">
                             {isFr ? 'Détails et historique' : 'Details & timeline'}
                           </div>
                           {opp.description && (
@@ -1511,22 +1483,22 @@ export function CampaignHub({
             </div>
           )}
 
-          {/* Compact Search History for Selected Campaign */}
+          {/* Compact Search History */}
           {runs.length > 0 && (
-            <div className="pt-4 border-t border-jf-border space-y-2.5">
+            <div className="pt-4 border-t border-slate-100 space-y-2.5">
               <div className="flex items-center justify-between">
-                <h3 className="text-xs font-bold text-jf-navy inline-flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5 text-jf-blue" />
+                <h3 className="text-xs font-bold text-slate-900 inline-flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-slate-500" />
                   <span>{isFr ? 'Historique des recherches' : 'Search history'}</span>
                 </h3>
-                <span className="text-[11px] text-slate-500 tabular-nums">
+                <span className="text-[11px] text-slate-400 tabular-nums">
                   {runs.length} {isFr ? 'dernière(s)' : 'recent'}
                 </span>
               </div>
-              <div className="overflow-x-auto border border-jf-border rounded-lg">
+              <div className="overflow-x-auto border border-slate-200/80 rounded-xl">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
-                    <tr className="bg-jf-ice border-b border-jf-border text-slate-600">
+                    <tr className="bg-[#FAF9F5] border-b border-slate-200/80 text-slate-500">
                       <th className="py-2 px-3 font-semibold">{isFr ? 'Date' : 'Date'}</th>
                       <th className="py-2 px-3 font-semibold">{isFr ? 'Offres publiées' : 'Published'}</th>
                       <th className="py-2 px-3 font-semibold">{isFr ? 'Pages carrières' : 'Career pages'}</th>
@@ -1535,25 +1507,25 @@ export function CampaignHub({
                       <th className="py-2 px-3 font-semibold">{isFr ? 'Statut' : 'Status'}</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-jf-border">
+                  <tbody className="divide-y divide-slate-100">
                     {runs.slice(0, 6).map((run) => (
                       <tr key={run.id}>
-                        <td className="py-2 px-3 text-[11px] whitespace-nowrap tabular-nums">
+                        <td className="py-2 px-3 text-[11px] whitespace-nowrap tabular-nums text-slate-600">
                           {formatDateTime(run.startedAt, isFr)}
                         </td>
-                        <td className="py-2 px-3 tabular-nums font-medium text-jf-navy">
+                        <td className="py-2 px-3 tabular-nums font-semibold text-slate-900">
                           {run.apiDiscoveredCount}
                         </td>
-                        <td className="py-2 px-3 tabular-nums font-medium text-jf-blue">
+                        <td className="py-2 px-3 tabular-nums font-semibold text-slate-900">
                           {run.hiddenDiscoveredCount}
                         </td>
-                        <td className="py-2 px-3 tabular-nums text-slate-600">
+                        <td className="py-2 px-3 tabular-nums text-slate-500">
                           {run.duplicatesRemovedCount + run.excludedFilteredCount}
                         </td>
-                        <td className="py-2 px-3 tabular-nums font-medium text-emerald-700">
+                        <td className="py-2 px-3 tabular-nums font-semibold text-emerald-700">
                           {run.sentCount}
                         </td>
-                        <td className="py-2 px-3 text-[11px] font-medium">
+                        <td className="py-2 px-3 text-[11px] font-medium text-slate-700">
                           {run.status === 'completed'
                             ? isFr
                               ? 'Terminée'
