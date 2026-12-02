@@ -2744,7 +2744,7 @@ export function AdminDashboard({
                           [
                             ['allowProCvTemplates', lang === 'fr' ? 'Modèles CV Pro' : 'Pro CV Templates'],
                             ['allowCvBoostAdvanced', lang === 'fr' ? 'CV Boost ATS & Lettres' : 'CV Boost ATS & Letters'],
-                            ['allowCandiboostAdvanced', lang === 'fr' ? 'Candiboost avancé' : 'Advanced Candiboost'],
+                            ['allowCandiboostAdvanced', lang === 'fr' ? 'Job-Boost avancé' : 'Advanced Job-Boost'],
                             ['allowAutoApply', lang === 'fr' ? 'Candidature automatique' : 'Auto-Apply Engine'],
                           ] as Array<[keyof PlanQuotaConfig, string]>
                         ).map(([field, caption]) => (
@@ -2786,13 +2786,13 @@ export function AdminDashboard({
             <div>
               <h2 className="text-sm font-semibold text-jf-navy">
                 {lang === 'fr'
-                  ? 'Monitoring des campagnes intelligentes & double moteur de découverte'
-                  : 'Smart Campaigns & Dual-Engine Discovery Monitoring'}
+                  ? 'Monitoring des campagnes Job-Boost'
+                  : 'Job-Boost Campaign Monitoring'}
               </h2>
               <p className="text-slate-600 mt-0.5">
                 {lang === 'fr'
-                  ? 'Suivi temps réel des campagnes actives, de la répartition Moteur A (APIs) vs Moteur B (Offres cachées), des exclusions et des envois réels.'
-                  : 'Real-time oversight of active campaigns, Engine A (APIs) vs Engine B (Hidden Discovery) yield, excluded companies, and verified deliveries.'}
+                  ? 'Suivi temps réel des campagnes actives, des opportunités détectées, des exclusions et des candidatures envoyées.'
+                  : 'Real-time oversight of active campaigns, discovered opportunities, excluded companies, and sent applications.'}
               </p>
             </div>
 

@@ -74,7 +74,6 @@ import {
 import { MobileBottomNav, Sidebar, TopHeader } from './components/Sidebar';
 import { BrandLogo } from './components/ui';
 import { OfflineIndicator } from './components/PWAInstallButton';
-import { LandingPage } from './components/LandingPage';
 import { AuthModal, AuthModalMode } from './components/AuthModal';
 
 // Code-split workspace modules for fast initial paint and isolated vendor chunks
@@ -83,9 +82,6 @@ const GlobalJobSearch = lazy(() =>
 );
 const CompanyIntelligenceHub = lazy(() =>
   import('./components/CompanyIntelligenceHub').then((m) => ({ default: m.CompanyIntelligenceHub }))
-);
-const HiddenOpportunities = lazy(() =>
-  import('./components/HiddenOpportunities').then((m) => ({ default: m.HiddenOpportunities }))
 );
 const VerificationEngine = lazy(() =>
   import('./components/VerificationEngine').then((m) => ({ default: m.VerificationEngine }))
@@ -105,14 +101,14 @@ const CampaignHub = lazy(() =>
 const CareerHub = lazy(() =>
   import('./components/CareerHub').then((m) => ({ default: m.CareerHub }))
 );
-const RecruiterHub = lazy(() =>
-  import('./components/RecruiterHub').then((m) => ({ default: m.RecruiterHub }))
-);
 const WatchlistAlerts = lazy(() =>
   import('./components/WatchlistAlerts').then((m) => ({ default: m.WatchlistAlerts }))
 );
 const AccountPrivacyHub = lazy(() =>
   import('./components/AccountPrivacyHub').then((m) => ({ default: m.AccountPrivacyHub }))
+);
+const SettingsHub = lazy(() =>
+  import('./components/SettingsHub').then((m) => ({ default: m.SettingsHub }))
 );
 const AdminDashboard = lazy(() =>
   import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
@@ -182,15 +178,16 @@ function mapCompanyJobToListing(cj: CompanyJobDoc): JobListing {
 
 export default function App() {
   const [lang, setLang] = useState<Lang>(() => loadStored<Lang>(STORAGE_KEYS.lang, 'en'));
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('home');
-  const [candiboostMode, setCandiboostMode] = useState<'campaigns' | 'matching'>('campaigns');
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>('matching');
+  const [jobBoostMode, setJobBoostMode] = useState<'campaigns' | 'matching'>('campaigns');
+  const [campaignCreateSignal, setCampaignCreateSignal] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Firebase Auth (Google), Email/Password + 5-Digit Verified Auth, Admin & Cloud Account State
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [passwordUser, setPasswordUser] = useState<AppAuthUser | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('register');
+  const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('login');
   const [pendingNav, setPendingNav] = useState<{
     tab: WorkspaceTab;
     subTab?: 'tracker' | 'interview' | 'mobility';
@@ -806,15 +803,29 @@ export default function App() {
     }
     let cancelled = false;
     const params = new URLSearchParams(window.location.search);
-    const returningFromStripe =
-      params.get('billing') === 'success' || params.get('billing') === 'portal';
+    const billingParam = params.get('billing');
+    const sessionId = params.get('session_id') || undefined;
+    const returningFromStripe = billingParam === 'success' || billingParam === 'portal';
 
     const loadBilling = async () => {
       try {
         if (returningFromStripe) {
-          const synced = await syncBillingStatus().catch(() => null);
+          const synced = await syncBillingStatus(sessionId).catch(() => null);
           if (!cancelled && synced?.entitlements) {
             setEntitlements(synced.entitlements);
+          }
+          if (!cancelled && billingParam === 'success') {
+            setActiveTab('account');
+            if (synced?.synced) {
+              showNotice(
+                langRef.current === 'fr'
+                  ? 'Votre abonnement Stripe a été activé avec succès.'
+                  : 'Your Stripe subscription is now active.'
+              );
+            }
+          }
+          if (!cancelled && window.history?.replaceState) {
+            window.history.replaceState({}, '', window.location.pathname);
           }
         }
         const status = await fetchBillingStatus();
@@ -842,24 +853,24 @@ export default function App() {
     setAuthModalOpen(true);
   };
 
-  const applyPendingNavigation = (fallbackTab: WorkspaceTab = 'jobs') => {
+  const applyPendingNavigation = (fallbackTab: WorkspaceTab = 'matching') => {
     const dest = pendingNav;
     setPendingNav(null);
-    if (dest?.tab === 'career' && dest.subTab) {
+    const resolvedTab =
+      dest?.tab && dest.tab !== 'home' && dest.tab !== 'recruiters' && dest.tab !== 'hidden'
+        ? dest.tab
+        : fallbackTab;
+    if (resolvedTab === 'career' && dest?.subTab) {
       setCareerSubTab(dest.subTab);
       setCareerSubTabSeq((s) => s + 1);
     }
-    setActiveTab(dest?.tab || fallbackTab);
+    setActiveTab(resolvedTab);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   // Auth Actions
   const handleOpenLoginModal = () => {
     openAuthFlow('login');
-  };
-
-  const handleOpenRegisterModal = () => {
-    openAuthFlow('register');
   };
 
   const handleGoogleSignIn = async () => {
@@ -871,8 +882,8 @@ export default function App() {
           ? 'Connecté à votre espace cloud JOBFOUNDS.'
           : 'Signed in to your JOBFOUNDS cloud workspace.'
       );
-      if (activeTab === 'home' || pendingNav) {
-        applyPendingNavigation('jobs');
+      if (activeTab === 'home' || activeTab === 'recruiters' || activeTab === 'hidden' || pendingNav) {
+        applyPendingNavigation('matching');
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to complete Google sign-in.';
@@ -900,7 +911,7 @@ export default function App() {
         ? `Bienvenue ${user.fullName || user.email} ! Votre compte JOBFOUNDS est validé.`
         : `Welcome ${user.fullName || user.email}! Your JOBFOUNDS account is verified.`
     );
-    applyPendingNavigation('jobs');
+    applyPendingNavigation('matching');
   };
 
   const handlePasswordUnverified = (user: AppAuthUser, token: string) => {
@@ -909,7 +920,7 @@ export default function App() {
     setPasswordUser(user);
   };
 
-  const handleSignOut = async () => {
+  const handleSignOut = async (reason?: 'manual' | 'inactivity') => {
     try {
       hydratedPasswordUidRef.current = null;
       firebaseWorkspaceReadyRef.current = false;
@@ -923,16 +934,87 @@ export default function App() {
       if (authUser) {
         await signOutUser();
       }
-      setActiveTab('home');
+      setActiveTab('matching');
       showNotice(
-        lang === 'fr'
-          ? 'Vous êtes déconnecté de votre espace JOBFOUNDS.'
-          : 'Signed out of your JOBFOUNDS workspace.'
+        reason === 'inactivity'
+          ? langRef.current === 'fr'
+            ? 'Vous avez été déconnecté automatiquement après 10 minutes d’inactivité.'
+            : 'You were automatically signed out after 10 minutes of inactivity.'
+          : langRef.current === 'fr'
+            ? 'Vous êtes déconnecté de votre espace JOBFOUNDS.'
+            : 'Signed out of your JOBFOUNDS workspace.'
       );
     } catch {
       // ignore
     }
   };
+
+  // Keep signed-in users directly inside the workspace (never Accueil public, Espace Employeurs, or Opportunités cachées)
+  useEffect(() => {
+    if (!isVerifiedSignedIn) return;
+    if (activeTab === 'home' || activeTab === 'recruiters' || activeTab === 'hidden') {
+      setActiveTab('matching');
+    }
+  }, [isVerifiedSignedIn, activeTab]);
+
+  // Automatic logout after 10 minutes of user inactivity
+  const lastActivityRef = useRef<number>(Date.now());
+  const handleSignOutRef = useRef(handleSignOut);
+  handleSignOutRef.current = handleSignOut;
+
+  useEffect(() => {
+    const isAnySessionActive = isVerifiedSignedIn || Boolean(authUser) || Boolean(passwordUser);
+    if (!isAnySessionActive) return;
+
+    const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000;
+    lastActivityRef.current = Date.now();
+    let lastRecorded = Date.now();
+    let signedOutTriggered = false;
+
+    const recordActivity = () => {
+      const now = Date.now();
+      if (now - lastRecorded >= 5000) {
+        lastRecorded = now;
+        lastActivityRef.current = now;
+      }
+    };
+
+    const checkInactivity = () => {
+      if (signedOutTriggered) return;
+      if (Date.now() - lastActivityRef.current >= INACTIVITY_TIMEOUT_MS) {
+        signedOutTriggered = true;
+        void handleSignOutRef.current('inactivity');
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkInactivity();
+      }
+    };
+
+    const activityEvents: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'touchstart',
+      'scroll',
+      'click',
+    ];
+    activityEvents.forEach((evt) => {
+      window.addEventListener(evt, recordActivity, { passive: true });
+    });
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    const intervalId = window.setInterval(checkInactivity, 15_000);
+
+    return () => {
+      activityEvents.forEach((evt) => {
+        window.removeEventListener(evt, recordActivity);
+      });
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.clearInterval(intervalId);
+    };
+  }, [isVerifiedSignedIn, authUser, passwordUser]);
 
   // Persisted Mutations (Local + Firestore when authenticated)
   const handleChangeLang = (nextLang: Lang) => {
@@ -1249,8 +1331,9 @@ export default function App() {
   const tr = t(lang);
 
   const handleTopPrimaryAction = async () => {
-    if (activeTab === 'home') {
-      setActiveTab('jobs');
+    if (activeTab === 'matching') {
+      setJobBoostMode('campaigns');
+      setCampaignCreateSignal((s) => s + 1);
       return;
     }
     if (activeTab === 'cv') {
@@ -1262,16 +1345,12 @@ export default function App() {
       }
       return;
     }
-    if (activeTab === 'companies') {
+    if (activeTab === 'companies' || activeTab === 'settings') {
       setActiveTab('matching');
       return;
     }
     if (activeTab === 'jobs') {
-      setActiveTab('companies');
-      return;
-    }
-    if (activeTab === 'hidden') {
-      setActiveTab('verify');
+      setActiveTab('matching');
       return;
     }
     if (activeTab === 'verify') {
@@ -1287,36 +1366,6 @@ export default function App() {
       return;
     }
     setActiveTab('jobs');
-  };
-
-  const handleNavigateFromLanding = (
-    tab: WorkspaceTab,
-    subTab?: 'tracker' | 'interview' | 'mobility'
-  ) => {
-    if (!isVerifiedSignedIn) {
-      const nextMode: AuthModalMode =
-        passwordUser && !passwordUser.emailVerified ? 'verify' : 'register';
-      openAuthFlow(nextMode, { tab, subTab });
-      return;
-    }
-    if (tab === 'career' && subTab) {
-      setCareerSubTab(subTab);
-      setCareerSubTabSeq((s) => s + 1);
-    }
-    setActiveTab(tab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  };
-
-  const handleSelectPersonaFromHome = (role: AccountRole, targetTab: WorkspaceTab) => {
-    handleChangeRole(role);
-    if (!isVerifiedSignedIn) {
-      const nextMode: AuthModalMode =
-        passwordUser && !passwordUser.emailVerified ? 'verify' : 'register';
-      openAuthFlow(nextMode, { tab: targetTab });
-      return;
-    }
-    setActiveTab(targetTab);
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const handleAddCompanyToWatchlist = (
@@ -1464,7 +1513,7 @@ export default function App() {
           <div className="pt-2 flex justify-center">
             <button
               type="button"
-              onClick={handleSignOut}
+              onClick={() => void handleSignOut('manual')}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-jf-navy text-white text-sm font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <LogOut className="w-4 h-4" />
@@ -1476,35 +1525,24 @@ export default function App() {
     );
   }
 
-  // Full-Bleed Public Commercial Landing Page Mode + Mandatory Auth/Verification Gate
-  // Unauthenticated or unverified users CANNOT enter the workspace until confirmed.
-  if (activeTab === 'home' || !isVerifiedSignedIn) {
+  // Direct Auth Gate: unauthenticated users sign in or register directly (no public landing page)
+  if (!isVerifiedSignedIn) {
+    const gateMode: AuthModalMode =
+      passwordUser && !passwordUser.emailVerified
+        ? 'verify'
+        : authModalOpen
+          ? authModalMode
+          : 'login';
     return (
       <>
-        <LandingPage
+        <AuthModal
+          open
+          standalone
+          initialMode={gateMode}
           lang={lang}
           onChangeLang={handleChangeLang}
-          jobsCount={mergedJobs.length}
-          hiddenCount={opportunities.length}
-          trackedCount={applications.length}
-          signedInEmail={verifiedAccount?.email ?? null}
-          onNavigate={handleNavigateFromLanding}
-          onSelectPersona={handleSelectPersonaFromHome}
-          onSignIn={handleOpenLoginModal}
-          onStartRegister={handleOpenRegisterModal}
-        />
-
-        <AuthModal
-          open={authModalOpen || activeTab !== 'home'}
-          initialMode={authModalMode}
-          lang={lang}
           pendingEmail={passwordUser && !passwordUser.emailVerified ? passwordUser.email : ''}
-          onClose={() => {
-            setAuthModalOpen(false);
-            if (!isVerifiedSignedIn && activeTab !== 'home') {
-              setActiveTab('home');
-            }
-          }}
+          onClose={() => setAuthModalOpen(false)}
           onAuthenticated={handlePasswordAuthenticated}
           onUnverifiedSession={handlePasswordUnverified}
           onGoogleSignIn={handleGoogleSignIn}
@@ -1528,6 +1566,10 @@ export default function App() {
     tab: WorkspaceTab,
     subTab?: 'tracker' | 'interview' | 'mobility'
   ) => {
+    if (tab === 'home' || tab === 'recruiters' || tab === 'hidden') {
+      setActiveTab('matching');
+      return;
+    }
     setActiveTab(tab);
     if (subTab) {
       setCareerSubTab(subTab);
@@ -1535,10 +1577,9 @@ export default function App() {
     }
   };
 
-  const isCandiboostView =
+  const isJobBoostView =
     activeTab === 'matching' ||
     activeTab === 'companies' ||
-    activeTab === 'hidden' ||
     activeTab === 'watchlist';
   const isCvBoostView = activeTab === 'cv' || activeTab === 'ats';
   const isJobBoardView =
@@ -1577,45 +1618,44 @@ export default function App() {
 
         <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-8 py-6 sm:py-8">
           {/* Unified 4-Module Segmented Sub-Navigation Bars */}
-          {isCandiboostView && (
+          {isJobBoostView && (
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3 bg-white border border-jf-border rounded-xl p-2">
-              <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Candiboost views">
+              <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label="Job-Boost views">
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={activeTab === 'matching' && candiboostMode === 'campaigns'}
+                  aria-selected={activeTab === 'matching' && jobBoostMode === 'campaigns'}
                   onClick={() => {
-                    setCandiboostMode('campaigns');
+                    setJobBoostMode('campaigns');
                     setActiveTab('matching');
                   }}
                   className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
-                    activeTab === 'matching' && candiboostMode === 'campaigns'
+                    activeTab === 'matching' && jobBoostMode === 'campaigns'
                       ? 'bg-jf-navy text-white'
                       : 'text-slate-600 hover:bg-jf-ice hover:text-jf-navy'
                   }`}
                 >
-                  {lang === 'fr' ? 'Campagnes Intelligentes' : 'Smart Campaigns'}
+                  {lang === 'fr' ? 'Mes campagnes' : 'My Campaigns'}
                 </button>
                 <button
                   type="button"
                   role="tab"
-                  aria-selected={activeTab === 'matching' && candiboostMode === 'matching'}
+                  aria-selected={activeTab === 'matching' && jobBoostMode === 'matching'}
                   onClick={() => {
-                    setCandiboostMode('matching');
+                    setJobBoostMode('matching');
                     setActiveTab('matching');
                   }}
                   className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
-                    activeTab === 'matching' && candiboostMode === 'matching'
+                    activeTab === 'matching' && jobBoostMode === 'matching'
                       ? 'bg-jf-navy text-white'
                       : 'text-slate-600 hover:bg-jf-ice hover:text-jf-navy'
                   }`}
                 >
-                  {lang === 'fr' ? 'Matching & Auto-Apply' : 'Matching & Auto-Apply'}
+                  {lang === 'fr' ? 'Recommandations' : 'Recommended'}
                 </button>
                 {(
                   [
                     { id: 'companies', label: lang === 'fr' ? 'Entreprises qui recrutent' : 'Hiring Companies' },
-                    { id: 'hidden', label: lang === 'fr' ? 'Opportunités cachées' : 'Hidden Opportunities' },
                     { id: 'watchlist', label: lang === 'fr' ? 'Alertes & Suivi' : 'Alerts & Radar' },
                   ] as Array<{ id: WorkspaceTab; label: string }>
                 ).map((sub) => (
@@ -1755,7 +1795,9 @@ export default function App() {
           {isVerifiedSignedIn &&
             accountRole === 'candidate' &&
             !quickGuideDismissed &&
+            !isJobBoostView &&
             activeTab !== 'account' &&
+            activeTab !== 'settings' &&
             activeTab !== 'admin' &&
             (() => {
               const hasCv = cvVersions.length > 0;
@@ -1880,18 +1922,6 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'hidden' && (
-              <HiddenOpportunities
-                lang={lang}
-                signedIn={isVerifiedSignedIn}
-                opportunities={opportunities}
-                onOpportunitiesUpdate={setOpportunities}
-                profile={profile}
-                onTrackSpontaneous={handleTrackSpontaneous}
-                onOpenApplyModal={(target) => setApplicationModalTarget(target)}
-              />
-            )}
-
             {activeTab === 'verify' && (
               <VerificationEngine
                 lang={lang}
@@ -1925,7 +1955,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'matching' && candiboostMode === 'campaigns' && (
+            {activeTab === 'matching' && jobBoostMode === 'campaigns' && (
               <CampaignHub
                 lang={lang}
                 profile={profile}
@@ -1933,6 +1963,7 @@ export default function App() {
                 activeCvId={activeCvId}
                 signedIn={isVerifiedSignedIn}
                 entitlements={entitlements}
+                openCreateSignal={campaignCreateSignal}
                 onRequireSignIn={handleOpenLoginModal}
                 onUpgradePlan={() => setActiveTab('account')}
                 onOpenApplyModal={(target) => setApplicationModalTarget(target)}
@@ -1941,7 +1972,7 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'matching' && candiboostMode === 'matching' && (
+            {activeTab === 'matching' && jobBoostMode === 'matching' && (
               <SmartMatching
                 lang={lang}
                 profile={profile}
@@ -2007,20 +2038,13 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'recruiters' && (
-              <RecruiterHub
+            {activeTab === 'settings' && (
+              <SettingsHub
                 lang={lang}
-                uid={verifiedAccount?.uid ?? null}
-                googleSignedIn={Boolean(authUser)}
-                userDisplayName={verifiedAccount?.displayName || profile.fullName}
-                accountRole={accountRole}
-                companyNameDefault={companyName}
-                companyWebsiteDefault={companyWebsite}
-                companyJobs={allCompanyJobs}
-                publicCandidates={publicCandidates}
-                conversations={conversations}
-                onRefreshEmployerJobs={refreshServerEmployerJobs}
-                onRequireSignIn={handleOpenLoginModal}
+                onChangeLang={handleChangeLang}
+                profile={profile}
+                userEmail={verifiedAccount?.email || ''}
+                onSaveProfile={handleSaveProfile}
                 onNotify={showNotice}
               />
             )}
@@ -2048,7 +2072,7 @@ export default function App() {
                 companyWebsite={companyWebsite}
                 onSaveCompanyInfo={handleSaveCompanyInfo}
                 onSignIn={handleOpenLoginModal}
-                onSignOut={handleSignOut}
+                onSignOut={() => void handleSignOut('manual')}
                 onDeleteAllData={handleDeleteAllData}
                 onBillingUpdated={(status) => {
                   if (status?.entitlements) setEntitlements(status.entitlements);

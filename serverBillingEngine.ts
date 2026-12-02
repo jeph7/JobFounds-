@@ -547,14 +547,14 @@ export function getBillingCatalog(): BillingPlanView[] {
       nameEn: 'Candidate Premium',
       recommended: true,
       descriptionFr:
-        'Toute la puissance JOBFOUNDS : Candiboost complet, CV Boost Pro + ATS, lettres ciblées, simulations d’entretien étendues et Auto-Apply encadré.',
+        'Toute la puissance JOBFOUNDS : Job-Boost complet, CV Boost Pro + ATS, lettres ciblées, simulations d’entretien étendues et Auto-Apply encadré.',
       descriptionEn:
-        'Full JOBFOUNDS suite: full Candiboost intelligence, Pro CV Boost + ATS optimization, tailored cover letters, expanded interview coaching, and controlled Auto-Apply.',
+        'Full JOBFOUNDS suite: full Job-Boost suite, Pro CV Boost + ATS optimization, tailored cover letters, expanded interview coaching, and controlled Auto-Apply.',
       featuresFr: [
         'Toutes les fonctionnalités du Plan Professionnel incluses',
         'Modèles de CV professionnels JOBFOUNDS & optimisation ATS complète',
         'Adaptation ciblée du CV et lettres de motivation sur mesure par offre',
-        'Candiboost avancé : matching 9 critères & détection d’opportunités cachées',
+        'Job-Boost complet : campagnes guidées & recherche étendue',
         'Auto-Apply intelligent avec contrôle strict, anti-doublon et quota mensuel',
         'Simulations d’entretien étendues (vocal & écrit) avec historique complet',
         'Suivi avancé des candidatures et synchronisation des réponses recruteurs',
@@ -564,7 +564,7 @@ export function getBillingCatalog(): BillingPlanView[] {
         'All Professional Plan features included',
         'JOBFOUNDS Pro CV templates & full ATS optimization',
         'Role-tailored CVs and custom cover letters for each opening',
-        'Advanced Candiboost: 9-criteria matching & hidden opportunity detection',
+        'Full Job-Boost: guided campaigns & extended job discovery',
         'Controlled Auto-Apply with deduplication and monthly quota governance',
         'Expanded voice & interactive interview simulations with progress history',
         'Advanced application tracking and recruiter reply sync',
@@ -627,14 +627,20 @@ async function callStripeApi(
   const headers: Record<string, string> = {
     Authorization: `Bearer ${secret}`,
   };
-  const init: RequestInit = { method, headers };
-  if (method === 'POST' && params) {
-    headers['Content-Type'] = 'application/x-www-form-urlencoded';
-    init.body = new URLSearchParams(params).toString();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const init: RequestInit = { method, headers, signal: controller.signal };
+    if (method === 'POST' && params) {
+      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      init.body = new URLSearchParams(params).toString();
+    }
+    const response = await fetch(`${STRIPE_API_BASE}${endpoint}`, init);
+    const data = await response.json().catch(() => ({}));
+    return { ok: response.ok, status: response.status, data };
+  } finally {
+    clearTimeout(timer);
   }
-  const response = await fetch(`${STRIPE_API_BASE}${endpoint}`, init);
-  const data = await response.json().catch(() => ({}));
-  return { ok: response.ok, status: response.status, data };
 }
 
 export function createStripeWebhookHandler(): express.RequestHandler {
@@ -841,11 +847,15 @@ export function createBillingRouter(): express.Router {
     bucketPrefix: 'billing',
   });
 
-  async function resolveLiveStripeCatalog(): Promise<LiveStripeCatalogCache> {
+  async function resolveLiveStripeCatalog(forceRefresh = false): Promise<LiveStripeCatalogCache> {
     if (!getStripeSecretKey()) {
       return { fetchedAt: 0, amounts: {}, resolvedPriceIds: {} };
     }
-    if (Date.now() - liveStripeCatalogCache.fetchedAt < 10 * 60_000) {
+    if (
+      !forceRefresh &&
+      liveStripeCatalogCache.fetchedAt > 0 &&
+      Date.now() - liveStripeCatalogCache.fetchedAt < 10 * 60_000
+    ) {
       return liveStripeCatalogCache;
     }
 
@@ -869,8 +879,7 @@ export function createBillingRouter(): express.Router {
           needsCatalogLookup = true;
         }
       } catch {
-        // Keep configured price ID if Stripe API is temporarily unreachable
-        resolvedPriceIds[planId] = configuredPriceId;
+        needsCatalogLookup = true;
       }
     }
 
@@ -914,16 +923,22 @@ export function createBillingRouter(): express.Router {
       }
     }
 
+    const fullyResolved = Boolean(
+      resolvedPriceIds.candidate_starter && resolvedPriceIds.candidate_premium
+    );
     liveStripeCatalogCache = {
-      fetchedAt: Date.now(),
+      fetchedAt: fullyResolved ? Date.now() : 0,
       amounts,
       resolvedPriceIds,
     };
     return liveStripeCatalogCache;
   }
 
-  async function resolveEffectivePlanPriceId(planId: 'candidate_starter' | 'candidate_premium'): Promise<string> {
-    const live = await resolveLiveStripeCatalog();
+  async function resolveEffectivePlanPriceId(
+    planId: 'candidate_starter' | 'candidate_premium',
+    forceRefresh = false
+  ): Promise<string> {
+    const live = await resolveLiveStripeCatalog(forceRefresh);
     return live.resolvedPriceIds[planId] || getPlanPriceId(planId);
   }
 
@@ -951,7 +966,7 @@ export function createBillingRouter(): express.Router {
         configured: effectiveConfigured,
       };
     });
-    const stripeConfigured = isStripeBillingConfigured();
+    const stripeConfigured = Boolean(hasSecret && plans.some((p) => p.configured));
     const sub = req.authUser?.uid ? getBillingSubscription(req.authUser.uid) : null;
     const entitlements = getUserEntitlements(req.authUser);
 
@@ -1063,7 +1078,7 @@ export function createBillingRouter(): express.Router {
       mode: 'subscription',
       'line_items[0][price]': priceId,
       'line_items[0][quantity]': '1',
-      success_url: `${baseUrl}/?billing=success&plan=${encodeURIComponent(planId)}`,
+      success_url: `${baseUrl}/?billing=success&plan=${encodeURIComponent(planId)}&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${baseUrl}/?billing=cancel`,
       client_reference_id: uid,
       'metadata[uid]': uid,
@@ -1079,7 +1094,42 @@ export function createBillingRouter(): express.Router {
     }
 
     try {
-      const stripeRes = await callStripeApi('/checkout/sessions', 'POST', params);
+      let stripeRes = await callStripeApi('/checkout/sessions', 'POST', params);
+
+      if (!stripeRes.ok) {
+        const errMsg = String(stripeRes.data?.error?.message || '');
+        let shouldRetry = false;
+
+        if (/no such price|inactive price/i.test(errMsg)) {
+          const refreshedPriceId = await resolveEffectivePlanPriceId(planId, true);
+          if (refreshedPriceId && refreshedPriceId !== params['line_items[0][price]']) {
+            params['line_items[0][price]'] = refreshedPriceId;
+            shouldRetry = true;
+          }
+        }
+
+        if (/no such customer/i.test(errMsg) && params.customer) {
+          delete params.customer;
+          if (email) {
+            params.customer_email = email;
+          }
+          upsertBillingSubscription({
+            uid,
+            email,
+            planId: existing?.planId || 'free',
+            status: existing?.status || 'free',
+            stripeCustomerId: '',
+            stripeSubscriptionId: '',
+            currentPeriodEnd: existing?.currentPeriodEnd ?? null,
+          });
+          shouldRetry = true;
+        }
+
+        if (shouldRetry) {
+          stripeRes = await callStripeApi('/checkout/sessions', 'POST', params);
+        }
+      }
+
       if (!stripeRes.ok || !stripeRes.data?.url) {
         res.status(502).json({
           error:
@@ -1216,11 +1266,13 @@ export function createBillingRouter(): express.Router {
     }
   );
 
-  // Live Stripe subscription sync for immediate post-checkout confirmation
+  // Live Stripe subscription sync for immediate post-checkout confirmation (even without webhooks)
   router.post('/sync', billingLimiter, requireFirebaseAuth, async (req: AuthedRequest, res) => {
     const uid = req.authUser!.uid;
+    const email = String(req.authUser!.email || '').trim().toLowerCase();
     const existing = getBillingSubscription(uid);
-    if (!getStripeSecretKey() || !existing?.stripeSubscriptionId) {
+
+    if (!getStripeSecretKey()) {
       res.json({
         synced: false,
         subscription: existing,
@@ -1229,42 +1281,217 @@ export function createBillingRouter(): express.Router {
       return;
     }
 
-    try {
-      const subFetch = await callStripeApi(
-        `/subscriptions/${encodeURIComponent(existing.stripeSubscriptionId)}`,
-        'GET'
-      );
-      if (!subFetch.ok || !subFetch.data?.id) {
-        res.status(502).json({ error: 'Synchronisation Stripe indisponible pour le moment.' });
-        return;
-      }
-      const priceId = String(subFetch.data?.items?.data?.[0]?.price?.id || '');
+    // Ensure the live Stripe price catalog is loaded so resolvePlanIdFromPriceId matches current prices
+    await resolveEffectivePlanPriceId('candidate_starter').catch(() => '');
+    await resolveEffectivePlanPriceId('candidate_premium').catch(() => '');
+
+    const rawSessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+    const validSessionId = /^cs_(live|test)_[A-Za-z0-9_]{10,120}$/.test(rawSessionId)
+      ? rawSessionId
+      : '';
+
+    const applyStripeSubscription = (
+      subObj: any,
+      fallbackCustomerId: string,
+      fallbackPlanId?: BillingPlanId
+    ) => {
+      const priceId = String(subObj?.items?.data?.[0]?.price?.id || '');
       const mappedPlan = resolvePlanIdFromPriceId(priceId);
-      const status = normalizeStripeStatus(subFetch.data?.status);
-      const periodEndUnix = Number(subFetch.data?.current_period_end || 0);
+      const metaPlan = normalizeBillingPlanId(subObj?.metadata?.planId);
+      const status = normalizeStripeStatus(subObj?.status);
+      const periodEndUnix = Number(subObj?.current_period_end || 0);
       const currentPeriodEnd =
         Number.isFinite(periodEndUnix) && periodEndUnix > 0
           ? new Date(periodEndUnix * 1000).toISOString()
-          : existing.currentPeriodEnd;
-      const planId: BillingPlanId =
+          : existing?.currentPeriodEnd ?? null;
+      const resolvedPlan: BillingPlanId =
         status === 'canceled'
           ? 'free'
           : mappedPlan !== 'free'
             ? mappedPlan
-            : existing.planId;
+            : metaPlan !== 'free'
+              ? metaPlan
+              : fallbackPlanId && fallbackPlanId !== 'free'
+                ? fallbackPlanId
+                : existing?.planId || 'free';
 
-      const updated = upsertBillingSubscription({
+      const customerId =
+        typeof subObj?.customer === 'string'
+          ? subObj.customer
+          : String(subObj?.customer?.id || fallbackCustomerId || existing?.stripeCustomerId || '');
+
+      return upsertBillingSubscription({
         uid,
-        planId,
+        email: email || existing?.email || '',
+        planId: resolvedPlan,
         status,
-        stripeCustomerId: String(subFetch.data?.customer || existing.stripeCustomerId),
-        stripeSubscriptionId: String(subFetch.data.id),
+        stripeCustomerId: customerId,
+        stripeSubscriptionId: String(subObj?.id || existing?.stripeSubscriptionId || ''),
         currentPeriodEnd,
       });
+    };
+
+    try {
+      // Priority 1: Verify explicit Stripe Checkout Session returned from redirect
+      if (validSessionId) {
+        const sessRes = await callStripeApi(
+          `/checkout/sessions/${encodeURIComponent(validSessionId)}?expand[]=subscription`,
+          'GET'
+        );
+        if (sessRes.ok && sessRes.data?.id) {
+          const sess = sessRes.data;
+          const ownerMatches =
+            String(sess.client_reference_id || '') === uid ||
+            String(sess.metadata?.uid || '') === uid;
+          const isPaid =
+            sess.payment_status === 'paid' || sess.payment_status === 'no_payment_required';
+
+          if (ownerMatches && isPaid) {
+            const metaPlan = normalizeBillingPlanId(sess.metadata?.planId);
+            const customerId =
+              typeof sess.customer === 'string'
+                ? sess.customer
+                : String(sess.customer?.id || existing?.stripeCustomerId || '');
+
+            if (sess.subscription && typeof sess.subscription === 'object' && sess.subscription.id) {
+              const updated = applyStripeSubscription(sess.subscription, customerId, metaPlan);
+              res.json({
+                synced: true,
+                subscription: updated,
+                entitlements: getUserEntitlements(req.authUser),
+              });
+              return;
+            }
+
+            if (typeof sess.subscription === 'string' && sess.subscription.startsWith('sub_')) {
+              const subFetch = await callStripeApi(
+                `/subscriptions/${encodeURIComponent(sess.subscription)}`,
+                'GET'
+              );
+              if (subFetch.ok && subFetch.data?.id) {
+                const updated = applyStripeSubscription(subFetch.data, customerId, metaPlan);
+                res.json({
+                  synced: true,
+                  subscription: updated,
+                  entitlements: getUserEntitlements(req.authUser),
+                });
+                return;
+              }
+            }
+
+            if (metaPlan !== 'free') {
+              const updated = upsertBillingSubscription({
+                uid,
+                email: email || existing?.email || '',
+                planId: metaPlan,
+                status: 'active',
+                stripeCustomerId: customerId,
+                stripeSubscriptionId:
+                  typeof sess.subscription === 'string'
+                    ? sess.subscription
+                    : existing?.stripeSubscriptionId || '',
+                currentPeriodEnd: existing?.currentPeriodEnd ?? null,
+              });
+              res.json({
+                synced: true,
+                subscription: updated,
+                entitlements: getUserEntitlements(req.authUser),
+              });
+              return;
+            }
+          }
+        }
+      }
+
+      // Priority 2: Refresh existing stored Stripe subscription
+      if (existing?.stripeSubscriptionId) {
+        const subFetch = await callStripeApi(
+          `/subscriptions/${encodeURIComponent(existing.stripeSubscriptionId)}`,
+          'GET'
+        );
+        if (subFetch.ok && subFetch.data?.id) {
+          const updated = applyStripeSubscription(subFetch.data, existing.stripeCustomerId);
+          res.json({
+            synced: true,
+            subscription: updated,
+            entitlements: getUserEntitlements(req.authUser),
+          });
+          return;
+        }
+      }
+
+      // Priority 3: Discover active subscription via Stripe customer ID or verified account email
+      // (covers users who completed Stripe Checkout in a new tab and clicked "Actualiser le statut")
+      const candidateCustomerIds: string[] = [];
+      if (existing?.stripeCustomerId) {
+        candidateCustomerIds.push(existing.stripeCustomerId);
+      }
+      if (email) {
+        const custRes = await callStripeApi(
+          `/customers?email=${encodeURIComponent(email)}&limit=5`,
+          'GET'
+        );
+        if (custRes.ok && Array.isArray(custRes.data?.data)) {
+          for (const cust of custRes.data.data) {
+            const custEmail = String(cust?.email || '').trim().toLowerCase();
+            const custId = String(cust?.id || '').trim();
+            if (custId && custEmail === email && !candidateCustomerIds.includes(custId)) {
+              candidateCustomerIds.push(custId);
+            }
+          }
+        }
+      }
+
+      let bestSub: any = null;
+      let bestScore = -1;
+      let bestCustomerId = '';
+
+      for (const custId of candidateCustomerIds.slice(0, 5)) {
+        const subsRes = await callStripeApi(
+          `/subscriptions?customer=${encodeURIComponent(custId)}&limit=10`,
+          'GET'
+        );
+        if (!subsRes.ok || !Array.isArray(subsRes.data?.data)) continue;
+
+        for (const sub of subsRes.data.data) {
+          const subMetaUid = String(sub?.metadata?.uid || '').trim();
+          if (subMetaUid && subMetaUid !== uid) continue;
+
+          const priceId = String(sub?.items?.data?.[0]?.price?.id || '');
+          const mappedPlan = resolvePlanIdFromPriceId(priceId);
+          const metaPlan = normalizeBillingPlanId(sub?.metadata?.planId);
+          if (mappedPlan === 'free' && metaPlan === 'free' && subMetaUid !== uid) continue;
+
+          const status = normalizeStripeStatus(sub?.status);
+          let score = 0;
+          if (status === 'active') score += 100;
+          else if (status === 'trialing') score += 90;
+          else if (status === 'past_due') score += 40;
+          else score += 10;
+          if (subMetaUid === uid) score += 20;
+          if (mappedPlan === 'candidate_premium' || metaPlan === 'candidate_premium') score += 5;
+
+          if (score > bestScore) {
+            bestScore = score;
+            bestSub = sub;
+            bestCustomerId = custId;
+          }
+        }
+      }
+
+      if (bestSub?.id) {
+        const updated = applyStripeSubscription(bestSub, bestCustomerId);
+        res.json({
+          synced: true,
+          subscription: updated,
+          entitlements: getUserEntitlements(req.authUser),
+        });
+        return;
+      }
 
       res.json({
-        synced: true,
-        subscription: updated,
+        synced: false,
+        subscription: existing,
         entitlements: getUserEntitlements(req.authUser),
       });
     } catch {

@@ -1,26 +1,51 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Briefcase,
-  Building2,
   Cloud,
   FileText,
-  Home,
   Lock,
   LogIn,
   Menu,
   Mic,
   Radar,
+  Settings,
   Shield,
   User,
   X,
 } from 'lucide-react';
 import { CandidateProfile, Lang, WorkspaceTab } from '../types';
 import { SUPPORTED_LANGUAGES, t } from '../i18n';
-import { CANDIDATE_AVATAR_URL } from '../data/initialData';
 import { PWAInstallButton } from './PWAInstallButton';
 import { BrandLogo } from './ui';
 
-export type CoreModuleId = 'candiboost' | 'cv_boost' | 'job_board' | 'entretien';
+export type CoreModuleId = 'job_boost' | 'cv_boost' | 'job_board' | 'entretien';
+
+function isSafeAvatarSrc(raw?: string): boolean {
+  const val = (raw || '').trim();
+  if (!val) return false;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(val)) {
+    return val.length <= 360_000;
+  }
+  try {
+    const parsed = new URL(val);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function getProfileInitials(name?: string, email?: string | null): string {
+  const source = (name || '').trim();
+  if (source) {
+    const parts = source.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+    }
+    return source.slice(0, 2).toUpperCase();
+  }
+  const mailPrefix = (email || '').split('@')[0]?.trim() || '';
+  return mailPrefix ? mailPrefix.slice(0, 2).toUpperCase() : '';
+}
 
 export function resolveCoreModule(
   activeTab: WorkspaceTab,
@@ -29,10 +54,9 @@ export function resolveCoreModule(
   if (
     activeTab === 'matching' ||
     activeTab === 'companies' ||
-    activeTab === 'hidden' ||
     activeTab === 'watchlist'
   ) {
-    return 'candiboost';
+    return 'job_boost';
   }
   if (activeTab === 'cv' || activeTab === 'ats') {
     return 'cv_boost';
@@ -72,7 +96,6 @@ export function Sidebar({
   profile,
   trackedCount,
   alertCount,
-  messageCount,
   signedInEmail,
   isAdmin,
   onSignIn,
@@ -83,6 +106,12 @@ export function Sidebar({
   const tr = t(lang);
   const isFr = lang === 'fr';
   const activeCore = resolveCoreModule(activeTab, careerSubTab);
+  const safeAvatar = !imgError && isSafeAvatarSrc(profile.avatarUrl) ? profile.avatarUrl?.trim() : '';
+  const initials = getProfileInitials(profile.fullName, signedInEmail);
+
+  useEffect(() => {
+    setImgError(false);
+  }, [profile.avatarUrl]);
 
   const coreModules: Array<{
     key: CoreModuleId;
@@ -94,10 +123,10 @@ export function Sidebar({
     count?: number;
   }> = [
     {
-      key: 'candiboost',
+      key: 'job_boost',
       tab: 'matching',
-      label: 'Candiboost',
-      subtitle: isFr ? 'Stratégie, radar & auto-apply' : 'Strategy, radar & auto-apply',
+      label: 'Job-Boost',
+      subtitle: isFr ? 'Campagnes & candidatures ciblées' : 'Campaigns & targeted applications',
       icon: Radar,
       count: alertCount,
     },
@@ -129,16 +158,10 @@ export function Sidebar({
   const utilityItems: Array<{
     id: WorkspaceTab;
     label: string;
-    icon: typeof Home;
+    icon: typeof Settings;
     count?: number;
   }> = [
-    { id: 'home', label: isFr ? 'Accueil public' : 'Public Home', icon: Home },
-    {
-      id: 'recruiters',
-      label: isFr ? 'Espace Employeurs' : 'Employer Portal',
-      icon: Building2,
-      count: messageCount,
-    },
+    { id: 'settings', label: tr.nav.settings, icon: Settings },
     { id: 'account', label: isFr ? 'Compte & Offres' : 'Account & Plan', icon: Shield },
   ];
   if (isAdmin) {
@@ -156,9 +179,9 @@ export function Sidebar({
       <div className="h-16 px-5 bg-white border-b border-[#E4E9F2] flex items-center justify-between shrink-0">
         <button
           type="button"
-          onClick={() => handleNav('home')}
+          onClick={() => handleNav('matching')}
           className="flex items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] rounded-lg cursor-pointer"
-          aria-label="JOBFOUNDS Home"
+          aria-label="JOBFOUNDS"
         >
           <BrandLogo size="md" />
         </button>
@@ -275,20 +298,24 @@ export function Sidebar({
         {signedInEmail ? (
           <button
             type="button"
-            onClick={() => handleNav('account')}
+            onClick={() => handleNav('settings')}
             className="w-full flex items-center gap-3 p-2.5 rounded-[14px] bg-white border border-[#E4E9F2] hover:border-[#DCE7FF] hover:shadow-sm transition-all text-left cursor-pointer"
           >
-            {!imgError ? (
+            {safeAvatar ? (
               <img
-                src={CANDIDATE_AVATAR_URL}
-                alt={profile.fullName}
+                src={safeAvatar}
+                alt={profile.fullName || signedInEmail}
                 referrerPolicy="no-referrer"
                 onError={() => setImgError(true)}
                 className="w-9 h-9 rounded-full object-cover border border-[#DCE7FF] shrink-0"
               />
             ) : (
               <div className="w-9 h-9 rounded-full bg-[#EEF4FF] border border-[#DCE7FF] flex items-center justify-center shrink-0">
-                <User className="w-4 h-4 text-[#2563EB]" />
+                {initials ? (
+                  <span className="text-xs font-bold text-[#1D4ED8]">{initials}</span>
+                ) : (
+                  <User className="w-4 h-4 text-[#2563EB]" />
+                )}
               </div>
             )}
             <div className="min-w-0 flex-1">
@@ -372,8 +399,8 @@ export function TopHeader({
   const core = resolveCoreModule(activeTab, careerSubTab);
 
   const moduleTitle =
-    core === 'candiboost'
-      ? 'Candiboost'
+    core === 'job_boost'
+      ? 'Job-Boost'
       : core === 'cv_boost'
         ? 'CV Boost'
         : core === 'job_board'
@@ -451,7 +478,7 @@ export function MobileBottomNav({
     label: string;
     icon: typeof Radar;
   }> = [
-    { key: 'candiboost', tab: 'matching', label: 'Candiboost', icon: Radar },
+    { key: 'job_boost', tab: 'matching', label: 'Job-Boost', icon: Radar },
     { key: 'cv_boost', tab: 'cv', label: 'CV Boost', icon: FileText },
     { key: 'job_board', tab: 'jobs', label: 'Job Board', icon: Briefcase },
     {

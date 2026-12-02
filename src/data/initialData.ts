@@ -8,12 +8,17 @@ import {
 } from '../types';
 
 export const GLOBAL_BANNER_URL = '/src/assets/images/banner_global_hub_1795459371734.jpg';
-export const CANDIDATE_AVATAR_URL = '/src/assets/images/avatar_candidate_profile_1795459370931.jpg';
+export const CANDIDATE_AVATAR_URL = '';
 
 // Zero hardcoded/fictitious candidate profiles, CVs, jobs, hidden opportunities, applications, or watchlist items.
 // Every profile and CV is created or imported authentically by the user.
 export const initialCandidateProfile: CandidateProfile = {
   fullName: '',
+  avatarUrl: '',
+  phone: '',
+  city: '',
+  linkedin: '',
+  bio: '',
   currentTitle: '',
   yearsExperience: 0,
   highestDegree: '',

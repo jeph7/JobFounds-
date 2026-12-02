@@ -447,13 +447,13 @@ export function SmartMatching({
           <div className="space-y-1">
             <h1 className="font-display text-2xl font-semibold text-jf-navy">
               {lang === 'fr'
-                ? 'Moteur Central de Matching Explicable (Offres & Besoins Non Publiés)'
-                : 'Central Explainable Matching Engine (Jobs & Unpublished Needs)'}
+                ? 'Recommandations personnalisées'
+                : 'Personalized Recommendations'}
             </h1>
             <p className="text-sm text-slate-600">
               {lang === 'fr'
-                ? 'Reliez votre profil complet (compétences, mobilité, autorisation de travail, langues, secteurs) aux entreprises surveillées, pages carrières et signaux de recrutement avec preuves.'
-                : 'Connect your full profile (skills, mobility, work authorization, languages, sectors) to monitored companies, career pages, and hiring signals with verifiable proof.'}
+                ? 'Découvrez les offres et entreprises les plus pertinentes pour votre profil (compétences, mobilité, langues et secteurs).'
+                : 'Discover the most relevant openings and companies for your profile (skills, mobility, languages, and sectors).'}
             </p>
           </div>
           <div className="flex items-start gap-2 max-w-md text-xs text-jf-dark bg-jf-ice border border-jf-border rounded-lg p-3">
@@ -1167,8 +1167,8 @@ export function SmartMatching({
                 <Database className="w-3.5 h-3.5" />
                 <span>
                   {lang === 'fr'
-                    ? 'Base Entreprises & Marché Caché'
-                    : 'Companies & Hidden Needs'}
+                    ? 'Entreprises recommandées'
+                    : 'Recommended Companies'}
                 </span>
               </button>
               <button

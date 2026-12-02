@@ -1492,12 +1492,12 @@ export function changeBillingPlan(planId: 'candidate_starter' | 'candidate_premi
   }>('POST', '/api/billing/change-plan', { planId });
 }
 
-export function syncBillingStatus() {
+export function syncBillingStatus(sessionId?: string) {
   return requestJson<{
     synced: boolean;
     subscription: BillingStatusResponse['subscription'] | null;
     entitlements: BillingEntitlements;
-  }>('POST', '/api/billing/sync', {});
+  }>('POST', '/api/billing/sync', sessionId ? { sessionId } : {});
 }
 
 export function openBillingPortal() {

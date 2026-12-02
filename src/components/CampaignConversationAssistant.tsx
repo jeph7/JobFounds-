@@ -413,8 +413,8 @@ export function CampaignConversationAssistant({
             <p className="text-xs text-slate-300">
               {searchSheet
                 ? isFr
-                  ? 'Relisez, modifiez si besoin et lancez la recherche double-moteur'
-                  : 'Review, adjust if needed, and launch dual-engine discovery'
+                  ? 'Relisez, ajustez si besoin et lancez votre recherche d’offres'
+                  : 'Review, adjust if needed, and launch your job search'
                 : currentQuestion
                   ? isFr
                     ? `Question ${currentQuestion.stepNumber} sur ${currentQuestion.totalSteps} · Une question à la fois`
@@ -929,8 +929,8 @@ export function CampaignConversationAssistant({
                       ? 'Activer l’envoi automatisé continu (uniquement sur canaux officiels autorisés ; les portails externes restent en « Action requise »).'
                       : 'Enable continuous automated submissions (authorized channels only; external portals marked "Action required").'
                     : isFr
-                      ? 'Compte gratuit : découverte double-moteur, matching précis et préparation des dossiers activés. L’envoi automatique continu est réservé au Plan Premium.'
-                      : 'Free plan: dual-engine discovery, precision matching & dossier preparation active. Automated background submissions require Premium.'}
+                      ? 'Compte gratuit : recherche complète, sélection personnalisée et préparation des dossiers activées. L’envoi automatique continu est réservé au Plan Premium.'
+                      : 'Free plan: full job search, personalized matching & dossier preparation active. Automated background submissions require Premium.'}
                 </span>
               </label>
 
@@ -974,8 +974,8 @@ export function CampaignConversationAssistant({
               />
               <span>
                 {isFr
-                  ? 'Lancer immédiatement la recherche double-moteur après création'
-                  : 'Run dual-engine discovery immediately after creation'}
+                  ? 'Lancer immédiatement la recherche après création'
+                  : 'Run the job search immediately after creation'}
               </span>
             </label>
 

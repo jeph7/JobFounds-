@@ -106,20 +106,20 @@ const FALLBACK_CONFIGURED_PLANS: BillingPlanItem[] = [
     priceMonthlyUsd: 29.99,
     priceLabelFr: '29,99 $ / mois',
     priceLabelEn: '$29.99 / month',
-    descriptionFr: 'Toute la puissance JOBFOUNDS : Candiboost, CV Boost Pro, Entretien et Auto-Apply encadré.',
-    descriptionEn: 'Full JOBFOUNDS suite: Candiboost, Pro CV Boost + ATS, Interview Coach, and controlled Auto-Apply.',
+    descriptionFr: 'Toute la puissance JOBFOUNDS : Job-Boost, CV Boost Pro, Entretien et Auto-Apply encadré.',
+    descriptionEn: 'Full JOBFOUNDS suite: Job-Boost, Pro CV Boost + ATS, Interview Coach, and controlled Auto-Apply.',
     featuresFr: [
       'Tout ce qui est inclus dans le Plan Professionnel',
       'Modèles de CV professionnels & optimisation ATS avancée',
       'Lettres de motivation ciblées et adaptation par offre',
-      'Candiboost complet : matching 9 critères & opportunités cachées',
+      'Job-Boost complet : campagnes guidées & recherche étendue',
       'Auto-Apply intelligent avec contrôle strict et quota mensuel',
     ],
     featuresEn: [
       'Everything included in the Professional Plan',
       'Pro CV templates & advanced ATS optimization',
       'Tailored cover letters and role-specific CV alignment',
-      'Full Candiboost: 9-criteria matching & hidden opportunities',
+      'Full Job-Boost: guided campaigns & extended search',
       'Controlled Auto-Apply with deduplication & monthly quota',
     ],
     recommended: true,
@@ -569,15 +569,15 @@ export function LandingPage({
       onClick: () => onNavigate('jobs'),
     },
     {
-      id: 'employers',
+      id: 'interview-ready',
       icon: Users,
       bgStyle: 'bg-[linear-gradient(94deg,#FFF7ED,rgba(255,255,255,0.65))] border-[#FCD9A8] hover:border-[#F7C077]',
       iconWrap: 'bg-white border-[#FCD9A8] text-[#B45309]',
-      title: isFr ? 'Entreprises et recruteurs' : 'Companies & recruiters',
+      title: isFr ? 'Préparation aux entretiens' : 'Interview preparation',
       desc: isFr
-        ? 'Publiez gratuitement vos offres vérifiées, recevez des candidatures structurées et échangez directement avec les talents.'
-        : 'Publish verified openings for free, review structured candidate files, and reply directly in-app.',
-      onClick: () => onSelectPersona('recruiter', 'recruiters'),
+        ? 'Entraînez-vous avec des simulations réalistes adaptées à votre poste cible et recevez un bilan structuré.'
+        : 'Practice realistic simulations tailored to your target role and receive a structured evaluation.',
+      onClick: () => onNavigate('career', 'interview'),
     },
   ];
 
@@ -742,18 +742,11 @@ export function LandingPage({
       title: isFr ? 'Contacter JOBFOUNDS' : 'Contact JOBFOUNDS',
       paragraphs: isFr
         ? [
-            'Pour toute question, signalement d’une offre douteuse, demande RGPD ou besoin employeur, écrivez-nous à contact@jobfounds.com.',
-            'Les employeurs et recruteurs peuvent également accéder directement au portail dédié pour publier leurs offres et gérer leurs candidatures.',
+            'Pour toute question, signalement d’une offre douteuse ou demande RGPD, écrivez-nous à contact@jobfounds.com.',
           ]
         : [
-            'For support, reporting a suspicious listing, privacy requests, or employer inquiries, write to contact@jobfounds.com.',
-            'Employers and recruiters can also open the employer portal directly to publish verified listings and manage incoming applications.',
+            'For support, reporting a suspicious listing, or privacy requests, write to contact@jobfounds.com.',
           ],
-      actionLabel: isFr ? 'Espace employeurs & recruteurs' : 'Open Employer Portal',
-      onAction: () => {
-        setInfoModal(null);
-        onNavigate('recruiters');
-      },
     },
   };
 
@@ -963,8 +956,8 @@ export function LandingPage({
             </h1>
             <p className="text-[15.5px] sm:text-[17px] text-[#4A5568] max-w-[660px] mx-auto leading-relaxed">
               {isFr
-                ? 'Quatre modules essentiels réunis : Candiboost, CV Boost, Job Board vérifié et Coach Entretien.'
-                : 'Four essential modules unified in one calm workspace: Candiboost, CV Boost, Verified Job Board, and Interview Coach.'}
+                ? 'Quatre modules essentiels réunis : Job-Boost, CV Boost, Job Board vérifié et Coach Entretien.'
+                : 'Four essential modules unified in one calm workspace: Job-Boost, CV Boost, Verified Job Board, and Interview Coach.'}
             </p>
 
             {/* Exact Reference Floating Search Card (.scard) */}
@@ -1595,8 +1588,8 @@ export function LandingPage({
             <div className="mt-8 text-[13.5px] text-[#7C899C]">
               <p>
                 {isFr
-                  ? 'Paiement sécurisé par Stripe · Changement ou résiliation en 1 clic · Espace employeurs gratuit'
-                  : 'Payments secured by Stripe · Switch or cancel in 1 click · Free employer job posting'}
+                  ? 'Paiement sécurisé par Stripe · Changement ou résiliation en 1 clic'
+                  : 'Payments secured by Stripe · Switch or cancel in 1 click'}
               </p>
             </div>
           </div>
@@ -1790,7 +1783,7 @@ export function LandingPage({
               <ul className="space-y-2.5 text-sm">
                 <li>
                   <button type="button" onClick={() => onNavigate('matching')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    Candiboost
+                    Job-Boost
                   </button>
                 </li>
                 <li>
@@ -1817,11 +1810,6 @@ export function LandingPage({
                 {isFr ? 'Entreprises & Blog' : 'Companies & Blog'}
               </h4>
               <ul className="space-y-2.5 text-sm">
-                <li>
-                  <button type="button" onClick={() => onSelectPersona('recruiter', 'recruiters')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    {isFr ? 'Publier une offre' : 'Post a job (free)'}
-                  </button>
-                </li>
                 <li>
                   <button type="button" onClick={() => onNavigate('companies')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
                     {isFr ? 'Entreprises actives' : 'Active Companies'}

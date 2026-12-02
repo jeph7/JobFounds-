@@ -548,8 +548,8 @@ function buildQuestionForStep(params: {
         stepNumber: 2,
         totalSteps,
         assistantMessage: isFr
-          ? `${prefix}Parfait pour « ${state.profession} ». Voici des intitulés de postes proches que nos moteurs peuvent cibler. Sélectionnez uniquement ceux que vous validez (ou ajoutez les vôtres) — je n’ajouterai jamais un poste sans votre accord :`
-          : `${prefix}Great choice for "${state.profession}". Here are closely related job titles our engines can target. Select only the ones you approve (or type your own) — nothing is added without your confirmation:`,
+          ? `${prefix}Parfait pour « ${state.profession} ». Voici des intitulés de postes proches que JOBFOUNDS peut cibler. Sélectionnez uniquement ceux que vous validez (ou ajoutez les vôtres) — je n’ajouterai jamais un poste sans votre accord :`
+          : `${prefix}Great choice for "${state.profession}". Here are closely related job titles JOBFOUNDS can target. Select only the ones you approve (or type your own) — nothing is added without your confirmation:`,
         inputMode: 'multi_choice',
         options: titles.map((t, idx) => ({ value: t, label: t, recommended: idx < 3 })),
         allowCustomText: true,
@@ -836,8 +836,8 @@ function buildQuestionForStep(params: {
         stepNumber: totalSteps,
         totalSteps,
         assistantMessage: isFr
-          ? `${prefix}Parfait ! Votre Fiche de recherche professionnelle est prête. Vérifiez chaque critère, ajustez les critères essentiels (éliminatoires) et choisissez votre CV avant de lancer le double moteur.`
-          : `${prefix}All set! Your Professional Search Sheet is ready. Review every criterion, confirm dealbreakers, and pick your CV version before launching the dual engine.`,
+          ? `${prefix}Parfait ! Votre fiche de recherche est prête. Vérifiez chaque critère, ajustez vos préférences et choisissez votre CV avant de lancer votre campagne.`
+          : `${prefix}All set! Your search summary is ready. Review every criterion, confirm your preferences, and pick your CV version before launching your campaign.`,
         inputMode: 'summary_ready',
         options: [],
         allowCustomText: false,

@@ -89,7 +89,7 @@ service cloud.firestore {
         && (!('companyWebsite' in data) || (data.companyWebsite is string && data.companyWebsite.size() <= 300))
         && (!('moderationStatus' in data) || data.moderationStatus in ['approved', 'pending', 'rejected', 'suspended'])
         && (!('moderationNote' in data) || (data.moderationNote is string && data.moderationNote.size() <= 400))
-        && (!('profile' in data) || (data.profile is map && data.profile.size() <= 30))
+        && (!('profile' in data) || (data.profile is map && data.profile.size() <= 50))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }

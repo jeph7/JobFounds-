@@ -14,6 +14,7 @@ export type WorkspaceTab =
   | 'career'
   | 'recruiters'
   | 'watchlist'
+  | 'settings'
   | 'account'
   | 'admin';
 
@@ -359,6 +360,11 @@ export interface ProfileAnalysisSummary {
 
 export interface CandidateProfile {
   fullName: string;
+  avatarUrl?: string;
+  phone?: string;
+  city?: string;
+  linkedin?: string;
+  bio?: string;
   currentTitle: string;
   targetRole?: string;
   yearsExperience: number;

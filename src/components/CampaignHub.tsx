@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  ArrowLeft,
-  ArrowRight,
   Ban,
   Building2,
   Check,
@@ -42,11 +40,9 @@ import {
   CampaignPayloadInput,
   CampaignRecord,
   CampaignRunRecord,
-  CompanyEstimateResponse,
   createCampaignApi,
   deleteCampaignApi,
   downloadCampaignTailoredCvPdf,
-  estimateCampaignCompanies,
   fetchCampaignOpportunities,
   fetchCampaigns,
   removeExcludedCompanyApi,
@@ -66,6 +62,7 @@ interface CampaignHubProps {
   activeCvId?: string;
   signedIn: boolean;
   entitlements: BillingEntitlements | null;
+  openCreateSignal?: number;
   onRequireSignIn: () => void;
   onUpgradePlan: () => void;
   onOpenApplyModal: (target: ApplicationModalTarget) => void;
@@ -73,28 +70,8 @@ interface CampaignHubProps {
   onRefreshApplications?: () => void;
 }
 
-const SECTOR_OPTIONS = [
-  'Technology & SaaS',
-  'FinTech & Banking',
-  'Artificial Intelligence & Data',
-  'Cloud & DevOps',
-  'Cybersecurity',
-  'E-Commerce & Retail',
-  'Healthcare & Biotech',
-  'Consulting & Professional Services',
-  'Telecommunications',
-  'Energy & CleanTech',
-  'Logistics & Supply Chain',
-  'Education & EdTech',
-  'Media & Creative Tech',
-  'Humanitarian & NGO',
-  'Hospitality & Travel',
-  'Manufacturing & Engineering',
-];
-
 const WORK_MODE_OPTIONS = ['Remote', 'Hybrid', 'On-site'];
 const CONTRACT_OPTIONS = ['Full-time', 'Contract', 'Freelance', 'Internship', 'Part-time'];
-const EXPERIENCE_OPTIONS = ['Entry', 'Mid-level', 'Senior', 'Lead / Staff', 'Executive'];
 
 function parseCsvList(input: string): string[] {
   return Array.from(
@@ -126,6 +103,7 @@ export function CampaignHub({
   activeCvId = '',
   signedIn,
   entitlements,
+  openCreateSignal = 0,
   onRequireSignIn,
   onUpgradePlan,
   onOpenApplyModal,
@@ -160,11 +138,10 @@ export function CampaignHub({
   const [newExcludedName, setNewExcludedName] = useState('');
   const [newExcludedReason, setNewExcludedReason] = useState('');
 
-  // Conversational AI Creation Assistant + Quick Edit Wizard
+  // Conversational AI Creation Assistant + Compact Edit Panel
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [editingCampaignId, setEditingCampaignId] = useState<string | null>(null);
-  const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4 | 5>(1);
   const [formName, setFormName] = useState('');
   const [formProfessions, setFormProfessions] = useState('');
   const [formJobTitles, setFormJobTitles] = useState('');
@@ -186,10 +163,7 @@ export function CampaignHub({
   const [formConsent, setFormConsent] = useState(false);
   const [formMinScore, setFormMinScore] = useState(65);
   const [formSignature, setFormSignature] = useState('');
-  const [runImmediatelyOnSave, setRunImmediatelyOnSave] = useState(true);
-
-  const [companyEstimate, setCompanyEstimate] = useState<CompanyEstimateResponse | null>(null);
-  const [estimateLoading, setEstimateLoading] = useState(false);
+  const [runImmediatelyOnSave, setRunImmediatelyOnSave] = useState(false);
 
   const effectiveEntitlements = liveEntitlements || entitlements;
   const canUseAutoCampaign = Boolean(effectiveEntitlements?.isPremium || effectiveEntitlements?.isAdmin);
@@ -270,25 +244,6 @@ export function CampaignHub({
     }
   }, [selectedCampaign?.id, loadSelectedOpportunities]);
 
-  // Live verified company estimate whenever wizard Step 2/3 filters change
-  useEffect(() => {
-    if (!wizardOpen || !signedIn) return;
-    const timer = window.setTimeout(() => {
-      setEstimateLoading(true);
-      estimateCampaignCompanies({
-        sectors: formSectors,
-        countries: parseCsvList(formCountries),
-        excludedCompanies: Array.from(
-          new Set([...exclusions.map((e) => e.companyName), ...formExcludedDraft])
-        ),
-      })
-        .then((res) => setCompanyEstimate(res))
-        .catch(() => {})
-        .finally(() => setEstimateLoading(false));
-    }, 220);
-    return () => window.clearTimeout(timer);
-  }, [wizardOpen, signedIn, formSectors, formCountries, formExcludedDraft, exclusions]);
-
   // Animate honest multi-stage progress while dual-engine scan executes
   useEffect(() => {
     if (!runningCampaignId) {
@@ -302,7 +257,7 @@ export function CampaignHub({
     return () => window.clearInterval(id);
   }, [runningCampaignId]);
 
-  const openCreateWizard = () => {
+  const openCreateWizard = useCallback(() => {
     if (!signedIn) {
       onRequireSignIn();
       return;
@@ -311,7 +266,13 @@ export function CampaignHub({
     setEditingCampaignId(null);
     setErrorBanner(null);
     setAssistantOpen(true);
-  };
+  }, [signedIn, onRequireSignIn]);
+
+  useEffect(() => {
+    if (openCreateSignal > 0) {
+      openCreateWizard();
+    }
+  }, [openCreateSignal, openCreateWizard]);
 
   const handleLaunchFromAssistant = async (
     payload: CampaignPayloadInput,
@@ -336,8 +297,8 @@ export function CampaignHub({
   };
 
   const openEditWizard = (campaign: CampaignRecord) => {
+    setAssistantOpen(false);
     setEditingCampaignId(campaign.id);
-    setWizardStep(1);
     setFormName(campaign.name);
     setFormProfessions(campaign.professions.join(', '));
     setFormJobTitles(campaign.jobTitles.join(', '));
@@ -389,7 +350,6 @@ export function CampaignHub({
       setErrorBanner(
         isFr ? 'Veuillez indiquer un nom de campagne.' : 'Please provide a campaign name.'
       );
-      setWizardStep(1);
       return;
     }
     if (formAutoApply && !canUseAutoCampaign) {
@@ -398,7 +358,6 @@ export function CampaignHub({
           ? 'Les campagnes automatisées nécessitent le Plan Premium.'
           : 'Automated campaigns require the Premium plan.'
       );
-      setWizardStep(4);
       return;
     }
     if (formAutoApply && !formConsent) {
@@ -407,7 +366,6 @@ export function CampaignHub({
           ? 'Veuillez confirmer votre consentement explicite avant de lancer l’automatisation.'
           : 'Please confirm your explicit consent before enabling automation.'
       );
-      setWizardStep(5);
       return;
     }
 
@@ -490,18 +448,19 @@ export function CampaignHub({
       if (res.run.sentCount > 0) {
         onRefreshApplications?.();
       }
+      const totalDiscovered = (res.run.apiDiscoveredCount || 0) + (res.run.hiddenDiscoveredCount || 0);
       onNotify(
         isFr
-          ? `Double moteur terminé : ${res.run.apiDiscoveredCount} offres API + ${res.run.hiddenDiscoveredCount} offres cachées · ${res.run.sentCount} envoyée(s), ${res.run.actionRequiredCount} action(s) requise(s).`
-          : `Dual engine finished: ${res.run.apiDiscoveredCount} API jobs + ${res.run.hiddenDiscoveredCount} hidden jobs · ${res.run.sentCount} sent, ${res.run.actionRequiredCount} action required.`
+          ? `Recherche terminée : ${totalDiscovered} offre(s) trouvée(s) · ${res.run.sentCount} envoyée(s), ${res.run.actionRequiredCount} action(s) requise(s).`
+          : `Search finished: ${totalDiscovered} opportunity(ies) found · ${res.run.sentCount} sent, ${res.run.actionRequiredCount} action required.`
       );
     } catch (err) {
       setErrorBanner(
         err instanceof Error
           ? err.message
           : isFr
-            ? 'Échec de l’exécution du double moteur.'
-            : 'Dual-engine execution failed.'
+            ? 'Échec de l’exécution de la recherche.'
+            : 'Campaign search failed.'
       );
     } finally {
       setRunningCampaignId(null);
@@ -564,8 +523,8 @@ export function CampaignHub({
       setNewExcludedReason('');
       onNotify(
         isFr
-          ? `${name} ajoutée à vos entreprises exclues (bloquée sur les 2 moteurs).`
-          : `${name} added to excluded companies (blocked across both engines).`
+          ? `${name} ajoutée à vos entreprises exclues.`
+          : `${name} added to your excluded companies.`
       );
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Failed to add exclusion.');
@@ -757,14 +716,12 @@ export function CampaignHub({
         <Radar className="w-9 h-9 text-jf-blue mx-auto" />
         <div className="space-y-1.5 max-w-xl mx-auto">
           <h2 className="font-display text-xl font-semibold text-jf-navy">
-            {isFr
-              ? 'Campagnes Intelligentes Double-Moteur'
-              : 'Dual-Engine Intelligent Job Campaigns'}
+            {isFr ? 'Job-Boost · Mes campagnes' : 'Job-Boost · My Campaigns'}
           </h2>
           <p className="text-sm text-slate-600">
             {isFr
-              ? 'Connectez-vous pour configurer vos campagnes, explorer simultanément les API d’emploi et le moteur d’offres cachées, exclure des entreprises et suivre vos candidatures réelles.'
-              : 'Sign in to configure targeted campaigns, simultaneously scan job APIs and hidden career portals, exclude companies, and track real applications.'}
+              ? 'Connectez-vous pour créer vos campagnes de recherche guidées, exclure des entreprises et suivre vos candidatures.'
+              : 'Sign in to create guided search campaigns, exclude companies, and track your applications.'}
           </p>
         </div>
         <button
@@ -785,19 +742,15 @@ export function CampaignHub({
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-xs font-semibold text-jf-blue uppercase tracking-wide">
             <Radar className="w-4 h-4" />
-            <span>
-              {isFr
-                ? 'Candiboost · Double moteur API + Offres cachées'
-                : 'Candiboost · Dual Engine (API + Hidden Discovery)'}
-            </span>
+            <span>Job-Boost</span>
           </div>
           <h1 className="font-display text-xl sm:text-2xl font-semibold text-jf-navy">
-            {isFr ? 'Campagnes de recherche & d’envoi ciblé' : 'Smart Job Search & Application Campaigns'}
+            {isFr ? 'Mes campagnes de recherche' : 'My Job Search Campaigns'}
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 max-w-3xl">
             {isFr
-              ? 'Chaque exécution interroge simultanément toutes les API connectées et le moteur JOBFOUNDS Hidden Discovery (ATS & pages carrières), déduplique les offres, applique vos exclusions et ne transmet que sur des canaux réels vérifiés.'
-              : 'Each cycle queries all connected job APIs and the JOBFOUNDS Hidden Discovery engine (ATS & official career portals) simultaneously, deduplicates results, enforces excluded companies, and only submits through verified channels.'}
+              ? 'JOBFOUNDS recherche automatiquement les offres qui correspondent à votre profil, filtre vos entreprises exclues et prépare vos candidatures.'
+              : 'JOBFOUNDS automatically finds openings tailored to your profile, respects your excluded companies, and prepares your applications.'}
           </p>
         </div>
 
@@ -858,8 +811,8 @@ export function CampaignHub({
               </h2>
               <p className="text-xs text-slate-600 mt-0.5">
                 {isFr
-                  ? 'Toute entreprise listée ici est strictement ignorée par le moteur API, le moteur Hidden Discovery et l’Auto-Apply. Aucune candidature ne lui sera jamais envoyée.'
-                  : 'Every company listed here is strictly ignored by the API engine, Hidden Discovery engine, and Auto-Apply. No application will ever be sent to them.'}
+                  ? 'Toute entreprise listée ici est automatiquement ignorée dans toutes vos recherches et candidatures. Aucun dossier ne lui sera jamais envoyé.'
+                  : 'Every company listed here is automatically ignored across all searches and applications. No application will ever be sent to them.'}
               </p>
             </div>
             <button
@@ -950,24 +903,18 @@ export function CampaignHub({
         />
       )}
 
-      {/* QUICK EDIT WIZARD (for existing campaigns) */}
+      {/* COMPACT EDIT PANEL (for existing campaigns) */}
       {wizardOpen && (
-        <section className="bg-white border border-jf-navy/20 rounded-xl p-5 sm:p-6 space-y-6">
+        <section className="bg-white border border-jf-navy/20 rounded-xl p-5 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-jf-border">
             <div>
               <h2 className="font-display text-lg font-semibold text-jf-navy">
-                {editingCampaignId
-                  ? isFr
-                    ? 'Modifier la campagne'
-                    : 'Edit Campaign'
-                  : isFr
-                    ? 'Créer une campagne intelligente'
-                    : 'Create Intelligent Campaign'}
+                {isFr ? 'Modifier la campagne' : 'Edit Campaign'}
               </h2>
               <p className="text-xs text-slate-600">
                 {isFr
-                  ? `Étape ${wizardStep} sur 5 — Configuration réelle connectée aux moteurs de découverte`
-                  : `Step ${wizardStep} of 5 — Real configuration wired to dual discovery engines`}
+                  ? 'Ajustez simplement vos critères principaux, vos exclusions et vos préférences.'
+                  : 'Quickly adjust your key criteria, company exclusions, and preferences.'}
               </p>
             </div>
             <button
@@ -979,738 +926,265 @@ export function CampaignHub({
             </button>
           </div>
 
-          {/* Stepper Indicator */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-            {(
-              [
-                [1, isFr ? '1. Poste & Lieu' : '1. Role & Location'],
-                [2, isFr ? '2. Secteurs' : '2. Sectors'],
-                [3, isFr ? '3. Cibles & Exclusions' : '3. Targets & Exclusions'],
-                [4, isFr ? '4. Mode & Signature' : '4. Mode & Signature'],
-                [5, isFr ? '5. Lancement' : '5. Review & Launch'],
-              ] as Array<[1 | 2 | 3 | 4 | 5, string]>
-            ).map(([stepNum, label]) => (
-              <button
-                key={stepNum}
-                type="button"
-                onClick={() => setWizardStep(stepNum)}
-                className={`px-2.5 py-2 text-left text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                  wizardStep === stepNum
-                    ? 'bg-jf-navy text-white border-jf-navy'
-                    : wizardStep > stepNum
-                      ? 'bg-jf-ice text-jf-navy border-jf-blue/40'
-                      : 'bg-white text-slate-500 border-jf-border'
-                }`}
-              >
-                <span className="truncate block">{label}</span>
-              </button>
-            ))}
-          </div>
-
-          {/* STEP 1: Role, Skills, Location, Contract & Salary */}
-          {wizardStep === 1 && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
-              <label className="space-y-1.5 md:col-span-2">
-                <span className="font-semibold text-jf-navy">
-                  {isFr ? 'Nom de la campagne *' : 'Campaign Name *'}
-                </span>
-                <input
-                  type="text"
-                  value={formName}
-                  onChange={(e) => setFormName(e.target.value)}
-                  placeholder={isFr ? 'Ex. Senior Fullstack Remote Europe' : 'e.g., Senior Fullstack Remote Europe'}
-                  className="w-full px-3 py-2 bg-jf-ice border border-jf-border rounded-lg text-sm"
-                />
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="md:col-span-2">
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                {isFr ? 'Nom de la campagne' : 'Campaign Name'}
               </label>
-
-              <label className="space-y-1.5">
-                <span className="font-semibold text-jf-navy">
-                  {isFr ? 'Métiers / Professions (séparés par virgules)' : 'Professions (comma-separated)'}
-                </span>
-                <input
-                  type="text"
-                  value={formProfessions}
-                  onChange={(e) => setFormProfessions(e.target.value)}
-                  placeholder="Software Engineer, Product Manager, Data Analyst"
-                  className="w-full px-3 py-2 bg-jf-ice border border-jf-border rounded-lg"
-                />
-              </label>
-
-              <label className="space-y-1.5">
-                <span className="font-semibold text-jf-navy">
-                  {isFr ? 'Intitulés de postes ciblés' : 'Target Job Titles'}
-                </span>
-                <input
-                  type="text"
-                  value={formJobTitles}
-                  onChange={(e) => setFormJobTitles(e.target.value)}
-                  placeholder="Backend Engineer, Node.js Developer, Tech Lead"
-                  className="w-full px-3 py-2 bg-jf-ice border border-jf-border rounded-lg"
-                />
-              </label>
-
-              <label className="space-y-1.5 md:col-span-2">
-                <span className="font-semibold text-jf-navy">
-                  {isFr ? 'Compétences clés' : 'Core Skills'}
-                </span>
-                <input
-                  type="text"
-                  value={formSkills}
-                  onChange={(e) => setFormSkills(e.target.value)}
-                  placeholder="TypeScript, React, Node.js, PostgreSQL, Docker, AWS"
-                  className="w-full px-3 py-2 bg-jf-ice border border-jf-border rounded-lg"
-                />
-              </label>
-
-              <label className="space-y-1.5">
-                <span className="font-semibold text-jf-navy">
-                  {isFr ? 'Pays ciblés (laisser vide = international)' : 'Target Countries (empty = worldwide)'}
-                </span>
-                <input
-                  type="text"
-                  value={formCountries}
-                  onChange={(e) => setFormCountries(e.target.value)}
-                  placeholder="France, Canada, Germany, United States"
-                  className="w-full px-3 py-2 bg-jf-ice border border-jf-border rounded-lg"
-                />
-              </label>
-
-              <div className="grid grid-cols-3 gap-2">
-                <label className="col-span-2 space-y-1.5">
-                  <span className="font-semibold text-jf-navy">
-                    {isFr ? 'Villes' : 'Cities'}
-                  </span>
-                  <input
-                    type="text"
-                    value={formCities}
-                    onChange={(e) => setFormCities(e.target.value)}
-                    placeholder="Paris, Montreal, Berlin"
-                    className="w-full px-3 py-2 bg-jf-ice border border-jf-border rounded-lg"
-                  />
-                </label>
-                <label className="space-y-1.5">
-                  <span className="font-semibold text-jf-navy">
-                    {isFr ? 'Rayon (km)' : 'Radius (km)'}
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={500}
-                    value={formRadiusKm}
-                    onChange={(e) => setFormRadiusKm(Number(e.target.value))}
-                    className="w-full px-3 py-2 bg-jf-ice border border-jf-border rounded-lg font-mono tabular-nums"
-                  />
-                </label>
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="font-semibold text-jf-navy block">
-                  {isFr ? 'Modes de travail' : 'Work Modes'}
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {WORK_MODE_OPTIONS.map((mode) => {
-                    const active = formWorkModes.includes(mode);
-                    return (
-                      <button
-                        key={mode}
-                        type="button"
-                        onClick={() => toggleSelection(formWorkModes, mode, setFormWorkModes)}
-                        className={`px-3 py-1.5 rounded-lg border font-medium cursor-pointer ${
-                          active
-                            ? 'bg-jf-navy text-white border-jf-navy'
-                            : 'bg-white text-slate-700 border-jf-border hover:border-jf-blue'
-                        }`}
-                      >
-                        {mode}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <span className="font-semibold text-jf-navy block">
-                  {isFr ? 'Types de contrat' : 'Contract Types'}
-                </span>
-                <div className="flex flex-wrap gap-2">
-                  {CONTRACT_OPTIONS.map((ct) => {
-                    const active = formContractTypes.includes(ct);
-                    return (
-                      <button
-                        key={ct}
-                        type="button"
-                        onClick={() => toggleSelection(formContractTypes, ct, setFormContractTypes)}
-                        className={`px-3 py-1.5 rounded-lg border font-medium cursor-pointer ${
-                          active
-                            ? 'bg-jf-navy text-white border-jf-navy'
-                            : 'bg-white text-slate-700 border-jf-border hover:border-jf-blue'
-                        }`}
-                      >
-                        {ct}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <label className="space-y-1.5">
-                <span className="font-semibold text-jf-navy">
-                  {isFr ? 'Niveau d’expérience' : 'Experience Level'}
-                </span>
-                <select
-                  value={formExperience}
-                  onChange={(e) => setFormExperience(e.target.value)}
-                  className="w-full px-3 py-2 bg-jf-ice border border-jf-border rounded-lg"
-                >
-                  {EXPERIENCE_OPTIONS.map((lvl) => (
-                    <option key={lvl} value={lvl}>
-                      {lvl}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="space-y-1.5">
-                <span className="font-semibold text-jf-navy">
-                  {isFr ? 'Langues de travail' : 'Working Languages'}
-                </span>
-                <input
-                  type="text"
-                  value={formLanguages}
-                  onChange={(e) => setFormLanguages(e.target.value)}
-                  placeholder="English, French"
-                  className="w-full px-3 py-2 bg-jf-ice border border-jf-border rounded-lg"
-                />
-              </label>
-
-              <div className="grid grid-cols-2 gap-3 md:col-span-2">
-                <label className="space-y-1.5">
-                  <span className="font-semibold text-jf-navy">
-                    {isFr ? 'Salaire minimum annuel (optionnel)' : 'Min Annual Salary (optional)'}
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1000}
-                    value={formSalaryMin}
-                    onChange={(e) => setFormSalaryMin(Number(e.target.value))}
-                    className="w-full px-3 py-2 bg-jf-ice border border-jf-border rounded-lg font-mono tabular-nums"
-                  />
-                </label>
-                <label className="space-y-1.5">
-                  <span className="font-semibold text-jf-navy">
-                    {isFr ? 'Salaire maximum annuel (optionnel)' : 'Max Annual Salary (optional)'}
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={1000}
-                    value={formSalaryMax}
-                    onChange={(e) => setFormSalaryMax(Number(e.target.value))}
-                    className="w-full px-3 py-2 bg-jf-ice border border-jf-border rounded-lg font-mono tabular-nums"
-                  />
-                </label>
-              </div>
+              <input
+                type="text"
+                value={formName}
+                onChange={(e) => setFormName(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue/25"
+              />
             </div>
-          )}
 
-          {/* STEP 2: Individually Selectable Sectors + Live Real Verified Company Count */}
-          {wizardStep === 2 && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-sm font-semibold text-jf-navy">
-                    {isFr
-                      ? 'Sélectionnez individuellement vos secteurs d’activité'
-                      : 'Select your target sectors individually'}
-                  </h3>
-                  <p className="text-xs text-slate-600">
-                    {isFr
-                      ? 'Cochez uniquement les secteurs pertinents. Laissez vide pour explorer tous les secteurs.'
-                      : 'Check only the sectors that match your goals. Leave empty to cover all sectors.'}
-                  </p>
-                </div>
-                {formSectors.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setFormSectors([])}
-                    className="text-xs font-medium text-jf-blue hover:underline cursor-pointer"
-                  >
-                    {isFr ? 'Tout désélectionner' : 'Clear selection'}
-                  </button>
-                )}
-              </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                {isFr ? 'Profession(s)' : 'Profession(s)'}
+              </label>
+              <input
+                type="text"
+                value={formProfessions}
+                onChange={(e) => setFormProfessions(e.target.value)}
+                placeholder={isFr ? 'Ex : Développeur Full Stack, Comptable' : 'e.g. Software Engineer, Accountant'}
+                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue/25"
+              />
+            </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                {SECTOR_OPTIONS.map((sec) => {
-                  const checked = formSectors.includes(sec);
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                {isFr ? 'Postes recherchés' : 'Target Job Titles'}
+              </label>
+              <input
+                type="text"
+                value={formJobTitles}
+                onChange={(e) => setFormJobTitles(e.target.value)}
+                placeholder={isFr ? 'Ex : Ingénieur logiciel, Tech Lead' : 'e.g. Full Stack Engineer, Tech Lead'}
+                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue/25"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                {isFr ? 'Pays ciblés' : 'Target Countries'}
+              </label>
+              <input
+                type="text"
+                value={formCountries}
+                onChange={(e) => setFormCountries(e.target.value)}
+                placeholder={isFr ? 'Ex : France, Canada, Remote' : 'e.g. France, Canada, Remote'}
+                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue/25"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                {isFr ? 'Villes (optionnel)' : 'Cities (optional)'}
+              </label>
+              <input
+                type="text"
+                value={formCities}
+                onChange={(e) => setFormCities(e.target.value)}
+                placeholder={isFr ? 'Ex : Paris, Montréal, Lyon' : 'e.g. Paris, Montreal, London'}
+                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue/25"
+              />
+            </div>
+
+            <div>
+              <span className="block text-xs font-medium text-slate-700 mb-1.5">
+                {isFr ? 'Mode de travail' : 'Work Mode'}
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {WORK_MODE_OPTIONS.map((wm) => {
+                  const active = formWorkModes.includes(wm);
                   return (
-                    <label
-                      key={sec}
-                      className={`p-3 rounded-lg border text-xs flex items-center gap-2.5 cursor-pointer transition-colors ${
-                        checked
-                          ? 'bg-jf-ice border-jf-navy text-jf-navy font-semibold'
-                          : 'bg-white border-jf-border text-slate-700 hover:border-jf-blue'
+                    <button
+                      key={wm}
+                      type="button"
+                      onClick={() => toggleSelection(formWorkModes, wm, setFormWorkModes)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-jf-navy text-white border-jf-navy'
+                          : 'bg-white text-slate-600 border-jf-border hover:bg-jf-ice'
                       }`}
                     >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleSelection(formSectors, sec, setFormSectors)}
-                      />
-                      <span>{sec}</span>
-                    </label>
+                      {wm}
+                    </button>
                   );
                 })}
               </div>
-
-              {/* Real Database Verified Companies Estimate */}
-              <div className="p-4 bg-jf-ice border border-jf-border rounded-xl space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-0.5">
-                    <div className="text-xs font-semibold text-jf-navy flex items-center gap-1.5">
-                      <Building2 className="w-4 h-4 text-jf-blue" />
-                      <span>
-                        {isFr
-                          ? 'Entreprises réelles vérifiées correspondant à vos critères (base JOBFOUNDS)'
-                          : 'Real Verified Companies Matching Your Filters (JOBFOUNDS Database)'}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-slate-600">
-                      {isFr
-                        ? 'Comptage exact issu des entreprises enregistrées (hors exclusions). Les moteurs API et Hidden Discovery exploreront également des milliers d’offres externes en direct.'
-                        : 'Exact count from verified companies in the database (excluding blocked companies). Live API and Hidden Discovery engines will also query external boards in real time.'}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    {estimateLoading ? (
-                      <Loader2 className="w-4 h-4 animate-spin text-jf-blue ml-auto" />
-                    ) : (
-                      <div className="font-mono text-xl font-bold tabular-nums text-jf-navy">
-                        {companyEstimate?.verifiedCompanyCount ?? 0}
-                        <span className="text-xs font-normal text-slate-500 ml-1">
-                          / {companyEstimate?.totalDatabaseCompanies ?? 0}
-                        </span>
-                      </div>
-                    )}
-                    <div className="text-[11px] text-slate-500 tabular-nums">
-                      {companyEstimate?.activeCareerJobsCount ?? 0}{' '}
-                      {isFr ? 'postes carrières indexés' : 'indexed career jobs'}
-                    </div>
-                  </div>
-                </div>
-
-                {companyEstimate && companyEstimate.sampleCompanies.length > 0 && (
-                  <div className="pt-2 border-t border-jf-border flex flex-wrap gap-2">
-                    {companyEstimate.sampleCompanies.map((sc) => (
-                      <span
-                        key={sc.id}
-                        className="px-2.5 py-1 text-[11px] bg-white border border-jf-border rounded-md text-jf-navy"
-                      >
-                        {sc.name}{' '}
-                        <span className="text-slate-400">
-                          ({sc.country} · {sc.activeJobsCount})
-                        </span>
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
             </div>
-          )}
 
-          {/* STEP 3: Target Companies & Excluded Companies */}
-          {wizardStep === 3 && (
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
-              <div className="p-4 border border-jf-border rounded-xl space-y-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-jf-navy">
-                    {isFr ? 'Entreprises prioritaires (optionnel)' : 'Target Companies (optional)'}
-                  </h3>
-                  <p className="text-slate-600 mt-0.5">
-                    {isFr
-                      ? 'Saisissez les entreprises que vous souhaitez cibler en priorité (séparées par des virgules).'
-                      : 'Enter specific companies you want to prioritize (comma-separated).'}
-                  </p>
-                </div>
-                <textarea
-                  rows={4}
-                  value={formTargetCompanies}
-                  onChange={(e) => setFormTargetCompanies(e.target.value)}
-                  placeholder="Stripe, Datadog, Doctolib, Figma, Notion"
-                  className="w-full px-3 py-2 bg-jf-ice border border-jf-border rounded-lg"
-                />
-                {effectiveEntitlements?.quotas && effectiveEntitlements.quotas.maxTargetCompanies >= 0 && (
-                  <p className="text-[11px] text-slate-500 tabular-nums">
-                    {isFr
-                      ? `Limite de votre formule : ${effectiveEntitlements.quotas.maxTargetCompanies} entreprises ciblées max.`
-                      : `Plan limit: up to ${effectiveEntitlements.quotas.maxTargetCompanies} target companies.`}
-                  </p>
-                )}
-              </div>
-
-              <div className="p-4 border border-rose-200 bg-rose-50/30 rounded-xl space-y-3">
-                <div>
-                  <h3 className="text-sm font-semibold text-jf-navy flex items-center gap-1.5">
-                    <Ban className="w-4 h-4 text-rose-600" />
-                    <span>
-                      {isFr ? 'Entreprises à exclure définitivement' : 'Companies to Exclude'}
-                    </span>
-                  </h3>
-                  <p className="text-slate-600 mt-0.5">
-                    {isFr
-                      ? 'Ajoutez votre employeur actuel ou toute entreprise à ne jamais contacter. Synchronisé automatiquement sur vos 2 moteurs.'
-                      : 'Add your current employer or any company you never want contacted. Synced across both discovery engines.'}
-                  </p>
-                </div>
-
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    value={wizardExcludedInput}
-                    onChange={(e) => setWizardExcludedInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        handleAddWizardExclusion();
-                      }
-                    }}
-                    placeholder={isFr ? 'Ex. Google, Uber, MonEmployeur' : 'e.g., Google, Uber, CurrentEmployer'}
-                    className="flex-1 px-3 py-2 bg-white border border-jf-border rounded-lg"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddWizardExclusion}
-                    className="px-3.5 py-2 font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg cursor-pointer"
-                  >
-                    {isFr ? 'Ajouter' : 'Add'}
-                  </button>
-                </div>
-
-                {formExcludedDraft.length === 0 ? (
-                  <p className="text-slate-500 italic">
-                    {isFr ? 'Aucune entreprise exclue.' : 'No excluded companies added.'}
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-2">
-                    {formExcludedDraft.map((name) => (
-                      <span
-                        key={name}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white border border-rose-200 rounded-md text-rose-800 font-medium"
-                      >
-                        <span>{name}</span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setFormExcludedDraft((prev) => prev.filter((item) => item !== name))
-                          }
-                          className="text-rose-500 hover:text-rose-800 cursor-pointer"
-                          aria-label={`Remove ${name}`}
-                        >
-                          <X className="w-3 h-3" />
-                        </button>
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {/* STEP 4: Free vs Paid Automation Mode & Real Email Signature */}
-          {wizardStep === 4 && (
-            <div className="space-y-5 text-xs">
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <button
-                  type="button"
-                  onClick={() => setFormAutoApply(false)}
-                  className={`p-4 rounded-xl border text-left space-y-1.5 cursor-pointer transition-colors ${
-                    !formAutoApply
-                      ? 'border-jf-navy bg-jf-ice'
-                      : 'border-jf-border bg-white hover:border-jf-blue'
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-semibold text-jf-navy">
-                      {isFr
-                        ? 'Découverte Double-Moteur + Candidature Manuelle'
-                        : 'Dual-Engine Discovery + Manual Apply'}
-                    </span>
-                    <span className="font-mono text-[11px] font-semibold text-emerald-700">
-                      {isFr ? 'GRATUIT' : 'FREE'}
-                    </span>
-                  </div>
-                  <p className="text-slate-600 leading-relaxed">
-                    {isFr
-                      ? 'Explore les APIs et les sources cachées, calcule les scores de compatibilité, prépare vos lettres de motivation et vous permet de postuler manuellement offre par offre.'
-                      : 'Scans APIs and hidden sources, scores compatibility, drafts tailored cover letters, and lets you submit manually offer by offer.'}
-                  </p>
-                </button>
-
-                <div
-                  className={`p-4 rounded-xl border text-left space-y-2 ${
-                    formAutoApply && canUseAutoCampaign
-                      ? 'border-jf-navy bg-jf-ice'
-                      : 'border-jf-border bg-white'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-jf-navy flex items-center gap-1.5">
-                      {!canUseAutoCampaign && <Lock className="w-3.5 h-3.5 text-amber-600" />}
-                      <span>
-                        {isFr
-                          ? 'Campagne Automatisée Continue (même hors ligne)'
-                          : 'Continuous Automated Campaign (even offline)'}
-                      </span>
-                    </span>
-                    <span className="font-mono text-[11px] font-semibold text-jf-blue">
-                      PREMIUM
-                    </span>
-                  </div>
-                  <p className="text-slate-600 leading-relaxed">
-                    {isFr
-                      ? 'Exécute la campagne automatiquement en arrière-plan, transmet sur les canaux techniquement autorisés (portail employeur JOBFOUNDS ou e-mail RH vérifié MX) et signale les portails externes en « Action requise ».'
-                      : 'Runs continuously in the background, submits on technically authorized channels (JOBFOUNDS employer portal or MX-verified HR email), and flags external portals as "Action required".'}
-                  </p>
-                  {canUseAutoCampaign ? (
+            <div>
+              <span className="block text-xs font-medium text-slate-700 mb-1.5">
+                {isFr ? 'Type de contrat' : 'Contract Type'}
+              </span>
+              <div className="flex flex-wrap gap-2">
+                {CONTRACT_OPTIONS.map((ct) => {
+                  const active = formContractTypes.includes(ct);
+                  return (
                     <button
+                      key={ct}
                       type="button"
-                      onClick={() => setFormAutoApply(true)}
-                      className={`px-3 py-1.5 rounded-lg font-semibold cursor-pointer ${
-                        formAutoApply
-                          ? 'bg-jf-navy text-white'
-                          : 'bg-jf-ice text-jf-navy border border-jf-border hover:border-jf-navy'
+                      onClick={() => toggleSelection(formContractTypes, ct, setFormContractTypes)}
+                      className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
+                        active
+                          ? 'bg-jf-navy text-white border-jf-navy'
+                          : 'bg-white text-slate-600 border-jf-border hover:bg-jf-ice'
                       }`}
                     >
-                      {formAutoApply
-                        ? isFr
-                          ? 'Mode automatisé activé'
-                          : 'Automated mode selected'
-                        : isFr
-                          ? 'Activer l’automatisation'
-                          : 'Enable automation'}
+                      {ct}
                     </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={onUpgradePlan}
-                      className="px-3 py-1.5 rounded-lg font-semibold bg-jf-blue text-white hover:bg-jf-blue-hover cursor-pointer"
-                    >
-                      {isFr ? 'Passer au Plan Premium (29,99 $/mois)' : 'Upgrade to Premium ($29.99/mo)'}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="p-4 border border-jf-border rounded-xl space-y-3">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-jf-navy flex items-center gap-1.5">
-                      <SlidersHorizontal className="w-3.5 h-3.5 text-jf-blue" />
-                      <span>
-                        {isFr ? 'Score minimum de compatibilité' : 'Minimum Compatibility Score'}
-                      </span>
-                    </span>
-                    <span className="font-mono font-bold text-jf-navy tabular-nums">
-                      {formMinScore}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min={40}
-                    max={95}
-                    step={5}
-                    value={formMinScore}
-                    onChange={(e) => setFormMinScore(Number(e.target.value))}
-                    className="w-full"
-                  />
-                  <p className="text-slate-500">
-                    {isFr
-                      ? 'Seules les offres atteignant ce seuil seront préparées ou soumises automatiquement.'
-                      : 'Only opportunities meeting this threshold will be prepared or auto-submitted.'}
-                  </p>
-                </div>
-
-                <div className="p-4 border border-jf-border rounded-xl space-y-2.5">
-                  <label className="block space-y-1.5">
-                    <span className="font-semibold text-jf-navy flex items-center gap-1.5">
-                      <Mail className="w-3.5 h-3.5 text-jf-blue" />
-                      <span>
-                        {isFr
-                          ? 'Signature e-mail réelle (incluse dans vos candidatures)'
-                          : 'Real Email Signature (appended to applications)'}
-                      </span>
-                    </span>
-                    <textarea
-                      rows={4}
-                      value={formSignature}
-                      onChange={(e) => setFormSignature(e.target.value)}
-                      placeholder={
-                        isFr
-                          ? 'Prénom Nom\nIntitulé de poste\nemail@domaine.com · +33 6 00 00 00 00'
-                          : 'Full Name\nCurrent Title\nemail@domain.com · +1 555 000 0000'
-                      }
-                      className="w-full px-3 py-2 bg-jf-ice border border-jf-border rounded-lg font-mono text-[11px]"
-                    />
-                  </label>
-                </div>
+                  );
+                })}
               </div>
             </div>
-          )}
+          </div>
 
-          {/* STEP 5: Summary, Consent & Launch */}
-          {wizardStep === 5 && (
-            <div className="space-y-4 text-xs">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="p-4 bg-jf-ice border border-jf-border rounded-xl space-y-1.5">
-                  <div className="font-semibold text-jf-navy">{isFr ? 'Ciblage' : 'Targeting'}</div>
-                  <div>
-                    <span className="text-slate-500">{isFr ? 'Campagne : ' : 'Campaign: '}</span>
-                    <span className="font-semibold text-jf-navy">{formName || '—'}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{isFr ? 'Postes : ' : 'Roles: '}</span>
-                    <span>{formJobTitles || formProfessions || (isFr ? 'Selon profil' : 'From profile')}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{isFr ? 'Pays : ' : 'Countries: '}</span>
-                    <span>{formCountries || (isFr ? 'International' : 'Worldwide')}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{isFr ? 'Modes : ' : 'Work modes: '}</span>
-                    <span>{formWorkModes.join(', ') || '—'}</span>
-                  </div>
-                </div>
-
-                <div className="p-4 bg-jf-ice border border-jf-border rounded-xl space-y-1.5">
-                  <div className="font-semibold text-jf-navy">
-                    {isFr ? 'Secteurs & Exclusions' : 'Sectors & Exclusions'}
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{isFr ? 'Secteurs : ' : 'Sectors: '}</span>
-                    <span>
-                      {formSectors.length > 0
-                        ? formSectors.join(', ')
-                        : isFr
-                          ? 'Tous secteurs'
-                          : 'All sectors'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">
-                      {isFr ? 'Entreprises vérifiées en base : ' : 'Verified DB companies: '}
-                    </span>
-                    <span className="font-mono font-semibold tabular-nums">
-                      {companyEstimate?.verifiedCompanyCount ?? 0}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{isFr ? 'Exclusions actives : ' : 'Active exclusions: '}</span>
-                    <span className="font-mono font-semibold text-rose-700 tabular-nums">
-                      {formExcludedDraft.length}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="p-4 bg-jf-ice border border-jf-border rounded-xl space-y-1.5">
-                  <div className="font-semibold text-jf-navy">
-                    {isFr ? 'Automatisation & Signature' : 'Automation & Signature'}
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{isFr ? 'Mode : ' : 'Mode: '}</span>
-                    <span className="font-semibold text-jf-navy">
-                      {formAutoApply && canUseAutoCampaign
-                        ? isFr
-                          ? 'Automatisé continu (Premium)'
-                          : 'Continuous Automated (Premium)'
-                        : isFr
-                          ? 'Découverte + Candidature manuelle'
-                          : 'Discovery + Manual Apply'}
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">{isFr ? 'Seuil match : ' : 'Match threshold: '}</span>
-                    <span className="font-mono font-semibold tabular-nums">{formMinScore}%</span>
-                  </div>
-                  <div className="pt-1 border-t border-jf-border whitespace-pre-line font-mono text-[11px] text-slate-700">
-                    {formSignature || (isFr ? '(Signature non renseignée)' : '(No signature set)')}
-                  </div>
-                </div>
+          {/* Excluded Companies */}
+          <div className="pt-3 border-t border-slate-100 space-y-2.5">
+            <label className="block text-xs font-medium text-slate-700">
+              {isFr ? 'Entreprises à exclure (employeur actuel, etc.)' : 'Excluded Companies (current employer, etc.)'}
+            </label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={wizardExcludedInput}
+                onChange={(e) => setWizardExcludedInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddWizardExclusion();
+                  }
+                }}
+                placeholder={isFr ? 'Nom de l’entreprise à bloquer…' : 'Company name to block…'}
+                className="flex-1 px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue/25"
+              />
+              <button
+                type="button"
+                onClick={handleAddWizardExclusion}
+                className="px-3.5 py-2 text-xs font-semibold text-jf-navy bg-jf-ice hover:bg-jf-soft border border-jf-border rounded-lg cursor-pointer"
+              >
+                {isFr ? 'Ajouter' : 'Add'}
+              </button>
+            </div>
+            {formExcludedDraft.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {formExcludedDraft.map((name) => (
+                  <span
+                    key={name}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-rose-50 border border-rose-200 text-rose-800 rounded-md text-xs font-medium"
+                  >
+                    <span>{name}</span>
+                    <button
+                      type="button"
+                      onClick={() => setFormExcludedDraft((prev) => prev.filter((item) => item !== name))}
+                      className="text-rose-500 hover:text-rose-800 cursor-pointer"
+                      aria-label="Remove"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </span>
+                ))}
               </div>
+            )}
+          </div>
 
-              <label className="p-4 border border-jf-border rounded-xl flex items-start gap-3 cursor-pointer bg-white">
+          {/* Automation & Signature */}
+          <div className="pt-3 border-t border-slate-100 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="inline-flex items-center gap-2 text-xs font-medium text-jf-navy cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={formAutoApply && canUseAutoCampaign}
+                  disabled={!canUseAutoCampaign}
+                  onChange={(e) => setFormAutoApply(e.target.checked)}
+                  className="h-4 w-4 rounded border-slate-300 text-jf-blue"
+                />
+                <span className="inline-flex items-center gap-1.5">
+                  {!canUseAutoCampaign && <Lock className="w-3.5 h-3.5 text-slate-400" />}
+                  {isFr
+                    ? 'Activer l’envoi automatisé (Plan Premium)'
+                    : 'Enable automated sending (Premium Plan)'}
+                </span>
+              </label>
+              {!canUseAutoCampaign && (
+                <button
+                  type="button"
+                  onClick={onUpgradePlan}
+                  className="text-xs font-semibold text-jf-blue hover:underline cursor-pointer"
+                >
+                  {isFr ? 'Passer au Plan Premium' : 'Upgrade to Premium'}
+                </button>
+              )}
+            </div>
+
+            {formAutoApply && canUseAutoCampaign && (
+              <label className="flex items-start gap-2 p-3 rounded-lg bg-jf-ice border border-jf-border text-xs text-slate-700 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={formConsent}
                   onChange={(e) => setFormConsent(e.target.checked)}
-                  className="mt-0.5"
-                />
-                <span className="text-slate-700 leading-relaxed">
-                  {isFr
-                    ? 'Je confirme que mes informations de profil et ma signature sont exactes. J’autorise JOBFOUNDS à explorer les offres publiques compatibles et, si le mode automatisé Premium est activé, à transmettre mes dossiers uniquement via des canaux officiels autorisés (en excluant strictement ma liste d’entreprises exclues).'
-                    : 'I confirm my profile details and signature are accurate. I authorize JOBFOUNDS to discover matching public jobs and, if Premium automation is enabled, transmit applications only through verified authorized channels while strictly respecting my excluded companies list.'}
-                </span>
-              </label>
-
-              <label className="flex items-center gap-2 text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={runImmediatelyOnSave}
-                  onChange={(e) => setRunImmediatelyOnSave(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-jf-blue"
                 />
                 <span>
                   {isFr
-                    ? 'Lancer immédiatement une recherche double-moteur (API + Hidden Discovery) dès l’enregistrement'
-                    : 'Run a dual-engine discovery scan (API + Hidden Discovery) immediately after saving'}
+                    ? 'Je confirme autoriser JOBFOUNDS à envoyer mes candidatures adaptées aux entreprises correspondant à mes critères (hors entreprises exclues).'
+                    : 'I confirm JOBFOUNDS may send tailored applications to companies matching my criteria (excluding blocked companies).'}
                 </span>
               </label>
-            </div>
-          )}
+            )}
 
-          {/* Wizard Navigation Footer */}
-          <div className="pt-4 border-t border-jf-border flex items-center justify-between gap-3">
+            <div>
+              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1">
+                <Mail className="w-3.5 h-3.5 text-jf-blue" />
+                <span>{isFr ? 'Signature e-mail (optionnel)' : 'Email Signature (optional)'}</span>
+              </label>
+              <textarea
+                rows={3}
+                value={formSignature}
+                onChange={(e) => setFormSignature(e.target.value)}
+                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue/25"
+              />
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={runImmediatelyOnSave}
+                onChange={(e) => setRunImmediatelyOnSave(e.target.checked)}
+                className="h-4 w-4 rounded border-slate-300 text-jf-blue"
+              />
+              <span>
+                {isFr
+                  ? 'Relancer la recherche d’offres immédiatement après l’enregistrement'
+                  : 'Re-run job search immediately after saving'}
+              </span>
+            </label>
+          </div>
+
+          <div className="pt-4 border-t border-jf-border flex items-center justify-end gap-3">
             <button
               type="button"
-              disabled={wizardStep === 1}
-              onClick={() => setWizardStep((s) => (s > 1 ? ((s - 1) as 1 | 2 | 3 | 4 | 5) : s))}
-              className="px-3.5 py-2 text-xs font-semibold text-jf-navy bg-jf-ice border border-jf-border disabled:opacity-40 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+              onClick={() => setWizardOpen(false)}
+              className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-jf-navy border border-jf-border rounded-lg cursor-pointer"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>{isFr ? 'Précédent' : 'Previous'}</span>
+              {isFr ? 'Annuler' : 'Cancel'}
             </button>
-
-            {wizardStep < 5 ? (
-              <button
-                type="button"
-                onClick={() => setWizardStep((s) => (s < 5 ? ((s + 1) as 1 | 2 | 3 | 4 | 5) : s))}
-                className="px-4 py-2 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <span>{isFr ? 'Étape suivante' : 'Next Step'}</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={busyAction === 'save_campaign'}
-                onClick={() => void handleSaveCampaign()}
-                className="px-5 py-2 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                {busyAction === 'save_campaign' ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Check className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {editingCampaignId
-                    ? isFr
-                      ? 'Enregistrer les modifications'
-                      : 'Save Changes'
-                    : isFr
-                      ? 'Créer la campagne'
-                      : 'Launch Campaign'}
-                </span>
-              </button>
-            )}
+            <button
+              type="button"
+              disabled={busyAction === 'save_campaign'}
+              onClick={() => void handleSaveCampaign()}
+              className="px-5 py-2 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {busyAction === 'save_campaign' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Check className="w-3.5 h-3.5" />
+              )}
+              <span>{isFr ? 'Enregistrer les modifications' : 'Save Changes'}</span>
+            </button>
           </div>
         </section>
       )}
@@ -1721,12 +1195,12 @@ export function CampaignHub({
           <Radar className="w-10 h-10 text-jf-blue mx-auto" />
           <div className="space-y-1.5 max-w-xl mx-auto">
             <h2 className="font-display text-lg font-semibold text-jf-navy">
-              {isFr ? 'Lancez votre première campagne double-moteur' : 'Launch Your First Dual-Engine Campaign'}
+              {isFr ? 'Créez votre première campagne' : 'Create Your First Campaign'}
             </h2>
             <p className="text-sm text-slate-600">
               {isFr
-                ? 'Définissez vos postes, secteurs, pays, entreprises exclues et signature e-mail. JOBFOUNDS interrogera simultanément les API d’emploi et son moteur d’offres cachées.'
-                : 'Set your roles, sectors, countries, excluded companies, and real email signature. JOBFOUNDS will scan job APIs and hidden career boards simultaneously.'}
+                ? 'Répondez à quelques questions simples et JOBFOUNDS trouvera automatiquement les meilleures opportunités pour votre profil.'
+                : 'Answer a few simple questions and JOBFOUNDS will automatically find the best opportunities for your profile.'}
             </p>
           </div>
           <button
@@ -1801,11 +1275,11 @@ export function CampaignHub({
                 <span>
                   {runningCampaignId === selectedCampaign.id
                     ? isFr
-                      ? 'Double recherche en cours…'
-                      : 'Running Dual Engine…'
+                      ? 'Recherche en cours…'
+                      : 'Searching…'
                     : isFr
-                      ? 'Lancer la recherche double-moteur'
-                      : 'Run Dual-Engine Scan'}
+                      ? 'Lancer la recherche'
+                      : 'Run Search'}
                 </span>
               </button>
 
@@ -1857,8 +1331,8 @@ export function CampaignHub({
                   <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
                   <span>
                     {isFr
-                      ? 'Exécution en direct du double moteur JOBFOUNDS…'
-                      : 'Running JOBFOUNDS Dual Engine live…'}
+                      ? 'Recherche d’opportunités en cours…'
+                      : 'Searching for matching opportunities…'}
                   </span>
                 </div>
                 <span className="font-mono text-xs text-sky-200 tabular-nums">
@@ -1868,16 +1342,16 @@ export function CampaignHub({
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
                 {(isFr
                   ? [
-                      '1. Interrogation des APIs d’emploi',
-                      '2. Exploration pages carrières & ATS',
-                      '3. Déduplication & matching précis',
-                      '4. Préparation dossiers & vérifications',
+                      '1. Recherche des offres récentes',
+                      '2. Exploration des pages carrières',
+                      '3. Tri & correspondance au profil',
+                      '4. Préparation de vos dossiers',
                     ]
                   : [
-                      '1. Querying connected Job APIs',
-                      '2. Scanning career pages & ATS boards',
-                      '3. Deduplication & precision scoring',
-                      '4. Preparing dossiers & verification',
+                      '1. Searching recent openings',
+                      '2. Exploring company career pages',
+                      '3. Filtering & profile matching',
+                      '4. Preparing your applications',
                     ]
                 ).map((stepLabel, idx) => {
                   const done = idx < launchStageIndex;
@@ -1912,9 +1386,9 @@ export function CampaignHub({
           <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             {[
               {
-                label: isFr ? 'Offres découvertes' : 'Offers Discovered',
+                label: isFr ? 'Offres trouvées' : 'Offers Found',
                 value: `${selectedCampaign.stats.offersDiscovered}`,
-                sub: `${selectedCampaign.stats.apiDiscovered} API · ${selectedCampaign.stats.hiddenDiscovered} Hidden`,
+                sub: isFr ? 'Offres publiques & directes' : 'Public & direct openings',
               },
               {
                 label: isFr ? 'Pertinentes (≥70%)' : 'Relevant (≥70%)',
@@ -1972,9 +1446,9 @@ export function CampaignHub({
                 {(
                   [
                     ['all', isFr ? 'Toutes' : 'All'],
-                    ['api_discovery', isFr ? 'Moteur A · APIs' : 'Engine A · APIs'],
-                    ['hidden_discovery', isFr ? 'Moteur B · Cachées' : 'Engine B · Hidden'],
-                    ['employer_direct', isFr ? 'Employeurs directs' : 'Direct Employers'],
+                    ['api_discovery', isFr ? 'Offres publiées' : 'Published Jobs'],
+                    ['hidden_discovery', isFr ? 'Pages carrières' : 'Career Pages'],
+                    ['employer_direct', isFr ? 'Recrutement direct' : 'Direct Hiring'],
                   ] as Array<[typeof engineFilter, string]>
                 ).map(([key, label]) => (
                   <button
@@ -2093,15 +1567,15 @@ export function CampaignHub({
                             >
                               {opp.engineSource === 'hidden_discovery'
                                 ? isFr
-                                  ? 'Moteur B · Cachée'
-                                  : 'Engine B · Hidden'
+                                  ? 'Page carrière'
+                                  : 'Career page'
                                 : opp.engineSource === 'employer_direct'
                                   ? isFr
-                                    ? 'Employeur JOBFOUNDS'
-                                    : 'JOBFOUNDS Employer'
+                                    ? 'Offre directe'
+                                    : 'Direct opening'
                                   : isFr
-                                    ? 'Moteur A · API'
-                                    : 'Engine A · API'}
+                                    ? 'Offre publiée'
+                                    : 'Published job'}
                               {' · '}
                               {opp.sourceName}
                             </span>
@@ -2418,12 +1892,12 @@ export function CampaignHub({
                   <Clock className="w-4 h-4 text-jf-blue" />
                   <span>
                     {isFr
-                      ? 'Historique des exécutions double-moteur'
-                      : 'Dual-Engine Execution History'}
+                      ? 'Historique des recherches'
+                      : 'Search History'}
                   </span>
                 </h3>
                 <span className="text-xs text-slate-500 tabular-nums">
-                  {runs.length} {isFr ? 'derniers cycles' : 'recent cycles'}
+                  {runs.length} {isFr ? 'dernières recherches' : 'recent runs'}
                 </span>
               </div>
 
@@ -2432,10 +1906,10 @@ export function CampaignHub({
                   <thead>
                     <tr className="bg-jf-ice border-b border-jf-border text-slate-600">
                       <th className="py-2 px-3 font-semibold">{isFr ? 'Date' : 'Date'}</th>
-                      <th className="py-2 px-3 font-semibold">{isFr ? 'Déclencheur' : 'Trigger'}</th>
-                      <th className="py-2 px-3 font-semibold">{isFr ? 'Moteur A (API)' : 'Engine A (API)'}</th>
-                      <th className="py-2 px-3 font-semibold">{isFr ? 'Moteur B (Caché)' : 'Engine B (Hidden)'}</th>
-                      <th className="py-2 px-3 font-semibold">{isFr ? 'Doublons / Exclusions' : 'Dedup / Excl.'}</th>
+                      <th className="py-2 px-3 font-semibold">{isFr ? 'Type' : 'Type'}</th>
+                      <th className="py-2 px-3 font-semibold">{isFr ? 'Offres publiées' : 'Published Jobs'}</th>
+                      <th className="py-2 px-3 font-semibold">{isFr ? 'Pages carrières' : 'Career Pages'}</th>
+                      <th className="py-2 px-3 font-semibold">{isFr ? 'Filtrées' : 'Filtered'}</th>
                       <th className="py-2 px-3 font-semibold">{isFr ? 'Envoyées / Action' : 'Sent / Action'}</th>
                       <th className="py-2 px-3 font-semibold">{isFr ? 'Statut' : 'Status'}</th>
                     </tr>

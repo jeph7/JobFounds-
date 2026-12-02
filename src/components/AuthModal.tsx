@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { Lang } from '../types';
+import { SUPPORTED_LANGUAGES } from '../i18n';
 import { BrandLogo } from './ui';
 import {
   AppAuthUser,
@@ -29,8 +30,10 @@ export type AuthModalMode = 'register' | 'login' | 'verify' | 'forgot' | 'reset'
 
 interface AuthModalProps {
   open: boolean;
+  standalone?: boolean;
   initialMode: AuthModalMode;
   lang: Lang;
+  onChangeLang?: (lang: Lang) => void;
   pendingEmail?: string;
   onClose: () => void;
   onAuthenticated: (user: AppAuthUser, token: string) => void;
@@ -71,8 +74,10 @@ function getPasswordStrength(password: string, isFr: boolean): {
 
 export function AuthModal({
   open,
+  standalone = false,
   initialMode,
   lang,
+  onChangeLang,
   pendingEmail = '',
   onClose,
   onAuthenticated,
@@ -523,27 +528,51 @@ export function AuthModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-jf-navy/65 backdrop-blur-xs flex items-center justify-center p-4"
-      onClick={onClose}
+      className={
+        standalone
+          ? 'min-h-screen w-full bg-jf-ice flex flex-col items-center justify-center p-4 sm:p-6'
+          : 'fixed inset-0 z-50 bg-jf-navy/65 backdrop-blur-xs flex items-center justify-center p-4'
+      }
+      onClick={standalone ? undefined : onClose}
     >
       <div
-        role="dialog"
-        aria-modal="true"
+        role={standalone ? 'main' : 'dialog'}
+        aria-modal={standalone ? undefined : true}
         aria-labelledby="jf-auth-modal-title"
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[460px] max-h-[94vh] overflow-y-auto bg-white border border-jf-border rounded-2xl shadow-2xl flex flex-col"
+        className={`w-full max-w-[460px] bg-white border border-jf-border rounded-2xl flex flex-col ${
+          standalone ? 'shadow-lg' : 'max-h-[94vh] overflow-y-auto shadow-2xl'
+        }`}
       >
         {/* Clean Brand Header */}
-        <div className="px-6 py-4 border-b border-jf-border/80 flex items-center justify-between shrink-0">
+        <div className="px-6 py-4 border-b border-jf-border/80 flex items-center justify-between gap-3 shrink-0">
           <BrandLogo size="sm" />
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={isFr ? 'Fermer' : 'Close'}
-            className="p-1.5 rounded-lg text-slate-400 hover:bg-jf-ice hover:text-jf-navy focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-jf-blue transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {standalone && onChangeLang && (
+              <select
+                aria-label={isFr ? 'Langue' : 'Language'}
+                value={lang}
+                onChange={(e) => onChangeLang(e.target.value as Lang)}
+                className="px-2.5 py-1.5 text-xs font-medium bg-jf-ice border border-jf-border rounded-lg text-jf-navy focus:outline-none focus:ring-2 focus:ring-jf-blue/25 cursor-pointer"
+              >
+                {SUPPORTED_LANGUAGES.map((item) => (
+                  <option key={item.code} value={item.code}>
+                    {item.native}
+                  </option>
+                ))}
+              </select>
+            )}
+            {!standalone && (
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label={isFr ? 'Fermer' : 'Close'}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-jf-ice hover:text-jf-navy focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-jf-blue transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Main Body */}

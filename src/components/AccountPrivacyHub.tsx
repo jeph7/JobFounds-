@@ -79,8 +79,6 @@ export function AccountPrivacyHub({
   exportPayload,
 }: AccountPrivacyHubProps) {
   const tr = t(lang);
-  const [compNameDraft, setCompNameDraft] = useState(companyName);
-  const [compWebDraft, setCompWebDraft] = useState(companyWebsite);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [billing, setBilling] = useState<BillingStatusResponse | null>(null);
@@ -88,6 +86,59 @@ export function AccountPrivacyHub({
   const [billingLoadError, setBillingLoadError] = useState<string | null>(null);
   const [billingActionId, setBillingActionId] = useState<string | null>(null);
   const [billingMsg, setBillingMsg] = useState<string | null>(null);
+  const [pendingStripeLink, setPendingStripeLink] = useState<{
+    url: string;
+    label: string;
+  } | null>(null);
+
+  const openStripeUrlSafely = (rawUrl: string, label: string) => {
+    const safeUrl = safeExternalUrl(rawUrl);
+    if (!safeUrl) {
+      setBillingMsg(
+        L(lang, 'Lien de paiement Stripe invalide.', 'Invalid Stripe checkout URL.')
+      );
+      return;
+    }
+    try {
+      const host = new URL(safeUrl).hostname.toLowerCase();
+      if (!host.endsWith('.stripe.com') && host !== 'stripe.com') {
+        setBillingMsg(
+          L(lang, 'Lien de paiement non autorisé.', 'Untrusted checkout URL.')
+        );
+        return;
+      }
+    } catch {
+      return;
+    }
+
+    setPendingStripeLink({ url: safeUrl, label });
+
+    let inIframe = false;
+    try {
+      inIframe = window.self !== window.top;
+    } catch {
+      inIframe = true;
+    }
+
+    if (inIframe) {
+      const link = document.createElement('a');
+      link.href = safeUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      setBillingMsg(
+        L(
+          lang,
+          'La page sécurisée Stripe a été ouverte dans un nouvel onglet. Si elle ne s’est pas ouverte, cliquez sur le bouton ci-dessous.',
+          'The secure Stripe page opened in a new tab. If it did not open, click the button below.'
+        )
+      );
+    } else {
+      window.location.assign(safeUrl);
+    }
+  };
 
   const reloadBilling = async () => {
     setBillingLoadError(null);
@@ -101,7 +152,17 @@ export function AccountPrivacyHub({
     let active = true;
     setBillingLoading(true);
     setBillingLoadError(null);
-    fetchBillingStatus()
+
+    const loadWithRetry = async () => {
+      try {
+        return await fetchBillingStatus();
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 650));
+        return await fetchBillingStatus();
+      }
+    };
+
+    loadWithRetry()
       .then((res) => {
         if (active) {
           setBilling(res);
@@ -161,10 +222,10 @@ export function AccountPrivacyHub({
       }
 
       const res = await createBillingCheckout(planId);
-      const safeUrl = safeExternalUrl(res.url);
-      if (safeUrl) {
-        window.location.assign(safeUrl);
-      }
+      openStripeUrlSafely(
+        res.url,
+        L(lang, 'Ouvrir le paiement sécurisé Stripe', 'Open Secure Stripe Checkout')
+      );
     } catch (err) {
       setBillingMsg(
         err instanceof Error
@@ -181,10 +242,20 @@ export function AccountPrivacyHub({
     setBillingActionId('sync');
     setBillingMsg(null);
     try {
-      await syncBillingStatus();
+      const result = await syncBillingStatus();
       await reloadBilling();
       setBillingMsg(
-        L(lang, 'Statut d’abonnement synchronisé avec Stripe.', 'Subscription status synced with Stripe.')
+        result.synced
+          ? L(
+              lang,
+              'Abonnement synchronisé et activé avec Stripe.',
+              'Subscription synced and activated with Stripe.'
+            )
+          : L(
+              lang,
+              'Aucun abonnement actif détecté pour le moment sur Stripe.',
+              'No active Stripe subscription detected yet.'
+            )
       );
     } catch (err) {
       setBillingMsg(
@@ -202,10 +273,10 @@ export function AccountPrivacyHub({
     setBillingMsg(null);
     try {
       const res = await openBillingPortal();
-      const safeUrl = safeExternalUrl(res.url);
-      if (safeUrl) {
-        window.location.assign(safeUrl);
-      }
+      openStripeUrlSafely(
+        res.url,
+        L(lang, 'Ouvrir mon portail Stripe', 'Open Stripe Billing Portal')
+      );
     } catch (err) {
       setBillingMsg(
         err instanceof Error
@@ -292,66 +363,10 @@ export function AccountPrivacyHub({
                 <div className="text-xs text-slate-500">{user.email}</div>
               </div>
 
-              <div className="space-y-2">
-                <span className="text-xs font-medium text-slate-600 block">
-                  {L(lang, 'Espace actif', 'Active Workspace Persona')}
-                </span>
-                <div className="flex items-center gap-1 p-1 bg-jf-ice rounded-lg w-fit">
-                  <button
-                    type="button"
-                    onClick={() => onChangeRole('candidate')}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md ${
-                      accountRole === 'candidate'
-                        ? 'bg-white text-jf-navy shadow-xs'
-                        : 'text-slate-600'
-                    }`}
-                  >
-                    {L(lang, 'Candidat', 'Candidate')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChangeRole('recruiter')}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md ${
-                      accountRole === 'recruiter'
-                        ? 'bg-white text-jf-navy shadow-xs'
-                        : 'text-slate-600'
-                    }`}
-                  >
-                    {L(lang, 'Recruteur / Entreprise', 'Recruiter / Employer')}
-                  </button>
-                </div>
-              </div>
-
-              {accountRole === 'recruiter' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
-                  <input
-                    type="text"
-                    value={compNameDraft}
-                    onChange={(e) => setCompNameDraft(e.target.value)}
-                    placeholder={lang === 'fr' ? 'Nom de l’entreprise' : 'Company name'}
-                    className="px-3 py-2 text-xs border border-slate-200 rounded-lg"
-                  />
-                  <input
-                    type="url"
-                    value={compWebDraft}
-                    onChange={(e) => setCompWebDraft(e.target.value)}
-                    placeholder="https://company.com"
-                    className="px-3 py-2 text-xs border border-slate-200 rounded-lg"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => onSaveCompanyInfo(compNameDraft, compWebDraft)}
-                    className="sm:col-span-2 px-3 py-1.5 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200/80 rounded-lg"
-                  >
-                    {lang === 'fr' ? 'Enregistrer les informations entreprise' : 'Save Company Details'}
-                  </button>
-                </div>
-              )}
-
               <button
                 type="button"
                 onClick={onSignOut}
-                className="px-4 py-2 text-xs font-medium text-jf-dark border border-jf-border hover:bg-jf-ice rounded-lg inline-flex items-center gap-1.5"
+                className="px-4 py-2 text-xs font-medium text-jf-dark border border-jf-border hover:bg-jf-ice rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>{tr.common.signOut}</span>
@@ -542,7 +557,7 @@ export function AccountPrivacyHub({
               <span>{L(lang, 'Abonnements & Facturation Stripe', 'Subscriptions & Stripe Billing')}</span>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              {user && billing?.subscription?.stripeSubscriptionId && (
+              {user && billing?.stripeConfigured && (
                 <button
                   type="button"
                   disabled={billingActionId === 'sync'}
@@ -571,9 +586,20 @@ export function AccountPrivacyHub({
             </div>
           </div>
 
-          {billingMsg && (
-            <div className="p-3 rounded-lg bg-jf-ice border border-jf-border text-xs text-jf-navy">
-              {billingMsg}
+          {(billingMsg || pendingStripeLink) && (
+            <div className="p-3.5 rounded-lg bg-jf-ice border border-jf-border text-xs text-jf-navy flex flex-wrap items-center justify-between gap-3">
+              <span>{billingMsg}</span>
+              {pendingStripeLink && (
+                <a
+                  href={pendingStripeLink.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-jf-blue hover:bg-jf-blue-hover text-white font-semibold shrink-0 transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>{pendingStripeLink.label}</span>
+                </a>
+              )}
             </div>
           )}
 
