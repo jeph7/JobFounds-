@@ -49,7 +49,7 @@ import {
   sanitizeHttpUrl,
 } from './serverSecurity.ts';
 
-const MODEL = 'gemini-4-hydrogen';
+const MODEL = 'gemini-3.5-flash';
 
 export interface DiscoveredCampaignCandidate {
   engineSource: CampaignEngineSource;

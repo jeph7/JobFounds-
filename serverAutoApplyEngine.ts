@@ -27,7 +27,7 @@ import { fetchAggregatedLiveJobFeeds } from './serverJobFeeds.ts';
 import { getResendConfigStatus } from './serverWorkerEngine.ts';
 import { type VerifiedAuthUser, clampStr, sanitizeHttpUrl } from './serverSecurity.ts';
 
-const MODEL = 'gemini-4-hydrogen';
+const MODEL = 'gemini-3.5-flash';
 
 export interface ProfileCompletenessField {
   key: string;

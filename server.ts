@@ -84,7 +84,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const MODEL = 'gemini-4-hydrogen';
+const MODEL = 'gemini-3.5-flash';
+const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 
 const LANGUAGE_MAP: Record<string, string> = {
   fr: 'French',
@@ -622,6 +623,34 @@ Return ONLY a valid JSON object in ${outputLang}:
     uploadLimiter,
     guardAiRoute('/api/cv/import-file', false)
   );
+  app.use(
+    '/api/cv/guided-draft',
+    requireFirebaseAuth,
+    (req: AuthedRequest, res, next) => {
+      const entitlements = getUserEntitlements(req.authUser);
+      if (!entitlements.canImportAndEditCv) {
+        res.status(403).json({
+          error:
+            'Votre abonnement est en attente de régularisation. Régularisez votre compte pour créer ou modifier un CV.',
+          code: 'STARTER_REQUIRED',
+          requiredPlan: 'candidate_starter',
+          currentPlan: entitlements.effectivePlanId,
+          subscriptionStatus: entitlements.subscriptionStatus,
+          feature: 'création guidée de CV',
+        });
+        return;
+      }
+      next();
+    },
+    aiLimiter,
+    guardAiRoute('/api/cv/guided-draft', false)
+  );
+  app.use(
+    '/api/cv/offer-match',
+    requireFirebaseAuth,
+    aiLimiter,
+    guardAiRoute('/api/cv/offer-match', false)
+  );
   app.use('/api/jobs/search', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/jobs/search', true));
   app.use('/api/opportunities/discover', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/opportunities/discover', true));
   app.use('/api/jobs/verify', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/jobs/verify', true));
@@ -958,7 +987,7 @@ Return ONLY a valid JSON object:
   });
 
   // MODULE 4B — OPTION B: AI-GUIDED STEP-BY-STEP CV CREATION FROM SCRATCH (STRICTLY FACTUAL)
-  app.post('/api/cv/guided-draft', aiLimiter, async (req, res) => {
+  app.post('/api/cv/guided-draft', async (req: AuthedRequest, res) => {
     try {
       const { draft = {}, lang = 'fr' } = req.body ?? {};
       const outputLang = getOutputLanguage(lang);
@@ -979,15 +1008,18 @@ Return ONLY a valid JSON object:
 
       try {
         const ai = getAiClient();
-        const response = await ai.models.generateContent({
-          model: MODEL,
-          contents: `Polish this candidate's real step-by-step CV answers in ${outputLang}. Improve clarity, executive phrasing, and ATS readability while keeping every single fact 100% truthful.\n\nCANDIDATE INPUTS:\n${JSON.stringify(normalizedInput)}`,
-          config: {
-            systemInstruction: integrityRule,
-            responseMimeType: 'application/json',
-            responseSchema: EXPANDED_CV_PARSE_SCHEMA,
-          },
-        });
+        const contents = `Polish this candidate's real step-by-step CV answers in ${outputLang}. Improve clarity, executive phrasing, and ATS readability while keeping every single fact 100% truthful.\n\nCANDIDATE INPUTS:\n${JSON.stringify(normalizedInput)}`;
+        const config = {
+          systemInstruction: integrityRule,
+          responseMimeType: 'application/json' as const,
+          responseSchema: EXPANDED_CV_PARSE_SCHEMA,
+        };
+        let response;
+        try {
+          response = await ai.models.generateContent({ model: MODEL, contents, config });
+        } catch {
+          response = await ai.models.generateContent({ model: FALLBACK_MODEL, contents, config });
+        }
         const parsed = normalizeParsedCv(parseJsonFromText(response.text));
         res.json({
           cv: {
@@ -1033,7 +1065,7 @@ Return ONLY a valid JSON object:
   });
 
   // MODULE 4C — JOB OFFER VS CV ATS COMPARISON (ZERO FABRICATION)
-  app.post('/api/cv/offer-match', aiLimiter, async (req, res) => {
+  app.post('/api/cv/offer-match', async (req: AuthedRequest, res) => {
     try {
       const { cvData = {}, offerText = '', lang = 'fr' } = req.body ?? {};
       if (!String(offerText || '').trim()) {

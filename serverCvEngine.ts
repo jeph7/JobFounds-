@@ -1,6 +1,9 @@
+import zlib from 'node:zlib';
 import { GoogleGenAI, Type } from '@google/genai';
 import mammoth from 'mammoth';
 import { clampStr } from './serverSecurity.ts';
+
+const FALLBACK_AI_MODEL = 'gemini-3.5-flash-lite';
 
 export interface ParsedCvPayload {
   fullName: string;
@@ -357,43 +360,152 @@ export function extractTextFromLegacyDocBuffer(buffer: Buffer): string {
   return deduped.join('\n').trim();
 }
 
-/**
- * Basic lightweight text extraction from uncompressed PDF text streams (fallback if Gemini API is unavailable).
- */
-export function extractBasicTextFromPdfBuffer(buffer: Buffer): string {
-  const raw = buffer.toString('latin1');
-  const pieces: string[] = [];
-  // Match text operators inside BT ... ET blocks: (Hello World) Tj or [(Hello) -20 (World)] TJ
-  const parenRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*(?:Tj|'|")/g;
+function decodePdfLiteralString(raw: string): string {
+  return raw
+    .replace(/\\([0-7]{1,3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)))
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\n')
+    .replace(/\\t/g, ' ')
+    .replace(/\\\(/g, '(')
+    .replace(/\\\)/g, ')')
+    .replace(/\\\\/g, '\\');
+}
+
+function decodePdfHexString(hex: string): string {
+  const clean = hex.replace(/\s+/g, '');
+  if (clean.length < 2) return '';
+  const padded = clean.length % 2 === 1 ? `${clean}0` : clean;
+  // UTF-16BE BOM (FEFF)
+  if (padded.toUpperCase().startsWith('FEFF') && padded.length >= 8) {
+    let out = '';
+    for (let i = 4; i + 3 < padded.length; i += 4) {
+      const code = parseInt(padded.slice(i, i + 4), 16);
+      if (code >= 32 || code === 9 || code === 10) out += String.fromCharCode(code);
+    }
+    return out;
+  }
+  let out = '';
+  for (let i = 0; i + 1 < padded.length; i += 2) {
+    const code = parseInt(padded.slice(i, i + 2), 16);
+    if ((code >= 32 && code <= 126) || (code >= 160 && code <= 255) || code === 9 || code === 10) {
+      out += String.fromCharCode(code);
+    }
+  }
+  return out;
+}
+
+function extractPdfOperatorsFromContentStream(streamText: string, pieces: string[]): void {
   let match: RegExpExecArray | null;
-  while ((match = parenRegex.exec(raw)) !== null) {
-    const cleaned = match[1]
-      .replace(/\\n/g, '\n')
-      .replace(/\\r/g, '\n')
-      .replace(/\\t/g, ' ')
-      .replace(/\\\(/g, '(')
-      .replace(/\\\)/g, ')')
-      .replace(/\\\\/g, '\\')
-      .trim();
+
+  // Match literal text operators: (Hello World) Tj / ' / "
+  const parenRegex = /\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*(?:Tj|'|")/g;
+  while ((match = parenRegex.exec(streamText)) !== null) {
+    const cleaned = decodePdfLiteralString(match[1]).trim();
     if (cleaned.length >= 2) pieces.push(cleaned);
   }
 
+  // Match hex text operators: <48656C6C6F> Tj
+  const hexRegex = /<([0-9a-fA-F\s]{4,})>\s*(?:Tj|'|")/g;
+  while ((match = hexRegex.exec(streamText)) !== null) {
+    const cleaned = decodePdfHexString(match[1]).trim();
+    if (cleaned.length >= 2) pieces.push(cleaned);
+  }
+
+  // Match array text operators: [(Hello) -20 (World)] TJ or [<4865> -10 <6C6C6F>] TJ
   const tjArrayRegex = /\[((?:[^\]\\]|\\.)*)\]\s*TJ/g;
-  while ((match = tjArrayRegex.exec(raw)) !== null) {
+  while ((match = tjArrayRegex.exec(streamText)) !== null) {
     const inner = match[1];
     const subParts: string[] = [];
-    const subRx = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
+    const tokenRx = /\(([^()\\]*(?:\\.[^()\\]*)*)\)|<([0-9a-fA-F\s]{2,})>/g;
     let sub: RegExpExecArray | null;
-    while ((sub = subRx.exec(inner)) !== null) {
-      subParts.push(
-        sub[1].replace(/\\\(/g, '(').replace(/\\\)/g, ')').replace(/\\\\/g, '\\')
-      );
+    while ((sub = tokenRx.exec(inner)) !== null) {
+      if (sub[1] !== undefined) {
+        subParts.push(decodePdfLiteralString(sub[1]));
+      } else if (sub[2] !== undefined) {
+        subParts.push(decodePdfHexString(sub[2]));
+      }
     }
     const joined = subParts.join('').trim();
     if (joined.length >= 2) pieces.push(joined);
   }
+}
 
-  return pieces.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+/**
+ * Extracts real text from BOTH uncompressed PDFs and FlateDecode-compressed PDFs
+ * (Word, Canva, LibreOffice, Google Docs exports) with strict memory bounds against zlib bombs.
+ */
+export function extractBasicTextFromPdfBuffer(buffer: Buffer): string {
+  const pieces: string[] = [];
+
+  // 1. Scan uncompressed text operators in raw buffer
+  const raw = buffer.toString('latin1');
+  extractPdfOperatorsFromContentStream(raw, pieces);
+
+  // 2. Scan and safely inflate FlateDecode binary streams (`stream ... endstream`)
+  const streamToken = Buffer.from('stream');
+  const endStreamToken = Buffer.from('endstream');
+  const MAX_SINGLE_STREAM_BYTES = 4 * 1024 * 1024;
+  const MAX_TOTAL_INFLATED_BYTES = 16 * 1024 * 1024;
+  let totalInflated = 0;
+  let cursor = 0;
+
+  while (cursor < buffer.length && totalInflated < MAX_TOTAL_INFLATED_BYTES) {
+    const startIdx = buffer.indexOf(streamToken, cursor);
+    if (startIdx === -1) break;
+
+    // Ensure "stream" is not part of "endstream"
+    if (startIdx >= 3 && buffer.subarray(startIdx - 3, startIdx).toString('latin1') === 'end') {
+      cursor = startIdx + streamToken.length;
+      continue;
+    }
+
+    let dataStart = startIdx + streamToken.length;
+    if (buffer[dataStart] === 0x0d && buffer[dataStart + 1] === 0x0a) dataStart += 2;
+    else if (buffer[dataStart] === 0x0a || buffer[dataStart] === 0x0d) dataStart += 1;
+    else {
+      cursor = startIdx + streamToken.length;
+      continue;
+    }
+
+    const endIdx = buffer.indexOf(endStreamToken, dataStart);
+    if (endIdx === -1) break;
+
+    let dataEnd = endIdx;
+    while (dataEnd > dataStart && (buffer[dataEnd - 1] === 0x0a || buffer[dataEnd - 1] === 0x0d)) {
+      dataEnd--;
+    }
+
+    const streamSlice = buffer.subarray(dataStart, dataEnd);
+    cursor = endIdx + endStreamToken.length;
+
+    if (streamSlice.length < 4 || streamSlice.length > MAX_SINGLE_STREAM_BYTES) continue;
+
+    let inflated: Buffer | null = null;
+    try {
+      inflated = zlib.inflateSync(streamSlice, { maxOutputLength: MAX_SINGLE_STREAM_BYTES });
+    } catch {
+      try {
+        inflated = zlib.inflateRawSync(streamSlice, { maxOutputLength: MAX_SINGLE_STREAM_BYTES });
+      } catch {
+        inflated = null;
+      }
+    }
+
+    if (inflated && inflated.length > 0) {
+      totalInflated += inflated.length;
+      const inflatedStr = inflated.toString('latin1');
+      if (inflatedStr.includes('Tj') || inflatedStr.includes('TJ')) {
+        extractPdfOperatorsFromContentStream(inflatedStr, pieces);
+      }
+    }
+  }
+
+  // Deduplicate consecutive identical fragments while keeping document reading order
+  const deduped: string[] = [];
+  for (const p of pieces) {
+    if (deduped[deduped.length - 1] !== p) deduped.push(p);
+  }
+  return deduped.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 /**
@@ -935,53 +1047,62 @@ export async function processImportedCvFile(params: {
     ? params.base64Data.slice(params.base64Data.indexOf(',') + 1)
     : params.base64Data;
 
-  // Attempt Gemini structured extraction first
+  // Attempt Gemini structured extraction first (with automatic fallback model on transient 503/429)
   if (params.getAiClient) {
     try {
       const ai = params.getAiClient();
-    if (validated.format === 'pdf') {
-      const response = await ai.models.generateContent({
-        model: params.model,
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType: 'application/pdf',
-                data: cleanB64,
+      const callWithFallback = async (contents: any, config: any) => {
+        try {
+          return await ai.models.generateContent({ model: params.model, contents, config });
+        } catch {
+          if (params.model !== FALLBACK_AI_MODEL) {
+            return await ai.models.generateContent({ model: FALLBACK_AI_MODEL, contents, config });
+          }
+          throw new Error('AI model unavailable');
+        }
+      };
+
+      if (validated.format === 'pdf') {
+        const response = await callWithFallback(
+          {
+            parts: [
+              {
+                inlineData: {
+                  mimeType: 'application/pdf',
+                  data: cleanB64,
+                },
               },
-            },
-            {
-              text: 'Extract ALL structured CV information faithfully from this PDF resume: fullName, headline, email, phone, location, linkedin, summary, experiences, education, technical skills, personal softSkills, languages, certifications, projects, and otherInfo. Preserve the original language and exact facts. Do NOT invent missing fields.',
-            },
-          ],
-        },
-        config: {
-          systemInstruction: integrityRule,
-          responseMimeType: 'application/json',
-          responseSchema: EXPANDED_CV_PARSE_SCHEMA,
-        },
-      });
-      const rawJson = parseJsonSafe<any>(response.text);
-      if (rawJson) {
-        parsed = normalizeParsedCv(rawJson);
-        method = 'gemini_pdf_multimodal';
+              {
+                text: 'Extract ALL structured CV information faithfully from this PDF resume: fullName, headline, email, phone, location, linkedin, summary, experiences, education, technical skills, personal softSkills, languages, certifications, projects, and otherInfo. Preserve the original language and exact facts. Do NOT invent missing fields.',
+              },
+            ],
+          },
+          {
+            systemInstruction: integrityRule,
+            responseMimeType: 'application/json',
+            responseSchema: EXPANDED_CV_PARSE_SCHEMA,
+          }
+        );
+        const rawJson = parseJsonSafe<any>(response.text);
+        if (rawJson) {
+          parsed = normalizeParsedCv(rawJson);
+          method = 'gemini_pdf_multimodal';
+        }
+      } else {
+        const response = await callWithFallback(
+          `Extract ALL structured CV information faithfully from this extracted document text: fullName, headline, email, phone, location, linkedin, summary, experiences, education, technical skills, personal softSkills, languages, certifications, projects, and otherInfo. Preserve the original language and exact facts without inventing anything.\n\nDOCUMENT TEXT:\n${validated.extractedText.slice(0, 32000)}`,
+          {
+            systemInstruction: integrityRule,
+            responseMimeType: 'application/json',
+            responseSchema: EXPANDED_CV_PARSE_SCHEMA,
+          }
+        );
+        const rawJson = parseJsonSafe<any>(response.text);
+        if (rawJson) {
+          parsed = normalizeParsedCv(rawJson);
+          method = 'gemini_structured';
+        }
       }
-    } else {
-      const response = await ai.models.generateContent({
-        model: params.model,
-        contents: `Extract ALL structured CV information faithfully from this extracted document text: fullName, headline, email, phone, location, linkedin, summary, experiences, education, technical skills, personal softSkills, languages, certifications, projects, and otherInfo. Preserve the original language and exact facts without inventing anything.\n\nDOCUMENT TEXT:\n${validated.extractedText.slice(0, 32000)}`,
-        config: {
-          systemInstruction: integrityRule,
-          responseMimeType: 'application/json',
-          responseSchema: EXPANDED_CV_PARSE_SCHEMA,
-        },
-      });
-      const rawJson = parseJsonSafe<any>(response.text);
-      if (rawJson) {
-        parsed = normalizeParsedCv(rawJson);
-        method = 'gemini_structured';
-      }
-    }
     } catch (err) {
       warnings.push(
         fr
@@ -1046,55 +1167,66 @@ export async function analyzeCvAgainstOffer(params: {
   const offerText = clampStr(params.offerText || '', 12000);
   const cv = params.cv || {};
 
-  // Try Gemini analysis first for rich semantic ATS matching
+  // Try Gemini analysis first for rich semantic ATS matching (with fallback model on transient 503/429)
   if (params.getAiClient) {
     try {
       const ai = params.getAiClient();
       const outputLang = fr ? 'French' : 'English';
-      const response = await ai.models.generateContent({
-        model: params.model,
-        contents: `Compare this candidate's real CV against the target job offer in ${outputLang}.
+      const promptContents = `Compare this candidate's real CV against the target job offer in ${outputLang}.
 STRICT INTEGRITY RULE: NEVER invent or suggest adding skills, degrees, certifications, or experiences the candidate does not possess. Clearly distinguish matching skills already in the CV from missing skills required by the job offer.
 
 CANDIDATE CV:
 ${JSON.stringify(cv)}
 
 TARGET JOB OFFER:
-${offerText}`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              atsScore: { type: Type.INTEGER },
-              matchingSkills: { type: Type.ARRAY, items: { type: Type.STRING } },
-              missingSkills: { type: Type.ARRAY, items: { type: Type.STRING } },
-              importantAtsKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
-              relevantExperiences: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    role: { type: Type.STRING },
-                    company: { type: Type.STRING },
-                    reason: { type: Type.STRING },
-                  },
-                  required: ['role', 'company', 'reason'],
+${offerText}`;
+      const reqConfig = {
+        responseMimeType: 'application/json' as const,
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            atsScore: { type: Type.INTEGER },
+            matchingSkills: { type: Type.ARRAY, items: { type: Type.STRING } },
+            missingSkills: { type: Type.ARRAY, items: { type: Type.STRING } },
+            importantAtsKeywords: { type: Type.ARRAY, items: { type: Type.STRING } },
+            relevantExperiences: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  role: { type: Type.STRING },
+                  company: { type: Type.STRING },
+                  reason: { type: Type.STRING },
                 },
+                required: ['role', 'company', 'reason'],
               },
-              improvements: { type: Type.ARRAY, items: { type: Type.STRING } },
             },
-            required: [
-              'atsScore',
-              'matchingSkills',
-              'missingSkills',
-              'importantAtsKeywords',
-              'relevantExperiences',
-              'improvements',
-            ],
+            improvements: { type: Type.ARRAY, items: { type: Type.STRING } },
           },
+          required: [
+            'atsScore',
+            'matchingSkills',
+            'missingSkills',
+            'importantAtsKeywords',
+            'relevantExperiences',
+            'improvements',
+          ],
         },
-      });
+      };
+      let response;
+      try {
+        response = await ai.models.generateContent({
+          model: params.model,
+          contents: promptContents,
+          config: reqConfig,
+        });
+      } catch {
+        response = await ai.models.generateContent({
+          model: FALLBACK_AI_MODEL,
+          contents: promptContents,
+          config: reqConfig,
+        });
+      }
       const parsed = parseJsonSafe<any>(response.text);
       if (parsed && typeof parsed.atsScore === 'number') {
         return {

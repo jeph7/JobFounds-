@@ -407,6 +407,16 @@ export function importCvFile(params: {
   );
 }
 
+export function createGuidedCvDraft(params: {
+  draft: Record<string, any>;
+  lang: Lang;
+}) {
+  return postJson<{ cv: Partial<CvDocument>; aiPolished: boolean }>(
+    '/api/cv/guided-draft',
+    params
+  );
+}
+
 export function analyzeCvOfferMatch(params: {
   cvData: CvDocument;
   offerText: string;

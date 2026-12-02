@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import assert from 'node:assert/strict';
+import zlib from 'node:zlib';
 import { jsPDF } from 'jspdf';
 import { Document, Packer, Paragraph, TextRun } from 'docx';
 import {
@@ -69,6 +70,35 @@ function buildValidTestPdfBase64(): string {
   doc.text('OpenJobSearch - Distributed open-source ATS indexer built with TypeScript.', 40, 442);
   const arrayBuf = doc.output('arraybuffer');
   return Buffer.from(arrayBuf).toString('base64');
+}
+
+function buildFlateCompressedTestPdfBase64(): string {
+  const contentStream = [
+    'BT',
+    '/F1 12 Tf',
+    '(NADIA BENALI) Tj',
+    '(Data Engineer Senior) Tj',
+    '(nadia.benali@example.com | +33 6 44 55 66 77 | Montreal, Canada) Tj',
+    '(PROFIL) Tj',
+    '(7 ans en pipelines de donnees Python, Spark, Airflow et Snowflake.) Tj',
+    '(EXPERIENCES PROFESSIONNELLES) Tj',
+    '(Senior Data Engineer - NordCloud Data \\(2021 - Present\\)) Tj',
+    '(- Conception de pipelines ETL temps reel Kafka et dbt.) Tj',
+    '(COMPETENCES) Tj',
+    '(Python, SQL, Apache Spark, Airflow, Snowflake, dbt, Docker, AWS) Tj',
+    '(FORMATIONS) Tj',
+    '(Master Data Science - Polytechnique Montreal \\(2018\\)) Tj',
+    '(LANGUES) Tj',
+    '(Francais, Anglais) Tj',
+    'ET',
+  ].join('\n');
+  const compressed = zlib.deflateSync(Buffer.from(contentStream, 'latin1'));
+  const header = Buffer.from(
+    `%PDF-1.4\n1 0 obj << /Length ${compressed.length} /Filter /FlateDecode >>\nstream\n`,
+    'latin1'
+  );
+  const footer = Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1');
+  return Buffer.concat([header, compressed, footer]).toString('base64');
 }
 
 async function buildValidTestDocxBase64(): Promise<string> {
@@ -176,6 +206,23 @@ async function run() {
     assert.ok(res.cv.skills.length >= 3, 'Expected >= 3 skills extracted');
     assert.ok(res.report.sectionsDetected.identity && res.report.sectionsDetected.contact, 'Expected identity & contact detected');
     assert.ok(res.report.sectionsDetected.skillsCount >= 3, 'Expected skillsCount >= 3 in report');
+  });
+
+  await test('FlateDecode-compressed PDF (Word/Canva style) extracts structured fields even when AI is offline', async () => {
+    const base64 = buildFlateCompressedTestPdfBase64();
+    const res = await processImportedCvFile({
+      fileName: 'nadia_benali_compressed.pdf',
+      mimeType: 'application/pdf',
+      base64Data: base64,
+      lang: 'fr',
+      model: 'gemini-3.5-flash',
+    });
+    assert.equal(res.report.detectedFormat, 'pdf');
+    assert.equal(res.report.extractionMethod, 'deterministic_parser');
+    assert.ok(res.cv.fullName.toLowerCase().includes('nadia'), `Expected Nadia, got: ${res.cv.fullName}`);
+    assert.ok(res.cv.email.includes('nadia.benali@example.com'));
+    assert.ok(res.cv.skills.some((s: string) => /python|spark|airflow|snowflake/i.test(s)), 'Expected Data Engineering skills');
+    assert.ok(res.cv.experiences.length >= 1, 'Expected >= 1 experience extracted from FlateDecode PDF');
   });
 
   await test('DOCX import extracts real text via mammoth and structures all sections', async () => {
@@ -591,11 +638,14 @@ async function run() {
     return { status: res.status, data };
   };
 
-  await test('Unauthenticated requests are strictly rejected (401) on campaign & exclusion endpoints', async () => {
+  await test('Unauthenticated requests are strictly rejected (401) on campaign, CV & exclusion endpoints', async () => {
     for (const ep of [
       ['GET', '/api/campaigns'],
       ['POST', '/api/campaigns/assistant/turn'],
       ['GET', '/api/exclusions'],
+      ['POST', '/api/cv/import-file'],
+      ['POST', '/api/cv/guided-draft'],
+      ['POST', '/api/cv/offer-match'],
     ]) {
       const r = await httpJson(ep[0], ep[1], ep[0] === 'POST' ? {} : undefined);
       assert.equal(r.status, 401, `Expected 401 on ${ep[0]} ${ep[1]}, got ${r.status}`);
@@ -695,6 +745,7 @@ async function run() {
       assert.equal(res.status, 200, `Expected 200, got ${res.status}: ${JSON.stringify(res.data)}`);
       assert.equal(res.data.cv.fullName, 'Claire E2E');
       assert.ok(res.data.cv.skills.length >= 3);
+      assert.equal(res.data.aiPolished, true, 'Expected live Gemini polishing (gemini-3.5-flash / lite)');
     });
 
     await test('HTTP POST /api/cv/offer-match returns ATS score & factual gaps', async () => {

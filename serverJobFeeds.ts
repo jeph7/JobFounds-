@@ -491,13 +491,11 @@ const COUNTRY_DEFINITIONS: Record<string, CountryDefinition> = {
 };
 
 const GLOBAL_WORLDWIDE_LABELS = new Set([
-  '',
   'anywhere',
   'worldwide',
   'global',
   'international',
   'everywhere',
-  'remote',
   'remote worldwide',
   'remote global',
   'remote anywhere',

@@ -7,7 +7,8 @@ import {
 } from './serverEngineDb.ts';
 import { clampStr } from './serverSecurity.ts';
 
-const MODEL = 'gemini-4-hydrogen';
+const MODEL = 'gemini-3.5-flash';
+const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 
 export type AssistantStepId =
   | 'profession'
@@ -263,34 +264,47 @@ async function proposeRelatedJobTitlesWithAi(params: {
     return dedupeClean([params.profession, ...params.fallbackTitles], 6);
   }
   const started = Date.now();
-  try {
-    const response = await ai.models.generateContent({
-      model: MODEL,
-      contents: `Profession du candidat : "${params.profession}"
+  const promptText = `Profession du candidat : "${params.profession}"
 Titre CV actuel : "${params.cvHeadline || 'Non renseigné'}"
 Compétences connues : ${params.cvSkills.slice(0, 10).join(', ') || 'Non renseignées'}
 Langue de réponse : ${params.lang === 'fr' ? 'Français' : 'English'}
 
-Propose exactement 5 intitulés de postes réels, précis et directement liés à ce métier (incluant le métier exact saisi et ses variantes recherchées par les recruteurs). N'invente jamais un métier hors-sujet.`,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            titles: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-            },
-          },
-          required: ['titles'],
+Propose exactement 5 intitulés de postes réels, précis et directement liés à ce métier (incluant le métier exact saisi et ses variantes recherchées par les recruteurs). N'invente jamais un métier hors-sujet.`;
+  const reqConfig = {
+    responseMimeType: 'application/json' as const,
+    responseSchema: {
+      type: Type.OBJECT,
+      properties: {
+        titles: {
+          type: Type.ARRAY,
+          items: { type: Type.STRING },
         },
       },
-    });
+      required: ['titles'],
+    },
+  };
+  try {
+    let usedModel = MODEL;
+    let response;
+    try {
+      response = await ai.models.generateContent({
+        model: MODEL,
+        contents: promptText,
+        config: reqConfig,
+      });
+    } catch {
+      usedModel = FALLBACK_MODEL;
+      response = await ai.models.generateContent({
+        model: FALLBACK_MODEL,
+        contents: promptText,
+        config: reqConfig,
+      });
+    }
     const parsed = JSON.parse(response.text || '{}') as { titles?: string[] };
     logAiUsage({
       uid: params.userId,
       endpoint: 'campaign:assistant_titles',
-      model: MODEL,
+      model: usedModel,
       promptTokens: 250,
       outputTokens: 120,
       status: 'ok',

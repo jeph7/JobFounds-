@@ -42,7 +42,7 @@ import {
 import { monitorCompanyCareerPage } from './serverCareerMonitor.ts';
 import { clampStr, sanitizeHttpUrl } from './serverSecurity.ts';
 
-const MODEL = 'gemini-4-hydrogen';
+const MODEL = 'gemini-3.5-flash';
 
 function getAiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;

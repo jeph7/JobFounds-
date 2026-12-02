@@ -10,6 +10,7 @@ import {
   Lang,
 } from '../types';
 import { CV_TEMPLATES } from '../data/cvTemplates';
+import { createGuidedCvDraft } from '../utils/api';
 
 interface CvGuidedWizardProps {
   lang: Lang;
@@ -134,15 +135,11 @@ export const CvGuidedWizard: React.FC<CvGuidedWizardProps> = ({
 
     setGenerating(true);
     try {
-      const res = await fetch('/api/cv/guided-draft', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ draft: draftPayload, lang }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Generation error');
-      const polished = data.cv || draftPayload;
+      const data = await createGuidedCvDraft({ draft: draftPayload, lang });
+      const polished = data.cv || {};
       onComplete({
+        ...draftPayload,
+        ...polished,
         id: `cv_${Date.now()}`,
         versionName: versionName.trim() || headline.trim(),
         updatedAt: new Date().toISOString().slice(0, 10),
@@ -150,7 +147,16 @@ export const CvGuidedWizard: React.FC<CvGuidedWizardProps> = ({
         accentColor: chosenTpl.defaultAccent,
         fontFamily: chosenTpl.defaultFont,
         layout: chosenTpl.defaultLayout,
-        ...polished,
+        fullName: polished.fullName || draftPayload.fullName,
+        headline: polished.headline || draftPayload.headline,
+        email: polished.email || draftPayload.email,
+        phone: polished.phone || draftPayload.phone,
+        location: polished.location || draftPayload.location,
+        summary: polished.summary || draftPayload.summary,
+        experiences: polished.experiences?.length ? polished.experiences : draftPayload.experiences,
+        education: polished.education?.length ? polished.education : draftPayload.education,
+        skills: polished.skills?.length ? polished.skills : draftPayload.skills,
+        languages: polished.languages?.length ? polished.languages : draftPayload.languages,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur de génération.');
