@@ -6,6 +6,7 @@ import {
   type CampaignOpportunityStatus,
   type CampaignRecord,
   type CampaignRunRecord,
+  type CampaignSearchProfile,
   type CampaignStatsSnapshot,
   buildExcludedCompanyMatcher,
   classifyMatchTier,
@@ -23,6 +24,7 @@ import {
   listHrContacts,
   listOpenEmployerJobs,
   logAiUsage,
+  logCampaignActivity,
   recordSourceCall,
   refreshCampaignStatsFromDb,
   updateCampaign,
@@ -210,11 +212,12 @@ export function scoreOpportunityForCampaign(
     matchReasons.push(`Correspondance métier : ${titleWordHits.slice(0, 3).join(', ')}`);
   }
 
-  // 2. Skills match (24%)
+  // 2. Skills, Education & Certifications match (24%)
   const allSkills = Array.from(
     new Set(
       [
         ...campaign.skills,
+        ...(campaign.certifications || []),
         ...(Array.isArray(profile.skills) ? profile.skills : []),
       ]
         .map((s) => stripAccents(String(s || '')).trim())
@@ -222,15 +225,29 @@ export function scoreOpportunityForCampaign(
     )
   );
   const matchedSkills = allSkills.filter((sk) => text.includes(sk));
+  const certHits = (campaign.certifications || [])
+    .map((c) => stripAccents(c).trim())
+    .filter((c) => c.length >= 2 && text.includes(c));
+  const eduLow = stripAccents(campaign.educationLevel || '');
+  const eduBonus =
+    eduLow &&
+    ((eduLow.includes('master') && /\b(master|msc|bac\+5|ingenieur|mba)\b/.test(text)) ||
+      (eduLow.includes('bachelor') && /\b(bachelor|licence|bsc|bac\+3)\b/.test(text)) ||
+      (eduLow.includes('doctor') && /\b(phd|doctorat|doctorate)\b/.test(text)))
+      ? 6
+      : 0;
   let skillsScore = 70;
   if (allSkills.length > 0) {
     const ratio = matchedSkills.length / Math.min(allSkills.length, 6);
     skillsScore =
-      matchedSkills.length > 0 ? Math.min(100, Math.round(52 + ratio * 48)) : 22;
+      matchedSkills.length > 0 ? Math.min(100, Math.round(52 + ratio * 48 + eduBonus)) : Math.min(35, 22 + eduBonus);
   }
   if (matchedSkills.length > 0) {
     matchedCriteria.push(`Compétences (${matchedSkills.slice(0, 4).join(', ')})`);
     matchReasons.push(`Compétences confirmées : ${matchedSkills.slice(0, 5).join(', ')}`);
+  }
+  if (certHits.length > 0) {
+    matchedCriteria.push(`Certifications (${certHits.slice(0, 2).join(', ')})`);
   }
 
   // 3. Geography & Work Mode (18%)
@@ -409,6 +426,109 @@ export function scoreOpportunityForCampaign(
   };
 }
 
+export function analyzeCampaignSearchProfile(
+  campaign: Partial<CampaignRecord>,
+  profile?: Record<string, any>
+): CampaignSearchProfile {
+  const ROLE_EQUIVALENTS: Array<[RegExp, string[]]> = [
+    [/developpeur\s+full\s*stack|full\s*stack\s+developer/i, ['Full Stack Developer', 'Software Engineer', 'Développeur Full Stack']],
+    [/developpeur\s+front\s*end|frontend|front-end/i, ['Frontend Engineer', 'Frontend Developer', 'React Developer']],
+    [/developpeur\s+back\s*end|backend|back-end/i, ['Backend Engineer', 'Backend Developer', 'Node.js Developer']],
+    [/ingenieur\s+logiciel|software\s+engineer/i, ['Software Engineer', 'Software Developer', 'Ingénieur Logiciel']],
+    [/data\s+scientist|scientifique\s+de\s+donnees/i, ['Data Scientist', 'Machine Learning Engineer', 'Applied Scientist']],
+    [/data\s+analyst|analyste\s+de\s+donnees/i, ['Data Analyst', 'Business Intelligence Analyst', 'Analytics Engineer']],
+    [/data\s+engineer|ingenieur\s+data/i, ['Data Engineer', 'Analytics Engineer', 'Data Platform Engineer']],
+    [/devops|sre|site\s+reliability/i, ['DevOps Engineer', 'Site Reliability Engineer', 'Cloud Infrastructure Engineer']],
+    [/cyber|securite\s+informatique|security\s+engineer/i, ['Security Engineer', 'Cybersecurity Analyst', 'Cloud Security Engineer']],
+    [/chef\s+de\s+projet|project\s+manager/i, ['Project Manager', 'Technical Project Manager', 'Delivery Manager']],
+    [/product\s+manager|chef\s+de\s+produit/i, ['Product Manager', 'Product Owner', 'Senior Product Manager']],
+    [/ux|ui|product\s+designer|designer/i, ['Product Designer', 'UX/UI Designer', 'Senior Product Designer']],
+    [/marketing|growth/i, ['Marketing Manager', 'Digital Marketing Specialist', 'Growth Marketer']],
+    [/commercial|business\s+developer|account\s+executive|sales/i, ['Account Executive', 'Business Development Manager', 'Sales Manager']],
+    [/comptable|financier|financial\s+analyst|finance/i, ['Financial Analyst', 'Accountant', 'Finance Manager']],
+    [/ressources\s+humaines|rh|recruteur|hr\s+manager/i, ['HR Manager', 'Talent Acquisition Specialist', 'People Operations']],
+    [/infirmier|nurse|soignant|medecin/i, ['Registered Nurse', 'Clinical Nurse', 'Healthcare Specialist']],
+    [/logistique|supply\s+chain/i, ['Supply Chain Manager', 'Logistics Coordinator', 'Operations Manager']],
+  ];
+
+  const primaryRoles = Array.from(
+    new Set([...(campaign.jobTitles || []), ...(campaign.professions || [])].map((r) => clampStr(r, 100)).filter(Boolean))
+  ).slice(0, 12);
+
+  const expandedSet = new Set<string>(primaryRoles);
+  for (const role of primaryRoles) {
+    const clean = stripAccents(role);
+    for (const [pattern, equivalents] of ROLE_EQUIVALENTS) {
+      if (pattern.test(clean)) {
+        for (const eq of equivalents) {
+          expandedSet.add(eq);
+        }
+      }
+    }
+  }
+
+  const coreSkills = Array.from(
+    new Set(
+      [
+        ...(campaign.skills || []),
+        ...(Array.isArray(profile?.skills) ? profile.skills : []),
+      ]
+        .map((s) => clampStr(String(s || ''), 60))
+        .filter(Boolean)
+    )
+  ).slice(0, 20);
+
+  const qualificationKeywords = Array.from(
+    new Set(
+      [
+        campaign.educationLevel || '',
+        ...(campaign.certifications || []),
+        campaign.experienceLevel || '',
+      ]
+        .map((q) => clampStr(q, 80))
+        .filter(Boolean)
+    )
+  ).slice(0, 12);
+
+  const targetLocations = Array.from(
+    new Set([...(campaign.cities || []), ...(campaign.countries || [])].map((l) => clampStr(l, 80)).filter(Boolean))
+  ).slice(0, 12);
+
+  const summaryParts = [
+    primaryRoles.length > 0 ? `Postes ciblés : ${primaryRoles.slice(0, 3).join(', ')}` : '',
+    campaign.experienceLevel ? `Expérience : ${campaign.experienceLevel}` : '',
+    targetLocations.length > 0 ? `Zones : ${targetLocations.slice(0, 3).join(', ')}` : '',
+    (campaign.workModes || []).length > 0 ? `Modes : ${(campaign.workModes || []).join(', ')}` : '',
+  ].filter(Boolean);
+
+  return {
+    primaryRoles,
+    expandedRoles: Array.from(expandedSet).slice(0, 16),
+    coreSkills,
+    qualificationKeywords,
+    targetLocations,
+    workModes: (campaign.workModes || []).slice(0, 6),
+    contractTypes: (campaign.contractTypes || []).slice(0, 8),
+    summary: clampStr(summaryParts.join(' · '), 400),
+    analyzedAt: new Date().toISOString(),
+  };
+}
+
+function isOfferExpired(opp: DiscoveredCampaignCandidate): boolean {
+  const combined = stripAccents(`${opp.roleTitle} ${opp.description}`);
+  if (/(position filled|poste pourvu|offre expiree|no longer accepting|applications closed|expired job)/.test(combined)) {
+    return true;
+  }
+  if (opp.publishedDate) {
+    const ts = Date.parse(opp.publishedDate);
+    if (!Number.isNaN(ts)) {
+      const ageDays = (Date.now() - ts) / (1000 * 60 * 60 * 24);
+      if (ageDays > 90) return true;
+    }
+  }
+  return false;
+}
+
 function buildCampaignCoverLetter(params: {
   candidateName: string;
   profile: Record<string, any>;
@@ -422,7 +542,13 @@ function buildCampaignCoverLetter(params: {
     p.currentTitle || params.campaign.jobTitles[0] || params.campaign.professions[0] || 'Professionnel',
     120
   );
-  const degree = clampStr(p.highestDegree || p.educationLevel || '', 120);
+  const degree = clampStr(
+    params.campaign.educationLevel || p.highestDegree || p.educationLevel || '',
+    120
+  );
+  const certs = (params.campaign.certifications || []).slice(0, 3).join(', ');
+  const workAuth = clampStr(params.campaign.workAuthorization || p.workAuthorization || '', 120);
+  const availability = clampStr(params.campaign.availability || p.availability || '', 80);
   const skillsLine =
     params.matchedSkills.length > 0
       ? params.matchedSkills.join(', ')
@@ -434,8 +560,9 @@ function buildCampaignCoverLetter(params: {
     `Je vous présente ma candidature pour le poste de ${params.opp.roleTitle}.`,
     `Avec ${years > 0 ? `${years} an(s) d’expérience en tant que ` : 'un parcours axé sur '}${currentTitle}${degree ? ` (${degree})` : ''}, mon profil répond directement aux besoins exprimés pour ce rôle.`,
     skillsLine ? `Compétences vérifiées en adéquation : ${skillsLine}.` : '',
-    p.workAuthorization ? `Autorisation de travail / mobilité : ${clampStr(p.workAuthorization, 120)}.` : '',
-    p.availability ? `Disponibilité : ${clampStr(p.availability, 80)}.` : '',
+    certs ? `Certifications : ${certs}.` : '',
+    workAuth ? `Autorisation de travail / mobilité : ${workAuth}.` : '',
+    availability ? `Disponibilité : ${availability}.` : '',
     '',
     'Je serais ravi(e) d’échanger avec vous sur la manière dont mon expérience réelle peut contribuer à vos projets.',
   ].filter(Boolean);
@@ -496,11 +623,15 @@ async function runEngineAApiDiscovery(params: {
   // 1B. Multi-title targeted queries across all public & configured External APIs
   const targetQueries = Array.from(
     new Set(
-      [...params.campaign.jobTitles, ...params.campaign.professions]
+      [
+        ...params.campaign.jobTitles,
+        ...params.campaign.professions,
+        ...(params.campaign.searchProfile?.expandedRoles || []),
+      ]
         .map((q) => String(q || '').trim())
         .filter((q) => q.length >= 2)
     )
-  ).slice(0, 3);
+  ).slice(0, 4);
   if (targetQueries.length === 0 && params.campaign.skills[0]) {
     targetQueries.push(params.campaign.skills[0]);
   }
@@ -657,13 +788,27 @@ async function runEngineBHiddenDiscovery(params: {
           sectorWords.length === 0 || sectorWords.some((w) => stripAccents(c.sector).includes(w));
         return isTarget || isSector;
       })
-      .slice(0, 2);
+      .slice(0, 4);
 
     const probeResults = await Promise.allSettled(
       candidatesToProbe.map(async (comp) => {
         if (comp.atsProvider !== 'none') {
           await monitorCompanyCareerPage(comp.id);
-          return { comp, liveJobs: [] as any[], label: comp.atsProvider };
+          const freshRows = listAllActiveCareerJobs(250).filter((j) => j.companyId === comp.id);
+          return {
+            comp,
+            liveJobs: freshRows.map((r) => ({
+              title: r.title,
+              location: r.location,
+              country: r.country,
+              workMode: r.workMode,
+              contractType: r.contractType,
+              url: r.url,
+              department: r.department,
+              skills: [] as string[],
+            })),
+            label: comp.atsProvider,
+          };
         }
         const discovered = await discoverPublicJobsFromCareerUrl(comp.careersUrl, comp.country);
         return { comp, liveJobs: discovered.jobs, label: discovered.sourceLabel };
@@ -675,7 +820,7 @@ async function runEngineBHiddenDiscovery(params: {
       if (pr.status === 'fulfilled') {
         probedOk = true;
         const { comp, liveJobs, label } = pr.value;
-        hiddenSources.add(`Direct Career Page Probe (${comp.officialName} · ${label})`);
+        hiddenSources.add(`Page carrière officielle (${comp.officialName})`);
         for (const lj of liveJobs.slice(0, 25)) {
           if (!lj.url) continue;
           if (params.isExcluded(comp.officialName, lj.url)) {
@@ -684,7 +829,7 @@ async function runEngineBHiddenDiscovery(params: {
           }
           offers.push({
             engineSource: 'hidden_discovery',
-            sourceName: `Hidden Career Page · ${label}`,
+            sourceName: `Page carrière · ${label}`,
             companyId: comp.id,
             companyName: comp.officialName,
             roleTitle: lj.title,
@@ -692,7 +837,7 @@ async function runEngineBHiddenDiscovery(params: {
             country: lj.country || comp.country || 'International',
             workMode: lj.workMode || 'Hybrid',
             contractType: lj.contractType || 'Full-time',
-            salaryRange: 'See official career page',
+            salaryRange: 'Voir page carrière officielle',
             officialUrl: lj.url,
             publishedDate: new Date().toISOString().slice(0, 10),
             description: `${lj.title} — ${lj.department || comp.sector}`,
@@ -892,6 +1037,27 @@ export async function runDualEngineCampaignCycle(params: {
   const isExcluded = buildExcludedCompanyMatcher(params.authUser.uid, campaign.excludedCompanies);
   const workspace = getUserWorkspaceData(params.authUser.uid);
   const profile = workspace?.profile || {};
+
+  // Silent background profile analysis (never exposed as chatbot)
+  const analyzedProfile = analyzeCampaignSearchProfile(campaign, profile);
+  const campaignWithProfile: CampaignRecord = {
+    ...campaign,
+    searchProfile: analyzedProfile,
+  };
+
+  logCampaignActivity({
+    userId: params.authUser.uid,
+    campaignId: campaign.id,
+    campaignName: campaign.name,
+    eventType: 'search_started',
+    title:
+      trigger === 'manual'
+        ? `Recherche lancée — ${campaign.name}`
+        : `Actualisation automatique — ${campaign.name}`,
+    description: analyzedProfile.summary || 'Analyse du profil et recherche multi-sources en cours.',
+    metadata: { runId: run.id, trigger },
+  });
+
   const userCvs = Array.isArray(workspace?.cvs) ? workspace.cvs : [];
   const selectedCv =
     (campaign.cvVersionId ? userCvs.find((c: any) => c?.id === campaign.cvVersionId) : null) ||
@@ -903,15 +1069,15 @@ export async function runDualEngineCampaignCycle(params: {
   );
   const candidateEmail = params.authUser.email || '';
 
-  // SIMULTANEOUS INDEPENDENT EXECUTION OF ENGINE A & ENGINE B
+  // SIMULTANEOUS INDEPENDENT EXECUTION OF PUBLISHED APIS & COMPLEMENTARY PUBLIC CAREER DISCOVERY
   const [engineARes, engineBRes] = await Promise.allSettled([
     runEngineAApiDiscovery({
-      campaign,
+      campaign: campaignWithProfile,
       isExcluded,
       excludedList: campaign.excludedCompanies,
     }),
     runEngineBHiddenDiscovery({
-      campaign,
+      campaign: campaignWithProfile,
       userId: params.authUser.uid,
       isExcluded,
       allowWebSearch: params.allowWebSearch,
@@ -945,7 +1111,7 @@ export async function runDualEngineCampaignCycle(params: {
       engineBRes.reason instanceof Error ? engineBRes.reason.message : String(engineBRes.reason);
   }
 
-  // Merge & deduplicate across Engine A and Engine B (prioritize Direct Employer -> Hidden ATS -> API feeds)
+  // Merge & deduplicate across Published APIs and Official Career Pages
   const merged = [
     ...apiOffers.filter((o) => o.engineSource === 'employer_direct'),
     ...hiddenOffers,
@@ -969,7 +1135,7 @@ export async function runDualEngineCampaignCycle(params: {
     entitlements.isAdmin || !entitlements.quotas ? null : entitlements.quotas.remainingAuto;
   let autoQuotaUsedThisRun = 0;
 
-  // Deduplicate, score, and rank strictly by precision matchScore descending (95-100% -> 85-94% -> 70-84% -> deprioritized <70%)
+  // Deduplicate, reject expired/excluded offers, score, and rank strictly by matchScore descending
   const rankedCandidates: Array<{
     opp: DiscoveredCampaignCandidate;
     scored: ReturnType<typeof scoreOpportunityForCampaign>;
@@ -981,6 +1147,10 @@ export async function runDualEngineCampaignCycle(params: {
       excludedFiltered++;
       continue;
     }
+    if (isOfferExpired(opp)) {
+      excludedFiltered++;
+      continue;
+    }
 
     const dedupHash = computeOpportunityDedupHash(opp.companyName, opp.roleTitle, opp.officialUrl);
     if (seenHashes.has(dedupHash)) {
@@ -989,7 +1159,7 @@ export async function runDualEngineCampaignCycle(params: {
     }
     seenHashes.add(dedupHash);
 
-    const scored = scoreOpportunityForCampaign(campaign, profile, opp);
+    const scored = scoreOpportunityForCampaign(campaignWithProfile, profile, opp);
     seenCompanyNames.add(normalizeCanonicalName(opp.companyName));
     if (opp.verificationStatus !== 'Unverified') verifiedCount++;
     rankedCandidates.push({ opp, scored });
@@ -1003,7 +1173,7 @@ export async function runDualEngineCampaignCycle(params: {
   for (const { opp, scored } of rankedCandidates) {
     const isMatched = scored.score >= effectiveMinScore && !scored.dealbreakerFailed;
     if (isMatched) matchedCount++;
-    // Deprioritize low-relevance (<70%) offers cleanly: keep only a small tail if matched results are scarce
+    // Deprioritize low-relevance offers cleanly: keep only a small tail if matched results are scarce
     if (!isMatched && persistedOpps.length >= 25) continue;
 
     let status: CampaignOpportunityStatus = isMatched
@@ -1016,9 +1186,9 @@ export async function runDualEngineCampaignCycle(params: {
     let tailoredCvNote = '';
     let deliveryMethod = opp.channel;
     let errorMessage = '';
-    let eventNote = `Découverte via ${
-      opp.engineSource === 'hidden_discovery' ? 'Hidden Job Discovery' : opp.sourceName
-    } (compatibilité ${scored.score}% · ${scored.matchTier})`;
+    let eventNote = `Offre vérifiée (${
+      opp.engineSource === 'hidden_discovery' ? 'Page carrière officielle' : opp.sourceName
+    } · compatibilité ${scored.score}%)`;
 
     // Organically grow the verified real companies database when offers include official corporate/ATS domains
     if (opp.officialUrl && opp.verificationStatus !== 'Unverified' && persistedOpps.length < 30) {
@@ -1205,7 +1375,10 @@ export async function runDualEngineCampaignCycle(params: {
     }) || run;
 
   const nowIso = new Date().toISOString();
-  const nextRunIso = canAutoApply ? new Date(Date.now() + 60 * 60_000).toISOString() : null;
+  const nextRunIso =
+    campaign.status === 'active'
+      ? new Date(Date.now() + (canAutoApply ? 60 * 60_000 : 6 * 60 * 60_000)).toISOString()
+      : null;
   const dbStats = refreshCampaignStatsFromDb(campaign.id, params.authUser.uid);
   const mergedStats: CampaignStatsSnapshot = {
     ...dbStats,
@@ -1216,18 +1389,42 @@ export async function runDualEngineCampaignCycle(params: {
 
   const updatedCampaign =
     updateCampaign(campaign.id, params.authUser.uid, {
+      searchProfile: analyzedProfile,
       lastRunAt: nowIso,
       nextRunAt: nextRunIso,
       stats: mergedStats,
     }) || campaign;
+
+  logCampaignActivity({
+    userId: params.authUser.uid,
+    campaignId: campaign.id,
+    campaignName: campaign.name,
+    eventType: trigger === 'manual' ? 'search_completed' : 'background_run_completed',
+    title:
+      trigger === 'manual'
+        ? `Recherche terminée — ${persistedOpps.length} offre(s) retenue(s)`
+        : `Veille automatique terminée — ${persistedOpps.length} offre(s)`,
+    description: `Offres publiées : ${apiOffers.length} · Pages carrières : ${hiddenOffers.length} · Doublons/exclues filtrés : ${duplicatesRemoved + excludedFiltered} · Envoyées : ${sentCount}.`,
+    metadata: {
+      runId: finishedRun.id,
+      trigger,
+      apiDiscovered: apiOffers.length,
+      careerPagesDiscovered: hiddenOffers.length,
+      persistedCount: persistedOpps.length,
+      matchedCount,
+      sentCount,
+      duplicatesRemoved,
+      excludedFiltered,
+    },
+  });
 
   if (persistedOpps.length > 0 || sentCount > 0 || actionRequiredCount > 0) {
     createNotification({
       uid: params.authUser.uid,
       type: sentCount > 0 ? 'application_update' : 'new_job',
       title: `Campagne « ${campaign.name} » : ${persistedOpps.length} offre(s) vérifiée(s)`,
-      body: `API Discovery : ${apiOffers.length} · Hidden Discovery : ${hiddenOffers.length} · Envoyées réellement : ${sentCount} · Actions requises : ${actionRequiredCount}.`,
-      companyName: 'JOBFOUNDS Campaigns',
+      body: `Offres publiées : ${apiOffers.length} · Pages carrières : ${hiddenOffers.length} · Candidatures envoyées : ${sentCount} · À finaliser : ${actionRequiredCount}.`,
+      companyName: 'JOBFOUNDS Job-Boost',
       classification: 'confirmed_job',
       channelStatus: { inApp: true, emailSent: false, pushReady: true },
     });

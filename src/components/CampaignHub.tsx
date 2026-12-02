@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  AlertTriangle,
+  Activity,
+  Award,
   Ban,
-  Building2,
+  Briefcase,
+  Calendar,
   Check,
   CheckCheck,
   CheckCircle2,
@@ -13,20 +15,18 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
   FileText,
   Globe,
   Loader2,
-  Lock,
-  Mail,
+  MailOpen,
   Pause,
   Play,
   Plus,
-  Radar,
   RefreshCw,
   Search,
   Send,
   ShieldCheck,
-  SlidersHorizontal,
   Trash2,
   X,
 } from 'lucide-react';
@@ -34,6 +34,7 @@ import { CandidateProfile, CvDocument, Lang } from '../types';
 import {
   addExcludedCompanyApi,
   BillingEntitlements,
+  CampaignActivityLogEntry,
   CampaignMatchTier,
   CampaignOpportunityRecord,
   CampaignOpportunityStatus,
@@ -44,7 +45,10 @@ import {
   deleteCampaignApi,
   downloadCampaignTailoredCvPdf,
   fetchCampaignOpportunities,
-  fetchCampaigns,
+  fetchJobBoostDashboard,
+  JobBoostBadge,
+  JobBoostDashboardResponse,
+  markCampaignOpportunityOpenedApi,
   removeExcludedCompanyApi,
   runCampaignNowApi,
   updateCampaignApi,
@@ -53,7 +57,7 @@ import {
 } from '../utils/api';
 import { safeExternalUrl } from '../utils/safeUrl';
 import type { ApplicationModalTarget } from './ApplicationSubmissionModal';
-import { CampaignConversationAssistant } from './CampaignConversationAssistant';
+import { CampaignForm } from './CampaignForm';
 
 interface CampaignHubProps {
   lang: Lang;
@@ -70,30 +74,16 @@ interface CampaignHubProps {
   onRefreshApplications?: () => void;
 }
 
-const WORK_MODE_OPTIONS = ['Remote', 'Hybrid', 'On-site'];
-const CONTRACT_OPTIONS = ['Full-time', 'Contract', 'Freelance', 'Internship', 'Part-time'];
-
-function parseCsvList(input: string): string[] {
-  return Array.from(
-    new Set(
-      input
-        .split(/[,;\n]+/)
-        .map((s) => s.trim())
-        .filter(Boolean)
-    )
-  );
-}
-
-function buildDefaultSignature(profile: CandidateProfile): string {
-  const extra = profile as CandidateProfile & { email?: string; phone?: string };
-  const lines = [
-    profile.fullName?.trim() || '',
-    profile.currentTitle?.trim() || '',
-    extra.email?.trim() || '',
-    extra.phone?.trim() || '',
-    profile.originCountry?.trim() || '',
-  ].filter(Boolean);
-  return lines.join('\n');
+function formatDateTime(iso: string | null | undefined, isFr: boolean): string {
+  if (!iso) return isFr ? 'Jamais' : 'Never';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace('T', ' ');
+  return d.toLocaleString(isFr ? 'fr-FR' : 'en-US', {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
 }
 
 export function CampaignHub({
@@ -111,6 +101,8 @@ export function CampaignHub({
   onRefreshApplications,
 }: CampaignHubProps) {
   const isFr = lang === 'fr';
+
+  const [dashboard, setDashboard] = useState<JobBoostDashboardResponse | null>(null);
   const [campaigns, setCampaigns] = useState<CampaignRecord[]>([]);
   const [exclusions, setExclusions] = useState<UserExcludedCompanyRecord[]>([]);
   const [liveEntitlements, setLiveEntitlements] = useState<BillingEntitlements | null>(entitlements);
@@ -121,49 +113,28 @@ export function CampaignHub({
   const [loading, setLoading] = useState(false);
   const [oppsLoading, setOppsLoading] = useState(false);
   const [runningCampaignId, setRunningCampaignId] = useState<string | null>(null);
-  const [launchStageIndex, setLaunchStageIndex] = useState(0);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
-  // Filters on active campaign dashboard
-  const [engineFilter, setEngineFilter] = useState<'all' | 'api_discovery' | 'hidden_discovery' | 'employer_direct'>('all');
+  // Structured campaign creation / edit form state (ZERO chatbot)
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingCampaign, setEditingCampaign] = useState<CampaignRecord | null>(null);
+
+  // Opportunity filters
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'api_discovery' | 'hidden_discovery' | 'employer_direct'>('all');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [oppSearch, setOppSearch] = useState('');
   const [expandedOppId, setExpandedOppId] = useState<string | null>(null);
   const [downloadingOppId, setDownloadingOppId] = useState<string | null>(null);
   const [copiedOppId, setCopiedOppId] = useState<string | null>(null);
 
-  // Exclusions panel
+  // Activity log campaign filter
+  const [activityCampaignFilter, setActivityCampaignFilter] = useState<string>('all');
+
+  // Exclusions drawer
   const [showExclusionsPanel, setShowExclusionsPanel] = useState(false);
   const [newExcludedName, setNewExcludedName] = useState('');
   const [newExcludedReason, setNewExcludedReason] = useState('');
-
-  // Conversational AI Creation Assistant + Compact Edit Panel
-  const [assistantOpen, setAssistantOpen] = useState(false);
-  const [wizardOpen, setWizardOpen] = useState(false);
-  const [editingCampaignId, setEditingCampaignId] = useState<string | null>(null);
-  const [formName, setFormName] = useState('');
-  const [formProfessions, setFormProfessions] = useState('');
-  const [formJobTitles, setFormJobTitles] = useState('');
-  const [formSkills, setFormSkills] = useState('');
-  const [formCountries, setFormCountries] = useState('');
-  const [formCities, setFormCities] = useState('');
-  const [formRadiusKm, setFormRadiusKm] = useState(50);
-  const [formWorkModes, setFormWorkModes] = useState<string[]>(['Remote', 'Hybrid']);
-  const [formContractTypes, setFormContractTypes] = useState<string[]>(['Full-time']);
-  const [formExperience, setFormExperience] = useState('Mid-level');
-  const [formSalaryMin, setFormSalaryMin] = useState(0);
-  const [formSalaryMax, setFormSalaryMax] = useState(0);
-  const [formLanguages, setFormLanguages] = useState('');
-  const [formSectors, setFormSectors] = useState<string[]>([]);
-  const [formTargetCompanies, setFormTargetCompanies] = useState('');
-  const [formExcludedDraft, setFormExcludedDraft] = useState<string[]>([]);
-  const [wizardExcludedInput, setWizardExcludedInput] = useState('');
-  const [formAutoApply, setFormAutoApply] = useState(false);
-  const [formConsent, setFormConsent] = useState(false);
-  const [formMinScore, setFormMinScore] = useState(65);
-  const [formSignature, setFormSignature] = useState('');
-  const [runImmediatelyOnSave, setRunImmediatelyOnSave] = useState(false);
 
   const effectiveEntitlements = liveEntitlements || entitlements;
   const canUseAutoCampaign = Boolean(effectiveEntitlements?.isPremium || effectiveEntitlements?.isAdmin);
@@ -173,29 +144,27 @@ export function CampaignHub({
     [campaigns, selectedCampaignId]
   );
 
-  const loadCampaignsData = useCallback(async () => {
+  const loadDashboardData = useCallback(async () => {
     if (!signedIn) return;
     setLoading(true);
     setErrorBanner(null);
     try {
-      const res = await fetchCampaigns();
-      setCampaigns(res.campaigns || []);
-      setExclusions(res.exclusions || []);
-      if (res.entitlements) setLiveEntitlements(res.entitlements);
-      if (res.campaigns?.length > 0) {
-        setSelectedCampaignId((prev) =>
-          prev && res.campaigns.some((c) => c.id === prev) ? prev : res.campaigns[0].id
-        );
-      } else {
-        setSelectedCampaignId('');
-      }
+      const data = await fetchJobBoostDashboard();
+      setDashboard(data);
+      setCampaigns(data.campaigns || []);
+      setExclusions(data.exclusions || []);
+      if (data.entitlements) setLiveEntitlements(data.entitlements);
+      setSelectedCampaignId((prev) => {
+        if (prev && data.campaigns.some((c) => c.id === prev)) return prev;
+        return data.campaigns[0]?.id || '';
+      });
     } catch (err) {
       setErrorBanner(
         err instanceof Error
           ? err.message
           : isFr
-            ? 'Impossible de charger vos campagnes.'
-            : 'Failed to load campaigns.'
+            ? 'Impossible de charger les données Job-Boost.'
+            : 'Unable to load Job-Boost dashboard.'
       );
     } finally {
       setLoading(false);
@@ -214,18 +183,14 @@ export function CampaignHub({
         const res = await fetchCampaignOpportunities(campaignId);
         setOpportunities(res.opportunities || []);
         setRuns(res.runs || []);
-        if (res.campaign) {
-          setCampaigns((prev) =>
-            prev.map((c) => (c.id === res.campaign.id ? res.campaign : c))
-          );
-        }
+        setCampaigns((prev) => prev.map((c) => (c.id === res.campaign.id ? res.campaign : c)));
       } catch (err) {
         setErrorBanner(
           err instanceof Error
             ? err.message
             : isFr
-              ? 'Erreur lors du chargement des offres de campagne.'
-              : 'Failed to load campaign opportunities.'
+              ? 'Impossible de charger les offres de cette campagne.'
+              : 'Unable to load campaign opportunities.'
         );
       } finally {
         setOppsLoading(false);
@@ -235,192 +200,99 @@ export function CampaignHub({
   );
 
   useEffect(() => {
-    void loadCampaignsData();
-  }, [loadCampaignsData]);
+    void loadDashboardData();
+  }, [loadDashboardData]);
 
   useEffect(() => {
     if (selectedCampaign?.id) {
       void loadSelectedOpportunities(selectedCampaign.id);
+    } else {
+      setOpportunities([]);
+      setRuns([]);
     }
   }, [selectedCampaign?.id, loadSelectedOpportunities]);
 
-  // Animate honest multi-stage progress while dual-engine scan executes
   useEffect(() => {
-    if (!runningCampaignId) {
-      setLaunchStageIndex(0);
-      return;
+    if (openCreateSignal > 0 && signedIn) {
+      setEditingCampaign(null);
+      setFormOpen(true);
     }
-    setLaunchStageIndex(0);
-    const id = window.setInterval(() => {
-      setLaunchStageIndex((prev) => (prev < 3 ? prev + 1 : 3));
-    }, 1800);
-    return () => window.clearInterval(id);
-  }, [runningCampaignId]);
+  }, [openCreateSignal, signedIn]);
 
-  const openCreateWizard = useCallback(() => {
+  const handleOpenCreateForm = () => {
     if (!signedIn) {
       onRequireSignIn();
       return;
     }
-    setWizardOpen(false);
-    setEditingCampaignId(null);
+    setEditingCampaign(null);
+    setFormOpen(true);
+  };
+
+  const handleOpenEditForm = (campaign: CampaignRecord) => {
+    setEditingCampaign(campaign);
+    setFormOpen(true);
+  };
+
+  const handleRunCampaign = async (campaignId: string) => {
+    setRunningCampaignId(campaignId);
     setErrorBanner(null);
-    setAssistantOpen(true);
-  }, [signedIn, onRequireSignIn]);
-
-  useEffect(() => {
-    if (openCreateSignal > 0) {
-      openCreateWizard();
-    }
-  }, [openCreateSignal, openCreateWizard]);
-
-  const handleLaunchFromAssistant = async (
-    payload: CampaignPayloadInput,
-    runImmediately: boolean
-  ) => {
-    const res = await createCampaignApi(payload);
-    const savedCampaign = res.campaign;
-    setExclusions(res.exclusions || exclusions);
-    setCampaigns((prev) => [savedCampaign, ...prev]);
-    setSelectedCampaignId(savedCampaign.id);
-    setAssistantOpen(false);
-    onNotify(
-      isFr
-        ? `Campagne « ${savedCampaign.name} » créée.`
-        : `Campaign "${savedCampaign.name}" created.`
-    );
-    if (runImmediately) {
-      await handleRunCampaignNow(savedCampaign.id);
-    } else {
-      await loadSelectedOpportunities(savedCampaign.id);
-    }
-  };
-
-  const openEditWizard = (campaign: CampaignRecord) => {
-    setAssistantOpen(false);
-    setEditingCampaignId(campaign.id);
-    setFormName(campaign.name);
-    setFormProfessions(campaign.professions.join(', '));
-    setFormJobTitles(campaign.jobTitles.join(', '));
-    setFormSkills(campaign.skills.join(', '));
-    setFormCountries(campaign.countries.join(', '));
-    setFormCities(campaign.cities.join(', '));
-    setFormRadiusKm(campaign.radiusKm || 50);
-    setFormWorkModes(campaign.workModes.length > 0 ? campaign.workModes : ['Remote']);
-    setFormContractTypes(campaign.contractTypes.length > 0 ? campaign.contractTypes : ['Full-time']);
-    setFormExperience(campaign.experienceLevel || 'Mid-level');
-    setFormSalaryMin(campaign.salaryMin || 0);
-    setFormSalaryMax(campaign.salaryMax || 0);
-    setFormLanguages(campaign.languages.join(', '));
-    setFormSectors(campaign.sectors || []);
-    setFormTargetCompanies(campaign.targetCompanies.join(', '));
-    setFormExcludedDraft(
-      Array.from(new Set([...exclusions.map((e) => e.companyName), ...(campaign.excludedCompanies || [])]))
-    );
-    setWizardExcludedInput('');
-    setFormAutoApply(Boolean(campaign.autoApplyEnabled));
-    setFormConsent(Boolean(campaign.consentGranted));
-    setFormMinScore(campaign.minMatchScore || 65);
-    setFormSignature(campaign.emailSignature || buildDefaultSignature(profile));
-    setRunImmediatelyOnSave(false);
-    setErrorBanner(null);
-    setWizardOpen(true);
-  };
-
-  const toggleSelection = (list: string[], value: string, setter: (next: string[]) => void) => {
-    if (list.includes(value)) {
-      setter(list.filter((item) => item !== value));
-    } else {
-      setter([...list, value]);
-    }
-  };
-
-  const handleAddWizardExclusion = () => {
-    const clean = wizardExcludedInput.trim();
-    if (!clean) return;
-    if (!formExcludedDraft.some((x) => x.toLowerCase() === clean.toLowerCase())) {
-      setFormExcludedDraft((prev) => [...prev, clean]);
-    }
-    setWizardExcludedInput('');
-  };
-
-  const handleSaveCampaign = async () => {
-    const cleanName = formName.trim();
-    if (cleanName.length < 2) {
-      setErrorBanner(
-        isFr ? 'Veuillez indiquer un nom de campagne.' : 'Please provide a campaign name.'
-      );
-      return;
-    }
-    if (formAutoApply && !canUseAutoCampaign) {
-      setErrorBanner(
+    try {
+      const res = await runCampaignNowApi(campaignId, true);
+      setCampaigns((prev) => prev.map((c) => (c.id === res.campaign.id ? res.campaign : c)));
+      setSelectedCampaignId(res.campaign.id);
+      await Promise.all([loadDashboardData(), loadSelectedOpportunities(res.campaign.id)]);
+      onRefreshApplications?.();
+      const totalFound = res.opportunities.length;
+      onNotify(
         isFr
-          ? 'Les campagnes automatisées nécessitent le Plan Premium.'
-          : 'Automated campaigns require the Premium plan.'
+          ? `Recherche terminée : ${totalFound} offre(s) vérifiée(s) retenue(s) pour « ${res.campaign.name} ».`
+          : `Search completed: ${totalFound} verified opportunity(ies) found for "${res.campaign.name}".`
       );
-      return;
-    }
-    if (formAutoApply && !formConsent) {
+    } catch (err) {
       setErrorBanner(
-        isFr
-          ? 'Veuillez confirmer votre consentement explicite avant de lancer l’automatisation.'
-          : 'Please confirm your explicit consent before enabling automation.'
+        err instanceof Error
+          ? err.message
+          : isFr
+            ? 'Échec lors du lancement de la recherche.'
+            : 'Failed to launch campaign search.'
       );
-      return;
+    } finally {
+      setRunningCampaignId(null);
     }
+  };
 
+  const handleSubmitForm = async (payload: CampaignPayloadInput, launchImmediately: boolean) => {
     setBusyAction('save_campaign');
     setErrorBanner(null);
-    const payload: CampaignPayloadInput = {
-      name: cleanName,
-      status: 'active',
-      professions: parseCsvList(formProfessions),
-      jobTitles: parseCsvList(formJobTitles),
-      sectors: formSectors,
-      skills: parseCsvList(formSkills),
-      countries: parseCsvList(formCountries),
-      cities: parseCsvList(formCities),
-      radiusKm: Math.max(0, Number(formRadiusKm) || 50),
-      workModes: formWorkModes,
-      contractTypes: formContractTypes,
-      salaryMin: Math.max(0, Number(formSalaryMin) || 0),
-      salaryMax: Math.max(0, Number(formSalaryMax) || 0),
-      experienceLevel: formExperience,
-      languages: parseCsvList(formLanguages),
-      targetCompanies: parseCsvList(formTargetCompanies),
-      excludedCompanies: formExcludedDraft,
-      emailSignature: formSignature.trim(),
-      autoApplyEnabled: Boolean(formAutoApply && canUseAutoCampaign),
-      consentGranted: Boolean(formConsent),
-      minMatchScore: formMinScore,
-    };
-
     try {
       let savedCampaign: CampaignRecord;
-      if (editingCampaignId) {
-        const res = await updateCampaignApi(editingCampaignId, payload);
+      if (editingCampaign) {
+        const res = await updateCampaignApi(editingCampaign.id, payload);
         savedCampaign = res.campaign;
-        setExclusions(res.exclusions || exclusions);
-        setCampaigns((prev) => prev.map((c) => (c.id === savedCampaign.id ? savedCampaign : c)));
-        onNotify(isFr ? 'Campagne mise à jour.' : 'Campaign updated.');
+        setExclusions(res.exclusions || []);
+        onNotify(
+          isFr
+            ? `Campagne « ${savedCampaign.name} » mise à jour.`
+            : `Campaign "${savedCampaign.name}" updated.`
+        );
       } else {
         const res = await createCampaignApi(payload);
         savedCampaign = res.campaign;
-        setExclusions(res.exclusions || exclusions);
-        setCampaigns((prev) => [savedCampaign, ...prev]);
-        setSelectedCampaignId(savedCampaign.id);
+        setExclusions(res.exclusions || []);
         onNotify(
           isFr
-            ? `Campagne « ${savedCampaign.name} » créée.`
-            : `Campaign "${savedCampaign.name}" created.`
+            ? `Campagne « ${savedCampaign.name} » enregistrée.`
+            : `Campaign "${savedCampaign.name}" saved.`
         );
       }
 
-      setWizardOpen(false);
-      setEditingCampaignId(null);
+      setFormOpen(false);
+      setEditingCampaign(null);
+      setSelectedCampaignId(savedCampaign.id);
+      await loadDashboardData();
 
-      if (runImmediatelyOnSave) {
-        await handleRunCampaignNow(savedCampaign.id);
+      if (launchImmediately) {
+        await handleRunCampaign(savedCampaign.id);
       } else {
         await loadSelectedOpportunities(savedCampaign.id);
       }
@@ -437,110 +309,47 @@ export function CampaignHub({
     }
   };
 
-  const handleRunCampaignNow = async (campaignId: string) => {
-    setRunningCampaignId(campaignId);
-    setErrorBanner(null);
-    try {
-      const res = await runCampaignNowApi(campaignId, true);
-      setCampaigns((prev) => prev.map((c) => (c.id === res.campaign.id ? res.campaign : c)));
-      setOpportunities(res.opportunities || []);
-      await loadSelectedOpportunities(campaignId);
-      if (res.run.sentCount > 0) {
-        onRefreshApplications?.();
-      }
-      const totalDiscovered = (res.run.apiDiscoveredCount || 0) + (res.run.hiddenDiscoveredCount || 0);
-      onNotify(
-        isFr
-          ? `Recherche terminée : ${totalDiscovered} offre(s) trouvée(s) · ${res.run.sentCount} envoyée(s), ${res.run.actionRequiredCount} action(s) requise(s).`
-          : `Search finished: ${totalDiscovered} opportunity(ies) found · ${res.run.sentCount} sent, ${res.run.actionRequiredCount} action required.`
-      );
-    } catch (err) {
-      setErrorBanner(
-        err instanceof Error
-          ? err.message
-          : isFr
-            ? 'Échec de l’exécution de la recherche.'
-            : 'Campaign search failed.'
-      );
-    } finally {
-      setRunningCampaignId(null);
-    }
-  };
-
   const handleToggleCampaignStatus = async (campaign: CampaignRecord) => {
     const nextStatus = campaign.status === 'active' ? 'paused' : 'active';
-    setBusyAction(`status_${campaign.id}`);
+    setBusyAction(`toggle_${campaign.id}`);
     setErrorBanner(null);
     try {
-      const res = await updateCampaignApi(campaign.id, { status: nextStatus });
-      setCampaigns((prev) => prev.map((c) => (c.id === res.campaign.id ? res.campaign : c)));
+      await updateCampaignApi(campaign.id, { status: nextStatus });
+      await loadDashboardData();
       onNotify(
-        nextStatus === 'active'
-          ? isFr
-            ? 'Campagne réactivée.'
-            : 'Campaign resumed.'
-          : isFr
-            ? 'Campagne mise en pause.'
-            : 'Campaign paused.'
+        isFr
+          ? nextStatus === 'active'
+            ? `Campagne « ${campaign.name} » réactivée.`
+            : `Campagne « ${campaign.name} » mise en pause.`
+          : nextStatus === 'active'
+            ? `Campaign "${campaign.name}" resumed.`
+            : `Campaign "${campaign.name}" paused.`
       );
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Status update failed.');
+      setErrorBanner(err instanceof Error ? err.message : 'Erreur de mise à jour.');
     } finally {
       setBusyAction(null);
     }
   };
 
   const handleDeleteCampaign = async (campaign: CampaignRecord) => {
-    setBusyAction(`del_${campaign.id}`);
+    setBusyAction(`delete_${campaign.id}`);
     setErrorBanner(null);
     try {
       await deleteCampaignApi(campaign.id);
-      const remaining = campaigns.filter((c) => c.id !== campaign.id);
-      setCampaigns(remaining);
-      setSelectedCampaignId(remaining[0]?.id || '');
-      if (remaining.length === 0) {
+      if (selectedCampaignId === campaign.id) {
+        setSelectedCampaignId('');
         setOpportunities([]);
         setRuns([]);
       }
-      onNotify(isFr ? 'Campagne supprimée.' : 'Campaign deleted.');
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Delete failed.');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleAddGlobalExclusion = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const name = newExcludedName.trim();
-    if (name.length < 2) return;
-    setBusyAction('add_exclusion');
-    setErrorBanner(null);
-    try {
-      const res = await addExcludedCompanyApi(name, newExcludedReason.trim());
-      setExclusions(res.exclusions || []);
-      setNewExcludedName('');
-      setNewExcludedReason('');
+      await loadDashboardData();
       onNotify(
         isFr
-          ? `${name} ajoutée à vos entreprises exclues.`
-          : `${name} added to your excluded companies.`
+          ? `Campagne « ${campaign.name} » supprimée.`
+          : `Campaign "${campaign.name}" deleted.`
       );
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Failed to add exclusion.');
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleRemoveGlobalExclusion = async (id: string) => {
-    setBusyAction(`rm_ex_${id}`);
-    try {
-      const res = await removeExcludedCompanyApi(id);
-      setExclusions(res.exclusions || []);
-      onNotify(isFr ? 'Exclusion retirée.' : 'Exclusion removed.');
-    } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Failed to remove exclusion.');
+      setErrorBanner(err instanceof Error ? err.message : 'Erreur lors de la suppression.');
     } finally {
       setBusyAction(null);
     }
@@ -548,271 +357,318 @@ export function CampaignHub({
 
   const handleUpdateOppStatus = async (
     opp: CampaignOpportunityRecord,
-    nextStatus: CampaignOpportunityStatus
+    status: CampaignOpportunityStatus
   ) => {
-    if (!selectedCampaign) return;
     setBusyAction(`opp_${opp.id}`);
+    setErrorBanner(null);
     try {
-      const res = await updateCampaignOpportunityStatusApi(selectedCampaign.id, opp.id, {
-        status: nextStatus,
-      });
-      setOpportunities((prev) => prev.map((o) => (o.id === opp.id ? res.opportunity : o)));
-      if (res.campaign) {
-        setCampaigns((prev) => prev.map((c) => (c.id === res.campaign!.id ? res.campaign! : c)));
-      }
-      onNotify(isFr ? 'Statut mis à jour.' : 'Opportunity status updated.');
+      const res = await updateCampaignOpportunityStatusApi(opp.campaignId, opp.id, { status });
+      setOpportunities((prev) => prev.map((item) => (item.id === res.opportunity.id ? res.opportunity : item)));
+      await loadDashboardData();
+      onRefreshApplications?.();
+      onNotify(
+        isFr
+          ? `Statut enregistré pour ${opp.roleTitle} (${opp.companyName}).`
+          : `Status saved for ${opp.roleTitle} (${opp.companyName}).`
+      );
     } catch (err) {
-      setErrorBanner(err instanceof Error ? err.message : 'Update failed.');
+      setErrorBanner(err instanceof Error ? err.message : 'Erreur lors de la mise à jour du statut.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleMarkOppOpened = async (opp: CampaignOpportunityRecord) => {
+    setBusyAction(`open_${opp.id}`);
+    setErrorBanner(null);
+    try {
+      const res = await markCampaignOpportunityOpenedApi(
+        opp.campaignId,
+        opp.id,
+        isFr ? 'Ouverture enregistrée depuis Job-Boost' : 'Opened recorded from Job-Boost'
+      );
+      setOpportunities((prev) => prev.map((item) => (item.id === res.opportunity.id ? res.opportunity : item)));
+      await loadDashboardData();
+      onNotify(
+        isFr
+          ? `Ouverture enregistrée pour ${opp.companyName}.`
+          : `Opened status recorded for ${opp.companyName}.`
+      );
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Erreur lors de l’enregistrement.');
     } finally {
       setBusyAction(null);
     }
   };
 
   const handleDownloadTailoredPdf = async (opp: CampaignOpportunityRecord) => {
-    if (!selectedCampaign) return;
     setDownloadingOppId(opp.id);
     setErrorBanner(null);
     try {
-      const slug = `${opp.companyName}_${opp.roleTitle}`
-        .replace(/[^a-zA-Z0-9]+/g, '_')
-        .slice(0, 48);
-      await downloadCampaignTailoredCvPdf(selectedCampaign.id, opp.id, `CV_${slug}.pdf`);
+      await downloadCampaignTailoredCvPdf(opp.campaignId, opp.id, opp.companyName);
       onNotify(
         isFr
-          ? `CV PDF ATS adapté pour ${opp.companyName} téléchargé.`
-          : `Tailored ATS PDF CV for ${opp.companyName} downloaded.`
+          ? `CV PDF adapté téléchargé pour ${opp.companyName}.`
+          : `Tailored PDF CV downloaded for ${opp.companyName}.`
       );
     } catch (err) {
-      setErrorBanner(
-        err instanceof Error
-          ? err.message
-          : isFr
-            ? 'Impossible de générer le CV PDF.'
-            : 'Unable to download tailored PDF CV.'
-      );
+      setErrorBanner(err instanceof Error ? err.message : 'Impossible de télécharger le CV PDF.');
     } finally {
       setDownloadingOppId(null);
     }
   };
 
   const handleCopyCoverLetter = async (opp: CampaignOpportunityRecord) => {
-    const text = (opp.coverLetterPreview || '').trim();
-    if (!text) {
-      onNotify(
-        isFr
-          ? 'Aucune lettre préparée disponible — cliquez sur « Postuler » pour la générer.'
-          : 'No prepared cover letter yet — click "Apply" to generate one.'
-      );
-      return;
-    }
+    if (!opp.coverLetterPreview) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(opp.coverLetterPreview);
       setCopiedOppId(opp.id);
-      onNotify(
-        isFr
-          ? `Lettre de motivation + signature copiées pour ${opp.companyName}.`
-          : `Cover letter & signature copied for ${opp.companyName}.`
-      );
-      window.setTimeout(() => {
-        setCopiedOppId((prev) => (prev === opp.id ? null : prev));
-      }, 2200);
+      onNotify(isFr ? 'Lettre de motivation copiée.' : 'Cover letter copied.');
+      window.setTimeout(() => setCopiedOppId((cur) => (cur === opp.id ? null : cur)), 2000);
     } catch {
-      setErrorBanner(
-        isFr
-          ? 'Accès au presse-papiers refusé par le navigateur.'
-          : 'Clipboard access denied by browser.'
-      );
+      onNotify(isFr ? 'Impossible de copier automatiquement.' : 'Could not copy automatically.');
+    }
+  };
+
+  const handleAddGlobalExclusion = async () => {
+    const clean = newExcludedName.trim();
+    if (clean.length < 2) return;
+    setBusyAction('add_exclusion');
+    try {
+      const res = await addExcludedCompanyApi(clean, newExcludedReason.trim());
+      setExclusions(res.exclusions || []);
+      setNewExcludedName('');
+      setNewExcludedReason('');
+      onNotify(isFr ? `Entreprise « ${clean} » exclue.` : `Company "${clean}" excluded.`);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Erreur lors de l’ajout.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRemoveGlobalExclusion = async (id: string) => {
+    setBusyAction(`del_excl_${id}`);
+    try {
+      const res = await removeExcludedCompanyApi(id);
+      setExclusions(res.exclusions || []);
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Erreur lors de la suppression.');
+    } finally {
+      setBusyAction(null);
     }
   };
 
   const filteredOpportunities = useMemo(() => {
     const q = oppSearch.trim().toLowerCase();
-    return opportunities.filter((o) => {
-      if (engineFilter !== 'all' && o.engineSource !== engineFilter) return false;
-      if (statusFilter === 'sent') {
-        if (!['sent', 'reply_received', 'interview', 'offer', 'rejected'].includes(o.status)) {
-          return false;
-        }
-      } else if (statusFilter !== 'all' && o.status !== statusFilter) {
-        return false;
+    return opportunities.filter((opp) => {
+      if (sourceFilter !== 'all' && opp.engineSource !== sourceFilter) return false;
+      if (statusFilter !== 'all' && opp.status !== statusFilter) return false;
+      if (q) {
+        const hay = `${opp.roleTitle} ${opp.companyName} ${opp.location} ${opp.country} ${opp.sourceName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
       }
-      if (!q) return true;
-      return `${o.companyName} ${o.roleTitle} ${o.location} ${o.sourceName} ${o.skills.join(' ')}`
-        .toLowerCase()
-        .includes(q);
+      return true;
     });
-  }, [opportunities, engineFilter, statusFilter, oppSearch]);
+  }, [opportunities, sourceFilter, statusFilter, oppSearch]);
+
+  const filteredActivityLog = useMemo<CampaignActivityLogEntry[]>(() => {
+    const allLogs = dashboard?.activityLog || [];
+    if (activityCampaignFilter === 'all') return allLogs;
+    return allLogs.filter((entry) => entry.campaignId === activityCampaignFilter);
+  }, [dashboard?.activityLog, activityCampaignFilter]);
 
   const statusLabel = (st: CampaignOpportunityStatus): string => {
-    const mapFr: Record<CampaignOpportunityStatus, string> = {
-      discovered: 'Découverte',
-      analyzing: 'En analyse',
+    const frMap: Record<CampaignOpportunityStatus, string> = {
+      discovered: 'Identifiée',
+      analyzing: 'Analyse',
       verified: 'Vérifiée',
-      matched: 'Pertinente',
+      matched: 'Compatible',
       prepared: 'Préparée',
-      pending_apply: 'En attente d’envoi',
+      pending_apply: 'En attente',
       sent: 'Envoyée',
-      confirmed: 'Confirmée',
-      action_required: 'Action requise',
+      confirmed: 'Ouverte / Confirmée',
+      action_required: 'À finaliser',
       reply_received: 'Réponse reçue',
       interview: 'Entretien',
       offer: 'Offre reçue',
       rejected: 'Refusée',
       expired: 'Expirée',
-      failed: 'Échec envoi',
+      failed: 'Échec',
       excluded: 'Exclue',
     };
-    const mapEn: Record<CampaignOpportunityStatus, string> = {
+    const enMap: Record<CampaignOpportunityStatus, string> = {
       discovered: 'Discovered',
       analyzing: 'Analyzing',
       verified: 'Verified',
       matched: 'Matched',
       prepared: 'Prepared',
-      pending_apply: 'Pending apply',
+      pending_apply: 'Pending',
       sent: 'Sent',
-      confirmed: 'Confirmed',
+      confirmed: 'Opened / Confirmed',
       action_required: 'Action required',
       reply_received: 'Reply received',
       interview: 'Interview',
       offer: 'Offer',
       rejected: 'Rejected',
       expired: 'Expired',
-      failed: 'Delivery failed',
+      failed: 'Failed',
       excluded: 'Excluded',
     };
-    return isFr ? mapFr[st] || st : mapEn[st] || st;
+    return (isFr ? frMap : enMap)[st] || st;
+  };
+
+  const campaignStatusText = (st: CampaignRecord['status']) => {
+    if (st === 'active') return isFr ? 'Active' : 'Active';
+    if (st === 'paused') return isFr ? 'En pause' : 'Paused';
+    if (st === 'completed') return isFr ? 'Terminée' : 'Completed';
+    return isFr ? 'Brouillon' : 'Draft';
   };
 
   const resolveTierMeta = (score: number, tier?: CampaignMatchTier) => {
-    const t: CampaignMatchTier =
+    const resolved =
       tier || (score >= 95 ? 'excellent' : score >= 85 ? 'strong' : score >= 70 ? 'interesting' : 'low');
-    if (t === 'excellent') {
+    if (resolved === 'excellent') {
       return {
         label: isFr ? 'Excellente' : 'Excellent',
-        cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+        cls: 'text-emerald-800 bg-emerald-50 border-emerald-200',
       };
     }
-    if (t === 'strong') {
+    if (resolved === 'strong') {
       return {
-        label: isFr ? 'Très forte' : 'Strong',
-        cls: 'bg-sky-50 text-sky-800 border-sky-200',
+        label: isFr ? 'Très pertinente' : 'Strong match',
+        cls: 'text-jf-blue bg-jf-ice border-jf-border',
       };
     }
-    if (t === 'interesting') {
+    if (resolved === 'interesting') {
       return {
-        label: isFr ? 'Intéressante' : 'Good fit',
-        cls: 'bg-jf-ice text-jf-navy border-jf-border',
+        label: isFr ? 'Pertinente' : 'Good match',
+        cls: 'text-slate-700 bg-slate-50 border-slate-200',
       };
     }
     return {
-      label: isFr ? 'Faible' : 'Low fit',
-      cls: 'bg-slate-100 text-slate-600 border-slate-200',
+      label: isFr ? 'Partielle' : 'Partial',
+      cls: 'text-amber-800 bg-amber-50 border-amber-200',
     };
   };
 
+  const metrics = dashboard?.metrics || {
+    thisMonth: 0,
+    thisMonthRuns: 0,
+    thisMonthSent: 0,
+    thisMonthDiscovered: 0,
+    sent: 0,
+    opened: 0,
+    activeCampaigns: 0,
+    totalCampaigns: 0,
+    totalOpportunities: 0,
+    repliesReceived: 0,
+    interviewsCount: 0,
+    offersCount: 0,
+    monthKey: new Date().toISOString().slice(0, 7),
+  };
+
+  const badges: JobBoostBadge[] = dashboard?.badges || [];
+  const unlockedBadgesCount = badges.filter((b) => b.unlocked).length;
+  const openRate = metrics.sent > 0 ? Math.round((metrics.opened / metrics.sent) * 100) : 0;
+
   if (!signedIn) {
     return (
-      <section className="bg-white border border-jf-border rounded-xl p-10 text-center space-y-4">
-        <Radar className="w-9 h-9 text-jf-blue mx-auto" />
-        <div className="space-y-1.5 max-w-xl mx-auto">
-          <h2 className="font-display text-xl font-semibold text-jf-navy">
-            {isFr ? 'Job-Boost · Mes campagnes' : 'Job-Boost · My Campaigns'}
-          </h2>
+      <div className="bg-white border border-jf-border rounded-xl p-8 text-center space-y-4">
+        <div className="w-11 h-11 rounded-xl bg-jf-ice border border-jf-border flex items-center justify-center mx-auto">
+          <Briefcase className="w-5 h-5 text-jf-blue" />
+        </div>
+        <div className="space-y-1 max-w-md mx-auto">
+          <h2 className="text-lg font-bold text-jf-navy">Job-Boost</h2>
           <p className="text-sm text-slate-600">
             {isFr
-              ? 'Connectez-vous pour créer vos campagnes de recherche guidées, exclure des entreprises et suivre vos candidatures.'
-              : 'Sign in to create guided search campaigns, exclude companies, and track your applications.'}
+              ? 'Connectez-vous pour créer vos campagnes de recherche d’emploi, suivre vos candidatures envoyées et consulter votre journal d’activité.'
+              : 'Sign in to create your job search campaigns, track sent applications, and view your live activity log.'}
           </p>
         </div>
         <button
           type="button"
           onClick={onRequireSignIn}
-          className="px-5 py-2.5 bg-jf-navy text-white text-sm font-semibold rounded-lg hover:bg-jf-dark cursor-pointer"
+          className="px-5 py-2.5 text-sm font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg cursor-pointer"
         >
-          {isFr ? 'Se connecter pour démarrer' : 'Sign in to get started'}
+          {isFr ? 'Se connecter' : 'Sign in'}
         </button>
-      </section>
+      </div>
     );
   }
 
   return (
     <div className="space-y-6">
-      {/* Top Action Header */}
-      <section className="bg-white border border-jf-border rounded-xl p-5 sm:p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="flex items-center gap-2 text-xs font-semibold text-jf-blue uppercase tracking-wide">
-            <Radar className="w-4 h-4" />
-            <span>Job-Boost</span>
-          </div>
-          <h1 className="font-display text-xl sm:text-2xl font-semibold text-jf-navy">
-            {isFr ? 'Mes campagnes de recherche' : 'My Job Search Campaigns'}
-          </h1>
-          <p className="text-xs sm:text-sm text-slate-600 max-w-3xl">
+      {/* Header Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold text-jf-navy tracking-tight">Job-Boost</h1>
+          <p className="text-sm text-slate-600 mt-0.5">
             {isFr
-              ? 'JOBFOUNDS recherche automatiquement les offres qui correspondent à votre profil, filtre vos entreprises exclues et prépare vos candidatures.'
-              : 'JOBFOUNDS automatically finds openings tailored to your profile, respects your excluded companies, and prepares your applications.'}
+              ? 'Créez vos campagnes, lancez la recherche d’offres vérifiées et suivez vos résultats en temps réel.'
+              : 'Create your search campaigns, discover verified job openings, and track your real-time progress.'}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setShowExclusionsPanel((v) => !v)}
-            className="px-3.5 py-2 text-xs font-semibold text-jf-navy bg-jf-ice border border-jf-border hover:border-jf-blue rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+            className="px-3.5 py-2 text-xs font-semibold text-jf-navy bg-white border border-jf-border hover:border-jf-blue rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
           >
-            <Ban className="w-3.5 h-3.5 text-rose-600" />
+            <Ban className="w-3.5 h-3.5 text-slate-500" />
             <span>
-              {isFr ? 'Entreprises exclues' : 'Excluded Companies'} ({exclusions.length})
+              {isFr ? 'Entreprises exclues' : 'Excluded companies'} ({exclusions.length})
             </span>
           </button>
+
           <button
             type="button"
-            onClick={openCreateWizard}
-            className="px-4 py-2 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+            onClick={() => void loadDashboardData()}
+            disabled={loading}
+            className="px-3 py-2 text-xs font-semibold text-jf-navy bg-white border border-jf-border hover:border-jf-blue rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{isFr ? 'Nouvelle campagne' : 'New Campaign'}</span>
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <span>{isFr ? 'Actualiser' : 'Refresh'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenCreateForm}
+            className="px-4 py-2 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            <span>{isFr ? 'Créer une campagne' : 'Create campaign'}</span>
           </button>
         </div>
-      </section>
+      </div>
 
       {errorBanner && (
-        <div
-          role="alert"
-          className="p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-start justify-between gap-3 text-xs sm:text-sm text-rose-800"
-        >
-          <div className="flex items-start gap-2">
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-            <span>{errorBanner}</span>
-          </div>
+        <div className="p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">
+          <span>{errorBanner}</span>
           <button
             type="button"
             onClick={() => setErrorBanner(null)}
             className="text-rose-700 hover:text-rose-900 cursor-pointer"
-            aria-label="Close"
+            aria-label="Fermer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
       )}
 
-      {/* Global Excluded Companies Manager */}
+      {/* Global Exclusions Drawer */}
       {showExclusionsPanel && (
         <section className="bg-white border border-jf-border rounded-xl p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-jf-border">
+          <div className="flex items-center justify-between gap-2">
             <div>
-              <h2 className="text-sm font-semibold text-jf-navy flex items-center gap-1.5">
-                <Ban className="w-4 h-4 text-rose-600" />
-                <span>
-                  {isFr
-                    ? 'Liste globale des entreprises exclues'
-                    : 'Global Excluded Companies List'}
-                </span>
+              <h2 className="text-sm font-bold text-jf-navy">
+                {isFr ? 'Entreprises exclues de toutes vos campagnes' : 'Companies excluded across all campaigns'}
               </h2>
               <p className="text-xs text-slate-600 mt-0.5">
                 {isFr
-                  ? 'Toute entreprise listée ici est automatiquement ignorée dans toutes vos recherches et candidatures. Aucun dossier ne lui sera jamais envoyé.'
-                  : 'Every company listed here is automatically ignored across all searches and applications. No application will ever be sent to them.'}
+                  ? 'Les offres de ces entreprises sont automatiquement ignorées lors de chaque recherche.'
+                  : 'Openings from these companies are automatically filtered out on every search.'}
               </p>
             </div>
             <button
@@ -824,63 +680,52 @@ export function CampaignHub({
             </button>
           </div>
 
-          <form onSubmit={handleAddGlobalExclusion} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+          <div className="flex flex-col sm:flex-row gap-2">
             <input
               type="text"
-              required
               value={newExcludedName}
               onChange={(e) => setNewExcludedName(e.target.value)}
-              placeholder={
-                isFr ? 'Nom d’entreprise (ex. Google, Uber, Employeur actuel)' : 'Company name (e.g., Google, Uber, Current employer)'
-              }
-              className="sm:col-span-5 px-3 py-2 text-xs bg-jf-ice border border-jf-border rounded-lg"
+              placeholder={isFr ? 'Nom de l’entreprise...' : 'Company name...'}
+              className="flex-1 px-3 py-2 text-xs border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue"
             />
             <input
               type="text"
               value={newExcludedReason}
               onChange={(e) => setNewExcludedReason(e.target.value)}
-              placeholder={isFr ? 'Motif optionnel (ex. employeur actuel)' : 'Optional reason (e.g., current employer)'}
-              className="sm:col-span-5 px-3 py-2 text-xs bg-jf-ice border border-jf-border rounded-lg"
+              placeholder={isFr ? 'Motif (optionnel)...' : 'Reason (optional)...'}
+              className="flex-1 px-3 py-2 text-xs border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue"
             />
             <button
-              type="submit"
-              disabled={busyAction === 'add_exclusion'}
-              className="sm:col-span-2 px-3 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 disabled:opacity-50 rounded-lg inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              type="button"
+              disabled={busyAction === 'add_exclusion' || newExcludedName.trim().length < 2}
+              onClick={() => void handleAddGlobalExclusion()}
+              className="px-4 py-2 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark rounded-lg disabled:opacity-50 cursor-pointer"
             >
-              {busyAction === 'add_exclusion' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Ban className="w-3.5 h-3.5" />
-              )}
-              <span>{isFr ? 'Exclure' : 'Exclude'}</span>
+              {isFr ? 'Ajouter' : 'Add'}
             </button>
-          </form>
+          </div>
 
           {exclusions.length === 0 ? (
             <p className="text-xs text-slate-500">
               {isFr ? 'Aucune entreprise exclue pour le moment.' : 'No excluded companies yet.'}
             </p>
           ) : (
-            <div className="divide-y divide-jf-border border border-jf-border rounded-lg overflow-hidden">
-              {exclusions.map((item) => (
+            <div className="flex flex-wrap gap-2">
+              {exclusions.map((ex) => (
                 <div
-                  key={item.id}
-                  className="px-3.5 py-2.5 bg-white flex items-center justify-between gap-3 text-xs"
+                  key={ex.id}
+                  className="inline-flex items-center gap-2 px-3 py-1.5 text-xs bg-jf-ice border border-jf-border rounded-lg text-jf-navy"
                 >
-                  <div className="min-w-0">
-                    <span className="font-semibold text-jf-navy">{item.companyName}</span>
-                    {item.reason && (
-                      <span className="text-slate-500 ml-2">— {item.reason}</span>
-                    )}
-                  </div>
+                  <span className="font-medium">{ex.companyName}</span>
+                  {ex.reason && <span className="text-slate-500">· {ex.reason}</span>}
                   <button
                     type="button"
-                    disabled={busyAction === `rm_ex_${item.id}`}
-                    onClick={() => void handleRemoveGlobalExclusion(item.id)}
-                    className="text-slate-500 hover:text-rose-600 inline-flex items-center gap-1 cursor-pointer"
+                    disabled={busyAction === `del_excl_${ex.id}`}
+                    onClick={() => void handleRemoveGlobalExclusion(ex.id)}
+                    className="text-slate-400 hover:text-rose-600 cursor-pointer"
+                    aria-label="Retirer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>{isFr ? 'Retirer' : 'Remove'}</span>
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
               ))}
@@ -889,1090 +734,846 @@ export function CampaignHub({
         </section>
       )}
 
-      {/* CONVERSATIONAL AI CAMPAIGN CREATION ASSISTANT */}
-      {assistantOpen && (
-        <CampaignConversationAssistant
+      {/* Structured Professional Campaign Creation / Edit Form (ZERO Chatbot) */}
+      {formOpen && (
+        <CampaignForm
+          key={editingCampaign?.id || 'create_new_campaign'}
           lang={lang}
           profile={profile}
           cvVersions={cvVersions}
           activeCvId={activeCvId}
+          globalExclusions={exclusions}
+          editingCampaign={editingCampaign}
           canUseAutoCampaign={canUseAutoCampaign}
+          submitting={busyAction === 'save_campaign'}
+          onCancel={() => {
+            setFormOpen(false);
+            setEditingCampaign(null);
+          }}
           onUpgradePlan={onUpgradePlan}
-          onLaunchCampaign={handleLaunchFromAssistant}
-          onClose={() => setAssistantOpen(false)}
+          onSubmit={handleSubmitForm}
         />
       )}
 
-      {/* COMPACT EDIT PANEL (for existing campaigns) */}
-      {wizardOpen && (
-        <section className="bg-white border border-jf-navy/20 rounded-xl p-5 sm:p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-jf-border">
+      {/* 3 Primary Real KPI Cards: Ce mois · Envoyés · Ouverts */}
+      <section aria-label={isFr ? 'Indicateurs Job-Boost' : 'Job-Boost metrics'}>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="bg-white border border-jf-border rounded-xl p-5 flex items-start justify-between gap-3">
             <div>
-              <h2 className="font-display text-lg font-semibold text-jf-navy">
-                {isFr ? 'Modifier la campagne' : 'Edit Campaign'}
-              </h2>
-              <p className="text-xs text-slate-600">
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                {isFr ? 'Ce mois' : 'This month'}
+              </p>
+              <p className="text-3xl font-bold text-jf-navy tabular-nums mt-1.5">
+                {metrics.thisMonth}
+              </p>
+              <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
                 {isFr
-                  ? 'Ajustez simplement vos critères principaux, vos exclusions et vos préférences.'
-                  : 'Quickly adjust your key criteria, company exclusions, and preferences.'}
+                  ? `${metrics.thisMonthRuns} recherche(s) · ${metrics.thisMonthDiscovered} offre(s) · ${metrics.thisMonthSent} envoyée(s)`
+                  : `${metrics.thisMonthRuns} search(es) · ${metrics.thisMonthDiscovered} offer(s) · ${metrics.thisMonthSent} sent`}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setWizardOpen(false)}
-              className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-jf-navy border border-jf-border rounded-lg cursor-pointer"
-            >
-              {isFr ? 'Fermer' : 'Close'}
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="md:col-span-2">
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {isFr ? 'Nom de la campagne' : 'Campaign Name'}
-              </label>
-              <input
-                type="text"
-                value={formName}
-                onChange={(e) => setFormName(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue/25"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {isFr ? 'Profession(s)' : 'Profession(s)'}
-              </label>
-              <input
-                type="text"
-                value={formProfessions}
-                onChange={(e) => setFormProfessions(e.target.value)}
-                placeholder={isFr ? 'Ex : Développeur Full Stack, Comptable' : 'e.g. Software Engineer, Accountant'}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue/25"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {isFr ? 'Postes recherchés' : 'Target Job Titles'}
-              </label>
-              <input
-                type="text"
-                value={formJobTitles}
-                onChange={(e) => setFormJobTitles(e.target.value)}
-                placeholder={isFr ? 'Ex : Ingénieur logiciel, Tech Lead' : 'e.g. Full Stack Engineer, Tech Lead'}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue/25"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {isFr ? 'Pays ciblés' : 'Target Countries'}
-              </label>
-              <input
-                type="text"
-                value={formCountries}
-                onChange={(e) => setFormCountries(e.target.value)}
-                placeholder={isFr ? 'Ex : France, Canada, Remote' : 'e.g. France, Canada, Remote'}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue/25"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                {isFr ? 'Villes (optionnel)' : 'Cities (optional)'}
-              </label>
-              <input
-                type="text"
-                value={formCities}
-                onChange={(e) => setFormCities(e.target.value)}
-                placeholder={isFr ? 'Ex : Paris, Montréal, Lyon' : 'e.g. Paris, Montreal, London'}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue/25"
-              />
-            </div>
-
-            <div>
-              <span className="block text-xs font-medium text-slate-700 mb-1.5">
-                {isFr ? 'Mode de travail' : 'Work Mode'}
-              </span>
-              <div className="flex flex-wrap gap-2">
-                {WORK_MODE_OPTIONS.map((wm) => {
-                  const active = formWorkModes.includes(wm);
-                  return (
-                    <button
-                      key={wm}
-                      type="button"
-                      onClick={() => toggleSelection(formWorkModes, wm, setFormWorkModes)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-jf-navy text-white border-jf-navy'
-                          : 'bg-white text-slate-600 border-jf-border hover:bg-jf-ice'
-                      }`}
-                    >
-                      {wm}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
-              <span className="block text-xs font-medium text-slate-700 mb-1.5">
-                {isFr ? 'Type de contrat' : 'Contract Type'}
-              </span>
-              <div className="flex flex-wrap gap-2">
-                {CONTRACT_OPTIONS.map((ct) => {
-                  const active = formContractTypes.includes(ct);
-                  return (
-                    <button
-                      key={ct}
-                      type="button"
-                      onClick={() => toggleSelection(formContractTypes, ct, setFormContractTypes)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer transition-colors ${
-                        active
-                          ? 'bg-jf-navy text-white border-jf-navy'
-                          : 'bg-white text-slate-600 border-jf-border hover:bg-jf-ice'
-                      }`}
-                    >
-                      {ct}
-                    </button>
-                  );
-                })}
-              </div>
+            <div className="w-10 h-10 rounded-lg bg-jf-ice border border-jf-border flex items-center justify-center shrink-0">
+              <Calendar className="w-5 h-5 text-jf-blue" />
             </div>
           </div>
 
-          {/* Excluded Companies */}
-          <div className="pt-3 border-t border-slate-100 space-y-2.5">
-            <label className="block text-xs font-medium text-slate-700">
-              {isFr ? 'Entreprises à exclure (employeur actuel, etc.)' : 'Excluded Companies (current employer, etc.)'}
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={wizardExcludedInput}
-                onChange={(e) => setWizardExcludedInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    handleAddWizardExclusion();
-                  }
-                }}
-                placeholder={isFr ? 'Nom de l’entreprise à bloquer…' : 'Company name to block…'}
-                className="flex-1 px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue/25"
-              />
-              <button
-                type="button"
-                onClick={handleAddWizardExclusion}
-                className="px-3.5 py-2 text-xs font-semibold text-jf-navy bg-jf-ice hover:bg-jf-soft border border-jf-border rounded-lg cursor-pointer"
-              >
-                {isFr ? 'Ajouter' : 'Add'}
-              </button>
-            </div>
-            {formExcludedDraft.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {formExcludedDraft.map((name) => (
-                  <span
-                    key={name}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-rose-50 border border-rose-200 text-rose-800 rounded-md text-xs font-medium"
-                  >
-                    <span>{name}</span>
-                    <button
-                      type="button"
-                      onClick={() => setFormExcludedDraft((prev) => prev.filter((item) => item !== name))}
-                      className="text-rose-500 hover:text-rose-800 cursor-pointer"
-                      aria-label="Remove"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Automation & Signature */}
-          <div className="pt-3 border-t border-slate-100 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <label className="inline-flex items-center gap-2 text-xs font-medium text-jf-navy cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={formAutoApply && canUseAutoCampaign}
-                  disabled={!canUseAutoCampaign}
-                  onChange={(e) => setFormAutoApply(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-jf-blue"
-                />
-                <span className="inline-flex items-center gap-1.5">
-                  {!canUseAutoCampaign && <Lock className="w-3.5 h-3.5 text-slate-400" />}
-                  {isFr
-                    ? 'Activer l’envoi automatisé (Plan Premium)'
-                    : 'Enable automated sending (Premium Plan)'}
-                </span>
-              </label>
-              {!canUseAutoCampaign && (
-                <button
-                  type="button"
-                  onClick={onUpgradePlan}
-                  className="text-xs font-semibold text-jf-blue hover:underline cursor-pointer"
-                >
-                  {isFr ? 'Passer au Plan Premium' : 'Upgrade to Premium'}
-                </button>
-              )}
-            </div>
-
-            {formAutoApply && canUseAutoCampaign && (
-              <label className="flex items-start gap-2 p-3 rounded-lg bg-jf-ice border border-jf-border text-xs text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={formConsent}
-                  onChange={(e) => setFormConsent(e.target.checked)}
-                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-jf-blue"
-                />
-                <span>
-                  {isFr
-                    ? 'Je confirme autoriser JOBFOUNDS à envoyer mes candidatures adaptées aux entreprises correspondant à mes critères (hors entreprises exclues).'
-                    : 'I confirm JOBFOUNDS may send tailored applications to companies matching my criteria (excluding blocked companies).'}
-                </span>
-              </label>
-            )}
-
+          <div className="bg-white border border-jf-border rounded-xl p-5 flex items-start justify-between gap-3">
             <div>
-              <label className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1">
-                <Mail className="w-3.5 h-3.5 text-jf-blue" />
-                <span>{isFr ? 'Signature e-mail (optionnel)' : 'Email Signature (optional)'}</span>
-              </label>
-              <textarea
-                rows={3}
-                value={formSignature}
-                onChange={(e) => setFormSignature(e.target.value)}
-                className="w-full px-3 py-2 text-sm border border-jf-border rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue/25"
-              />
-            </div>
-
-            <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={runImmediatelyOnSave}
-                onChange={(e) => setRunImmediatelyOnSave(e.target.checked)}
-                className="h-4 w-4 rounded border-slate-300 text-jf-blue"
-              />
-              <span>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                {isFr ? 'Envoyés' : 'Sent'}
+              </p>
+              <p className="text-3xl font-bold text-jf-navy tabular-nums mt-1.5">
+                {metrics.sent}
+              </p>
+              <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
                 {isFr
-                  ? 'Relancer la recherche d’offres immédiatement après l’enregistrement'
-                  : 'Re-run job search immediately after saving'}
-              </span>
-            </label>
+                  ? `${metrics.repliesReceived} réponse(s) · ${metrics.interviewsCount} entretien(s)`
+                  : `${metrics.repliesReceived} reply(ies) · ${metrics.interviewsCount} interview(s)`}
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-lg bg-jf-ice border border-jf-border flex items-center justify-center shrink-0">
+              <Send className="w-5 h-5 text-jf-blue" />
+            </div>
           </div>
 
-          <div className="pt-4 border-t border-jf-border flex items-center justify-end gap-3">
-            <button
-              type="button"
-              onClick={() => setWizardOpen(false)}
-              className="px-4 py-2 text-xs font-medium text-slate-600 hover:text-jf-navy border border-jf-border rounded-lg cursor-pointer"
-            >
-              {isFr ? 'Annuler' : 'Cancel'}
-            </button>
-            <button
-              type="button"
-              disabled={busyAction === 'save_campaign'}
-              onClick={() => void handleSaveCampaign()}
-              className="px-5 py-2 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              {busyAction === 'save_campaign' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Check className="w-3.5 h-3.5" />
-              )}
-              <span>{isFr ? 'Enregistrer les modifications' : 'Save Changes'}</span>
-            </button>
+          <div className="bg-white border border-jf-border rounded-xl p-5 flex items-start justify-between gap-3">
+            <div>
+              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                {isFr ? 'Ouverts' : 'Opened'}
+              </p>
+              <p className="text-3xl font-bold text-jf-navy tabular-nums mt-1.5">
+                {metrics.opened}
+              </p>
+              <p className="text-xs text-slate-500 mt-1.5 tabular-nums">
+                {metrics.sent > 0
+                  ? isFr
+                    ? `Taux d’ouverture : ${openRate}%`
+                    : `Open rate: ${openRate}%`
+                  : isFr
+                    ? 'En attente de votre première candidature envoyée'
+                    : 'Waiting for your first sent application'}
+              </p>
+            </div>
+            <div className="w-10 h-10 rounded-lg bg-jf-ice border border-jf-border flex items-center justify-center shrink-0">
+              <MailOpen className="w-5 h-5 text-jf-blue" />
+            </div>
           </div>
-        </section>
-      )}
+        </div>
+      </section>
 
-      {/* EMPTY STATE WHEN NO CAMPAIGNS EXIST */}
-      {!loading && campaigns.length === 0 && !wizardOpen && !assistantOpen && (
-        <section className="bg-white border border-jf-border rounded-xl p-10 text-center space-y-4">
-          <Radar className="w-10 h-10 text-jf-blue mx-auto" />
-          <div className="space-y-1.5 max-w-xl mx-auto">
-            <h2 className="font-display text-lg font-semibold text-jf-navy">
-              {isFr ? 'Créez votre première campagne' : 'Create Your First Campaign'}
+      {/* Mes badges — Strictly unlocked from real DB milestones */}
+      <section className="bg-white border border-jf-border rounded-xl p-5 space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <Award className="w-4 h-4 text-jf-blue" />
+            <h2 className="text-sm font-bold text-jf-navy">
+              {isFr ? 'Mes badges' : 'My badges'}
             </h2>
-            <p className="text-sm text-slate-600">
-              {isFr
-                ? 'Répondez à quelques questions simples et JOBFOUNDS trouvera automatiquement les meilleures opportunités pour votre profil.'
-                : 'Answer a few simple questions and JOBFOUNDS will automatically find the best opportunities for your profile.'}
-            </p>
           </div>
-          <button
-            type="button"
-            onClick={openCreateWizard}
-            className="px-5 py-2.5 bg-jf-navy text-white text-sm font-semibold rounded-lg hover:bg-jf-dark inline-flex items-center gap-2 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            <span>{isFr ? 'Créer ma première campagne' : 'Create My First Campaign'}</span>
-          </button>
-        </section>
-      )}
+          <span className="text-xs font-medium text-slate-500 tabular-nums">
+            {unlockedBadgesCount} / {badges.length}{' '}
+            {isFr ? 'débloqué(s)' : 'unlocked'}
+          </span>
+        </div>
 
-      {/* ACTIVE CAMPAIGN CONTROL CENTER */}
-      {selectedCampaign && (
-        <div className="space-y-5">
-          {/* Campaign Selector & Control Bar */}
-          <section className="bg-white border border-jf-border rounded-xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-3 min-w-0">
-              <select
-                aria-label={isFr ? 'Sélectionner une campagne' : 'Select campaign'}
-                value={selectedCampaign.id}
-                onChange={(e) => setSelectedCampaignId(e.target.value)}
-                className="px-3.5 py-2 text-sm font-semibold text-jf-navy bg-jf-ice border border-jf-border rounded-lg min-w-[240px]"
-              >
-                {campaigns.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.status === 'active' ? (isFr ? 'Active' : 'Active') : c.status})
-                  </option>
-                ))}
-              </select>
-
-              <span
-                className={`px-2.5 py-1 rounded-md text-xs font-semibold border ${
-                  selectedCampaign.status === 'active'
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                    : 'bg-amber-50 text-amber-800 border-amber-200'
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+          {badges.map((badge) => {
+            const pct = badge.target > 0 ? Math.min(100, Math.round((badge.current / badge.target) * 100)) : 0;
+            return (
+              <div
+                key={badge.id}
+                className={`p-3.5 rounded-lg border transition-colors ${
+                  badge.unlocked
+                    ? 'bg-emerald-50/40 border-emerald-200'
+                    : 'bg-jf-ice/60 border-jf-border'
                 }`}
               >
-                {selectedCampaign.status === 'active'
-                  ? isFr
-                    ? 'Active'
-                    : 'Active'
-                  : isFr
-                    ? 'En pause'
-                    : 'Paused'}
-              </span>
-
-              <span className="text-xs text-slate-600">
-                {selectedCampaign.autoApplyEnabled
-                  ? isFr
-                    ? 'Automatisation Premium active (worker continu)'
-                    : 'Premium Automation active (continuous worker)'
-                  : isFr
-                    ? 'Mode Découverte + Candidature manuelle'
-                    : 'Discovery + Manual Apply mode'}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={runningCampaignId === selectedCampaign.id}
-                onClick={() => void handleRunCampaignNow(selectedCampaign.id)}
-                className="px-4 py-2 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                {runningCampaignId === selectedCampaign.id ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <Radar className="w-3.5 h-3.5" />
-                )}
-                <span>
-                  {runningCampaignId === selectedCampaign.id
-                    ? isFr
-                      ? 'Recherche en cours…'
-                      : 'Searching…'
-                    : isFr
-                      ? 'Lancer la recherche'
-                      : 'Run Search'}
-                </span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => openEditWizard(selectedCampaign)}
-                className="px-3 py-2 text-xs font-semibold text-jf-navy bg-jf-ice border border-jf-border hover:border-jf-blue rounded-lg inline-flex items-center gap-1 cursor-pointer"
-              >
-                <Edit3 className="w-3.5 h-3.5" />
-                <span>{isFr ? 'Modifier' : 'Edit'}</span>
-              </button>
-
-              <button
-                type="button"
-                disabled={busyAction === `status_${selectedCampaign.id}`}
-                onClick={() => void handleToggleCampaignStatus(selectedCampaign)}
-                className="px-3 py-2 text-xs font-semibold text-jf-navy bg-jf-ice border border-jf-border hover:border-jf-blue rounded-lg inline-flex items-center gap-1 cursor-pointer"
-              >
-                {selectedCampaign.status === 'active' ? (
-                  <>
-                    <Pause className="w-3.5 h-3.5" />
-                    <span>{isFr ? 'Pause' : 'Pause'}</span>
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-3.5 h-3.5" />
-                    <span>{isFr ? 'Reprendre' : 'Resume'}</span>
-                  </>
-                )}
-              </button>
-
-              <button
-                type="button"
-                disabled={busyAction === `del_${selectedCampaign.id}`}
-                onClick={() => void handleDeleteCampaign(selectedCampaign)}
-                className="px-2.5 py-2 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 hover:bg-rose-100 rounded-lg inline-flex items-center gap-1 cursor-pointer"
-                title={isFr ? 'Supprimer la campagne' : 'Delete campaign'}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </section>
-
-          {/* Live Multi-Step Launch Progress Banner */}
-          {runningCampaignId === selectedCampaign.id && (
-            <section className="bg-jf-navy text-white rounded-xl p-5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-sm font-semibold">
-                  <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
-                  <span>
-                    {isFr
-                      ? 'Recherche d’opportunités en cours…'
-                      : 'Searching for matching opportunities…'}
-                  </span>
-                </div>
-                <span className="font-mono text-xs text-sky-200 tabular-nums">
-                  {launchStageIndex + 1} / 4
-                </span>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
-                {(isFr
-                  ? [
-                      '1. Recherche des offres récentes',
-                      '2. Exploration des pages carrières',
-                      '3. Tri & correspondance au profil',
-                      '4. Préparation de vos dossiers',
-                    ]
-                  : [
-                      '1. Searching recent openings',
-                      '2. Exploring company career pages',
-                      '3. Filtering & profile matching',
-                      '4. Preparing your applications',
-                    ]
-                ).map((stepLabel, idx) => {
-                  const done = idx < launchStageIndex;
-                  const active = idx === launchStageIndex;
-                  return (
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
                     <div
-                      key={stepLabel}
-                      className={`px-3 py-2 rounded-lg border flex items-center gap-2 ${
-                        active
-                          ? 'bg-white/15 border-sky-300/60 text-white font-semibold'
-                          : done
-                            ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-100'
-                            : 'bg-white/5 border-white/10 text-slate-300'
+                      className={`w-7 h-7 rounded-md flex items-center justify-center shrink-0 ${
+                        badge.unlocked
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-white border border-jf-border text-slate-400'
                       }`}
                     >
-                      {done ? (
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-                      ) : active ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300 shrink-0" />
+                      {badge.unlocked ? (
+                        <CheckCircle2 className="w-4 h-4" />
                       ) : (
-                        <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                        <Award className="w-4 h-4" />
                       )}
-                      <span className="truncate">{stepLabel}</span>
                     </div>
-                  );
-                })}
-              </div>
-            </section>
-          )}
-
-          {/* Honest Real-Time Campaign KPI Grid */}
-          <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
-            {[
-              {
-                label: isFr ? 'Offres trouvées' : 'Offers Found',
-                value: `${selectedCampaign.stats.offersDiscovered}`,
-                sub: isFr ? 'Offres publiques & directes' : 'Public & direct openings',
-              },
-              {
-                label: isFr ? 'Pertinentes (≥70%)' : 'Relevant (≥70%)',
-                value: `${selectedCampaign.stats.matchedOffers}`,
-                sub: `${selectedCampaign.stats.companiesIdentified} ${isFr ? 'entreprises vérifiées' : 'verified companies'}`,
-              },
-              {
-                label: isFr ? 'Candidatures envoyées' : 'Applications Sent',
-                value: `${selectedCampaign.stats.sentCount}`,
-                sub: `${selectedCampaign.stats.confirmedCount ?? 0} ${isFr ? 'confirmées' : 'confirmed'}`,
-                highlight: 'emerald',
-              },
-              {
-                label: isFr ? 'En attente / Action' : 'Pending / Action',
-                value: `${(selectedCampaign.stats.pendingCount ?? 0) + selectedCampaign.stats.actionRequiredCount}`,
-                sub: `${selectedCampaign.stats.actionRequiredCount} ${isFr ? 'portails externes' : 'external portals'}`,
-                highlight: 'amber',
-              },
-              {
-                label: isFr ? 'Réponses & Entretiens' : 'Replies & Interviews',
-                value: `${selectedCampaign.stats.repliesReceived} / ${selectedCampaign.stats.interviewsCount ?? 0}`,
-                sub: `${selectedCampaign.stats.offersCount ?? 0} ${isFr ? 'offre(s) reçue(s)' : 'offer(s)'}`,
-              },
-              {
-                label: isFr ? 'Taux de réponse' : 'Response Rate',
-                value: `${selectedCampaign.stats.responseRate ?? 0}%`,
-                sub: `${selectedCampaign.stats.excludedFiltered} ${isFr ? 'exclusions bloquées' : 'exclusions blocked'}`,
-              },
-            ].map((kpi) => (
-              <div
-                key={kpi.label}
-                className="bg-white border border-jf-border rounded-xl p-4 space-y-1"
-              >
-                <div className="text-[11px] text-slate-500 truncate">{kpi.label}</div>
-                <div
-                  className={`font-mono text-lg font-bold tabular-nums ${
-                    kpi.highlight === 'emerald'
-                      ? 'text-emerald-700'
-                      : kpi.highlight === 'amber'
-                        ? 'text-amber-700'
-                        : 'text-jf-navy'
-                  }`}
-                >
-                  {kpi.value}
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-jf-navy truncate">
+                        {isFr ? badge.titleFr : badge.titleEn}
+                      </p>
+                      <p className="text-[11px] font-medium text-slate-500">
+                        {badge.unlocked
+                          ? isFr
+                            ? 'Obtenu'
+                            : 'Unlocked'
+                          : isFr
+                            ? 'En cours'
+                            : 'In progress'}
+                      </p>
+                    </div>
+                  </div>
+                  <span className="text-[11px] font-mono font-semibold text-jf-navy tabular-nums shrink-0">
+                    {badge.current}/{badge.target}
+                  </span>
                 </div>
-                <div className="text-[11px] text-slate-500 truncate">{kpi.sub}</div>
-              </div>
-            ))}
-          </section>
 
-          {/* Opportunities Workspace */}
-          <section className="bg-white border border-jf-border rounded-xl p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-jf-border">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(
-                  [
-                    ['all', isFr ? 'Toutes' : 'All'],
-                    ['api_discovery', isFr ? 'Offres publiées' : 'Published Jobs'],
-                    ['hidden_discovery', isFr ? 'Pages carrières' : 'Career Pages'],
-                    ['employer_direct', isFr ? 'Recrutement direct' : 'Direct Hiring'],
-                  ] as Array<[typeof engineFilter, string]>
-                ).map(([key, label]) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setEngineFilter(key)}
-                    className={`px-3 py-1.5 text-xs font-semibold rounded-lg border cursor-pointer transition-colors ${
-                      engineFilter === key
-                        ? 'bg-jf-navy text-white border-jf-navy'
-                        : 'bg-jf-ice text-jf-navy border-jf-border hover:border-jf-blue'
+                <p className="text-[11px] text-slate-600 mt-2 leading-relaxed">
+                  {isFr ? badge.descriptionFr : badge.descriptionEn}
+                </p>
+
+                <div className="mt-2.5 h-1.5 w-full bg-slate-200/70 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all ${
+                      badge.unlocked ? 'bg-emerald-600' : 'bg-jf-blue'
                     }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value)}
-                  className="px-3 py-1.5 text-xs bg-jf-ice border border-jf-border rounded-lg"
-                >
-                  <option value="all">{isFr ? 'Tous les statuts' : 'All statuses'}</option>
-                  <option value="action_required">{isFr ? 'Action requise' : 'Action required'}</option>
-                  <option value="prepared">{isFr ? 'Préparée' : 'Prepared'}</option>
-                  <option value="sent">{isFr ? 'Envoyée / Suivi' : 'Sent / Tracked'}</option>
-                  <option value="verified">{isFr ? 'Vérifiée' : 'Verified'}</option>
-                  <option value="failed">{isFr ? 'Échec' : 'Failed'}</option>
-                </select>
-
-                <div className="relative">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
-                  <input
-                    type="text"
-                    value={oppSearch}
-                    onChange={(e) => setOppSearch(e.target.value)}
-                    placeholder={isFr ? 'Filtrer poste, entreprise…' : 'Filter role, company…'}
-                    className="pl-8 pr-3 py-1.5 text-xs bg-jf-ice border border-jf-border rounded-lg w-48"
+                    style={{ width: `${pct}%` }}
                   />
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => void loadSelectedOpportunities(selectedCampaign.id)}
-                  className="p-1.5 text-slate-500 hover:text-jf-navy border border-jf-border rounded-lg cursor-pointer"
-                  title={isFr ? 'Actualiser' : 'Refresh'}
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${oppsLoading ? 'animate-spin' : ''}`} />
-                </button>
               </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Mes campagnes + Journal d'activité Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Mes campagnes (Left / Main 7 columns) */}
+        <section className="lg:col-span-7 bg-white border border-jf-border rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <Briefcase className="w-4 h-4 text-jf-blue" />
+              <h2 className="text-sm font-bold text-jf-navy">
+                {isFr ? 'Mes campagnes' : 'My campaigns'}
+              </h2>
+              <span className="text-xs text-slate-500 tabular-nums">({campaigns.length})</span>
             </div>
+            <button
+              type="button"
+              onClick={handleOpenCreateForm}
+              className="text-xs font-semibold text-jf-blue hover:underline inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{isFr ? 'Nouvelle campagne' : 'New campaign'}</span>
+            </button>
+          </div>
 
-            {oppsLoading ? (
-              <div className="py-12 flex items-center justify-center gap-2 text-xs text-slate-500">
-                <Loader2 className="w-4 h-4 animate-spin" />
-                <span>{isFr ? 'Chargement des offres…' : 'Loading opportunities…'}</span>
-              </div>
-            ) : filteredOpportunities.length === 0 ? (
-              <div className="py-10 text-center space-y-2 border border-dashed border-jf-border rounded-xl">
-                <p className="text-sm font-medium text-jf-navy">
-                  {opportunities.length === 0
-                    ? isFr
-                      ? 'Aucune offre chargée pour cette campagne.'
-                      : 'No opportunities discovered for this campaign yet.'
-                    : isFr
-                      ? 'Aucune offre ne correspond à vos filtres actuels.'
-                      : 'No opportunities match the active filters.'}
-                </p>
-                {opportunities.length === 0 && (
-                  <button
-                    type="button"
-                    disabled={runningCampaignId === selectedCampaign.id}
-                    onClick={() => void handleRunCampaignNow(selectedCampaign.id)}
-                    className="px-4 py-2 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+          {loading && campaigns.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-jf-blue" />
+              <span>{isFr ? 'Chargement de vos campagnes...' : 'Loading your campaigns...'}</span>
+            </div>
+          ) : campaigns.length === 0 ? (
+            <div className="py-10 px-4 text-center border border-dashed border-jf-border rounded-lg space-y-3">
+              <p className="text-sm font-semibold text-jf-navy">
+                {isFr ? 'Aucune campagne créée pour le moment' : 'No campaigns created yet'}
+              </p>
+              <p className="text-xs text-slate-600 max-w-md mx-auto">
+                {isFr
+                  ? 'Cliquez sur « Créer une campagne » pour renseigner votre profil, vos postes cibles et lancer la recherche d’offres réelles.'
+                  : 'Click "Create campaign" to enter your profile, target roles, and launch your real job search.'}
+              </p>
+              <button
+                type="button"
+                onClick={handleOpenCreateForm}
+                className="px-4 py-2 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>{isFr ? 'Créer une campagne' : 'Create campaign'}</span>
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {campaigns.map((cmp) => {
+                const isSelected = selectedCampaign?.id === cmp.id;
+                const isRunning = runningCampaignId === cmp.id;
+                return (
+                  <div
+                    key={cmp.id}
+                    onClick={() => setSelectedCampaignId(cmp.id)}
+                    className={`p-4 rounded-xl border transition-colors cursor-pointer space-y-3 ${
+                      isSelected
+                        ? 'border-jf-blue bg-jf-ice/50'
+                        : 'border-jf-border bg-white hover:border-slate-300'
+                    }`}
                   >
-                    <Radar className="w-3.5 h-3.5" />
-                    <span>{isFr ? 'Lancer la recherche maintenant' : 'Run discovery now'}</span>
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="divide-y divide-jf-border border border-jf-border rounded-xl overflow-hidden">
-                {filteredOpportunities.map((opp) => {
-                  const isExpanded = expandedOppId === opp.id;
-                  const safeUrl = safeExternalUrl(opp.officialUrl);
-                  return (
-                    <div key={opp.id} className="p-4 bg-white space-y-3">
-                      <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
-                        <div className="space-y-1 min-w-0">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-semibold text-jf-navy">
-                              {opp.roleTitle}
-                            </span>
-                            <span className="text-xs font-medium text-slate-700">
-                              — {opp.companyName}
-                            </span>
-                            {(() => {
-                              const tier = resolveTierMeta(opp.matchScore, opp.matchTier);
-                              return (
-                                <span
-                                  className={`px-2 py-0.5 text-[11px] font-mono font-semibold border rounded tabular-nums ${tier.cls}`}
-                                >
-                                  {opp.matchScore}% · {tier.label}
-                                </span>
-                              );
-                            })()}
-                            <span
-                              className={`px-2 py-0.5 text-[11px] font-medium rounded border ${
-                                opp.engineSource === 'hidden_discovery'
-                                  ? 'bg-indigo-50 text-indigo-700 border-indigo-200'
-                                  : opp.engineSource === 'employer_direct'
-                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                    : 'bg-slate-50 text-slate-700 border-slate-200'
-                              }`}
-                            >
-                              {opp.engineSource === 'hidden_discovery'
-                                ? isFr
-                                  ? 'Page carrière'
-                                  : 'Career page'
-                                : opp.engineSource === 'employer_direct'
-                                  ? isFr
-                                    ? 'Offre directe'
-                                    : 'Direct opening'
-                                  : isFr
-                                    ? 'Offre publiée'
-                                    : 'Published job'}
-                              {' · '}
-                              {opp.sourceName}
-                            </span>
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
-                            <span className="inline-flex items-center gap-1">
-                              <Globe className="w-3.5 h-3.5 text-slate-400" />
-                              {opp.location || opp.country || 'International'}
-                            </span>
-                            {opp.workMode && <span>· {opp.workMode}</span>}
-                            {opp.contractType && <span>· {opp.contractType}</span>}
-                            {opp.salaryRange && <span className="font-mono">· {opp.salaryRange}</span>}
-                            <span className="inline-flex items-center gap-1 text-emerald-700">
-                              <ShieldCheck className="w-3.5 h-3.5" />
-                              {opp.verificationStatus}
-                            </span>
-                          </div>
-
-                          {Array.isArray(opp.matchReasons) && opp.matchReasons.length > 0 && (
-                            <div className="flex flex-wrap gap-1.5 pt-0.5">
-                              {opp.matchReasons.slice(0, 3).map((reason, rIdx) => (
-                                <span
-                                  key={`${opp.id}_mr_${rIdx}`}
-                                  className={`text-[11px] px-2 py-0.5 rounded border ${
-                                    reason.includes('non respecté') || reason.includes('Hors domaine')
-                                      ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                      : 'bg-slate-50 text-slate-600 border-slate-200'
-                                  }`}
-                                >
-                                  {reason}
-                                </span>
-                              ))}
-                            </div>
-                          )}
-
-                          {opp.errorMessage && (
-                            <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5 inline-block">
-                              {opp.errorMessage}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-sm font-bold text-jf-navy truncate">{cmp.name}</h3>
                           <span
-                            className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border ${
-                              opp.status === 'sent' ||
-                              opp.status === 'interview' ||
-                              opp.status === 'offer'
+                            className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                              cmp.status === 'active'
                                 ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                                : opp.status === 'action_required'
+                                : cmp.status === 'paused'
                                   ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                  : opp.status === 'failed' || opp.status === 'rejected'
-                                    ? 'bg-rose-50 text-rose-700 border-rose-200'
-                                    : 'bg-jf-ice text-jf-navy border-jf-border'
+                                  : 'bg-slate-100 text-slate-600 border-slate-200'
                             }`}
                           >
-                            {statusLabel(opp.status)}
+                            {campaignStatusText(cmp.status)}
                           </span>
+                        </div>
 
-                          <button
-                            type="button"
-                            disabled={downloadingOppId === opp.id}
-                            onClick={() => void handleDownloadTailoredPdf(opp)}
-                            className="px-2.5 py-1.5 text-xs font-semibold text-jf-navy bg-white border border-jf-border hover:border-jf-blue disabled:opacity-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
-                            title={
-                              isFr
-                                ? 'Télécharger le CV PDF ATS adapté à cette offre (sans aucune compétence inventée)'
-                                : 'Download tailored ATS PDF CV for this job (strictly factual)'
-                            }
-                          >
-                            {downloadingOppId === opp.id ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Download className="w-3.5 h-3.5 text-jf-blue" />
-                            )}
-                            <span>{isFr ? 'CV PDF' : 'PDF CV'}</span>
-                          </button>
+                        <p className="text-xs text-slate-600 truncate">
+                          {[
+                            cmp.jobTitles.slice(0, 3).join(', ') || cmp.professions.slice(0, 2).join(', '),
+                            cmp.countries.slice(0, 2).join(', '),
+                            cmp.workModes.join(' / '),
+                          ]
+                            .filter(Boolean)
+                            .join(' · ') ||
+                            (isFr ? 'Critères enregistrés' : 'Saved criteria')}
+                        </p>
 
-                          {opp.coverLetterPreview && (
-                            <button
-                              type="button"
-                              onClick={() => void handleCopyCoverLetter(opp)}
-                              className="px-2.5 py-1.5 text-xs font-semibold text-jf-navy bg-white border border-jf-border hover:border-jf-blue rounded-lg inline-flex items-center gap-1 cursor-pointer"
-                              title={
-                                isFr
-                                  ? 'Copier la lettre préparée + signature réelle'
-                                  : 'Copy prepared cover letter & real signature'
-                              }
-                            >
-                              {copiedOppId === opp.id ? (
-                                <CheckCheck className="w-3.5 h-3.5 text-emerald-600" />
-                              ) : (
-                                <Copy className="w-3.5 h-3.5 text-slate-500" />
-                              )}
-                              <span>
-                                {copiedOppId === opp.id
-                                  ? isFr
-                                    ? 'Copiée'
-                                    : 'Copied'
-                                  : isFr
-                                    ? 'Lettre'
-                                    : 'Letter'}
-                              </span>
-                            </button>
-                          )}
-
-                          {opp.status === 'action_required' && (
-                            <button
-                              type="button"
-                              disabled={busyAction === `opp_${opp.id}`}
-                              onClick={() => void handleUpdateOppStatus(opp, 'sent')}
-                              className="px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Check className="w-3.5 h-3.5" />
-                              <span>{isFr ? 'Marquer envoyée' : 'Mark Sent'}</span>
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenApplyModal({
-                                companyId: opp.companyId || undefined,
-                                companyName: opp.companyName,
-                                roleTitle: opp.roleTitle,
-                                location: opp.location || opp.country || 'International',
-                                opportunityType:
-                                  opp.engineSource === 'hidden_discovery'
-                                    ? 'hidden_opportunity'
-                                    : 'published_job',
-                                officialUrl: opp.officialUrl || undefined,
-                                sourceName: opp.sourceName,
-                                publishedDate: opp.publishedDate || undefined,
-                                salaryRange: opp.salaryRange || undefined,
-                                description: opp.description || undefined,
-                              })
-                            }
-                            className="px-3 py-1.5 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark rounded-lg inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Send className="w-3.5 h-3.5" />
-                            <span>{isFr ? 'Postuler' : 'Apply'}</span>
-                          </button>
-
-                          {safeUrl && (
-                            <a
-                              href={safeUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-2.5 py-1.5 text-xs font-semibold text-jf-blue bg-jf-ice border border-jf-border hover:border-jf-blue rounded-lg inline-flex items-center gap-1"
-                            >
-                              <span>{isFr ? 'Portail' : 'Portal'}</span>
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
-                          )}
-
-                          <select
-                            aria-label={isFr ? 'Changer statut' : 'Change status'}
-                            value={opp.status}
-                            disabled={busyAction === `opp_${opp.id}`}
-                            onChange={(e) =>
-                              void handleUpdateOppStatus(
-                                opp,
-                                e.target.value as CampaignOpportunityStatus
-                              )
-                            }
-                            className="px-2 py-1.5 text-[11px] bg-white border border-jf-border rounded-lg"
-                          >
-                            <option value="discovered">{statusLabel('discovered')}</option>
-                            <option value="verified">{statusLabel('verified')}</option>
-                            <option value="matched">{statusLabel('matched')}</option>
-                            <option value="prepared">{statusLabel('prepared')}</option>
-                            <option value="pending_apply">{statusLabel('pending_apply')}</option>
-                            <option value="action_required">{statusLabel('action_required')}</option>
-                            <option value="sent">{statusLabel('sent')}</option>
-                            <option value="confirmed">{statusLabel('confirmed')}</option>
-                            <option value="reply_received">{statusLabel('reply_received')}</option>
-                            <option value="interview">{statusLabel('interview')}</option>
-                            <option value="offer">{statusLabel('offer')}</option>
-                            <option value="rejected">{statusLabel('rejected')}</option>
-                            <option value="expired">{statusLabel('expired')}</option>
-                            <option value="failed">{statusLabel('failed')}</option>
-                          </select>
-
-                          <button
-                            type="button"
-                            onClick={() => setExpandedOppId(isExpanded ? null : opp.id)}
-                            className="p-1.5 text-slate-500 hover:text-jf-navy border border-jf-border rounded-lg cursor-pointer"
-                            aria-label="Details"
-                          >
-                            {isExpanded ? (
-                              <ChevronUp className="w-3.5 h-3.5" />
-                            ) : (
-                              <ChevronDown className="w-3.5 h-3.5" />
-                            )}
-                          </button>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 tabular-nums">
+                          <span>
+                            {cmp.stats?.offersDiscovered || 0}{' '}
+                            {isFr ? 'offre(s)' : 'offer(s)'}
+                          </span>
+                          <span>·</span>
+                          <span>
+                            {cmp.stats?.sentCount || 0}{' '}
+                            {isFr ? 'envoyée(s)' : 'sent'}
+                          </span>
+                          <span>·</span>
+                          <span>
+                            {cmp.stats?.openedCount || 0}{' '}
+                            {isFr ? 'ouverte(s)' : 'opened'}
+                          </span>
+                          <span>·</span>
+                          <span>
+                            {isFr ? 'Dernière recherche :' : 'Last search:'}{' '}
+                            {formatDateTime(cmp.lastRunAt, isFr)}
+                          </span>
                         </div>
                       </div>
 
-                      {isExpanded && (
-                        <div className="pt-3 border-t border-jf-border space-y-3 text-xs">
-                          {/* 1-Click External Application Kit */}
-                          <div className="p-3 bg-jf-ice border border-jf-border rounded-lg flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-slate-700 font-medium">
-                              {isFr
-                                ? 'Kit candidature rapide (portail externe officiel) :'
-                                : '1-Click External Portal Application Kit:'}
+                      <div
+                        className="flex flex-wrap items-center gap-1.5 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          disabled={isRunning}
+                          onClick={() => void handleRunCampaign(cmp.id)}
+                          className="px-2.5 py-1.5 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          {isRunning ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Search className="w-3.5 h-3.5" />
+                          )}
+                          <span>
+                            {isRunning
+                              ? isFr
+                                ? 'Recherche...'
+                                : 'Searching...'
+                              : isFr
+                                ? 'Rechercher'
+                                : 'Search'}
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditForm(cmp)}
+                          className="p-1.5 text-slate-600 hover:text-jf-navy bg-white border border-jf-border hover:border-jf-blue rounded-lg cursor-pointer"
+                          title={isFr ? 'Modifier la campagne' : 'Edit campaign'}
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busyAction === `toggle_${cmp.id}`}
+                          onClick={() => void handleToggleCampaignStatus(cmp)}
+                          className="p-1.5 text-slate-600 hover:text-jf-navy bg-white border border-jf-border hover:border-jf-blue rounded-lg cursor-pointer disabled:opacity-50"
+                          title={
+                            cmp.status === 'active'
+                              ? isFr
+                                ? 'Mettre en pause'
+                                : 'Pause campaign'
+                              : isFr
+                                ? 'Activer'
+                                : 'Resume campaign'
+                          }
+                        >
+                          {cmp.status === 'active' ? (
+                            <Pause className="w-3.5 h-3.5" />
+                          ) : (
+                            <Play className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={busyAction === `delete_${cmp.id}`}
+                          onClick={() => void handleDeleteCampaign(cmp)}
+                          className="p-1.5 text-slate-500 hover:text-rose-600 bg-white border border-jf-border hover:border-rose-300 rounded-lg cursor-pointer disabled:opacity-50"
+                          title={isFr ? 'Supprimer la campagne' : 'Delete campaign'}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Journal d'activité (Right 5 columns) */}
+        <section className="lg:col-span-5 bg-white border border-jf-border rounded-xl p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Activity className="w-4 h-4 text-jf-blue" />
+              <h2 className="text-sm font-bold text-jf-navy">
+                {isFr ? 'Journal d’activité' : 'Activity log'}
+              </h2>
+            </div>
+
+            {campaigns.length > 0 && (
+              <select
+                aria-label={isFr ? 'Filtrer le journal par campagne' : 'Filter activity by campaign'}
+                value={activityCampaignFilter}
+                onChange={(e) => setActivityCampaignFilter(e.target.value)}
+                className="px-2 py-1 text-[11px] bg-white border border-jf-border rounded-md text-slate-700 max-w-[170px]"
+              >
+                <option value="all">{isFr ? 'Toutes les campagnes' : 'All campaigns'}</option>
+                {campaigns.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+
+          {filteredActivityLog.length === 0 ? (
+            <div className="py-8 text-center text-xs text-slate-500 border border-dashed border-jf-border rounded-lg">
+              {isFr
+                ? 'Aucune activité enregistrée pour le moment. Les créations de campagnes, recherches et envois apparaîtront ici.'
+                : 'No activity recorded yet. Campaign creations, searches, and applications will appear here.'}
+            </div>
+          ) : (
+            <ul className="divide-y divide-jf-border max-h-[420px] overflow-y-auto pr-1">
+              {filteredActivityLog.map((entry) => (
+                <li key={entry.id} className="py-3 first:pt-0 last:pb-0 space-y-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-xs font-semibold text-jf-navy leading-snug">{entry.title}</p>
+                    <span className="text-[11px] text-slate-400 whitespace-nowrap tabular-nums">
+                      {formatDateTime(entry.createdAt, isFr)}
+                    </span>
+                  </div>
+                  {entry.description && (
+                    <p className="text-[11px] text-slate-600 leading-relaxed">{entry.description}</p>
+                  )}
+                  {entry.campaignName && (
+                    <p className="text-[11px] text-slate-400">{entry.campaignName}</p>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
+
+      {/* Selected Campaign Results & Opportunities */}
+      {selectedCampaign && (
+        <section className="bg-white border border-jf-border rounded-xl p-5 space-y-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-jf-border">
+            <div>
+              <h2 className="text-sm font-bold text-jf-navy">
+                {isFr
+                  ? `Offres identifiées — ${selectedCampaign.name}`
+                  : `Discovered openings — ${selectedCampaign.name}`}
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                {isFr
+                  ? 'Offres vérifiées issues des plateformes d’emploi et des pages carrières officielles des entreprises.'
+                  : 'Verified openings from job platforms and official company career pages.'}
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={oppSearch}
+                  onChange={(e) => setOppSearch(e.target.value)}
+                  placeholder={isFr ? 'Filtrer par poste, entreprise...' : 'Filter by role, company...'}
+                  className="pl-8 pr-3 py-1.5 text-xs border border-jf-border rounded-lg focus:outline-none focus:border-jf-blue bg-white w-48"
+                />
+              </div>
+
+              <select
+                value={sourceFilter}
+                onChange={(e) =>
+                  setSourceFilter(
+                    e.target.value as 'all' | 'api_discovery' | 'hidden_discovery' | 'employer_direct'
+                  )
+                }
+                className="px-2.5 py-1.5 text-xs border border-jf-border rounded-lg bg-white"
+              >
+                <option value="all">{isFr ? 'Toutes les sources' : 'All sources'}</option>
+                <option value="api_discovery">{isFr ? 'Offres publiées' : 'Published jobs'}</option>
+                <option value="hidden_discovery">{isFr ? 'Pages carrières' : 'Career pages'}</option>
+                <option value="employer_direct">{isFr ? 'Offres directes' : 'Direct openings'}</option>
+              </select>
+
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs border border-jf-border rounded-lg bg-white"
+              >
+                <option value="all">{isFr ? 'Tous les statuts' : 'All statuses'}</option>
+                <option value="matched">{statusLabel('matched')}</option>
+                <option value="verified">{statusLabel('verified')}</option>
+                <option value="action_required">{statusLabel('action_required')}</option>
+                <option value="sent">{statusLabel('sent')}</option>
+                <option value="confirmed">{statusLabel('confirmed')}</option>
+                <option value="reply_received">{statusLabel('reply_received')}</option>
+                <option value="interview">{statusLabel('interview')}</option>
+                <option value="offer">{statusLabel('offer')}</option>
+              </select>
+            </div>
+          </div>
+
+          {oppsLoading ? (
+            <div className="py-10 text-center text-xs text-slate-500 flex items-center justify-center gap-2">
+              <Loader2 className="w-4 h-4 animate-spin text-jf-blue" />
+              <span>{isFr ? 'Chargement des offres...' : 'Loading opportunities...'}</span>
+            </div>
+          ) : filteredOpportunities.length === 0 ? (
+            <div className="py-10 text-center space-y-3 border border-dashed border-jf-border rounded-lg">
+              <p className="text-xs text-slate-600">
+                {opportunities.length === 0
+                  ? isFr
+                    ? 'Aucune offre chargée pour cette campagne. Lancez une recherche pour découvrir des offres réelles correspondant à vos critères.'
+                    : 'No offers loaded for this campaign yet. Launch a search to find real verified openings.'
+                  : isFr
+                    ? 'Aucune offre ne correspond à vos filtres actuels.'
+                    : 'No offers match your current filters.'}
+              </p>
+              {opportunities.length === 0 && (
+                <button
+                  type="button"
+                  disabled={runningCampaignId === selectedCampaign.id}
+                  onClick={() => void handleRunCampaign(selectedCampaign.id)}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  {runningCampaignId === selectedCampaign.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Search className="w-3.5 h-3.5" />
+                  )}
+                  <span>{isFr ? 'Lancer la recherche' : 'Launch search'}</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {filteredOpportunities.map((opp) => {
+                const isExpanded = expandedOppId === opp.id;
+                const safeUrl = safeExternalUrl(opp.officialUrl);
+                const tier = resolveTierMeta(opp.matchScore, opp.matchTier);
+                const isSentOrBeyond = [
+                  'sent',
+                  'confirmed',
+                  'reply_received',
+                  'interview',
+                  'offer',
+                  'rejected',
+                ].includes(opp.status);
+                const isOpened = Boolean(
+                  opp.openedAt || ['confirmed', 'reply_received', 'interview', 'offer'].includes(opp.status)
+                );
+
+                return (
+                  <div
+                    key={opp.id}
+                    className="p-4 rounded-xl border border-jf-border bg-white space-y-3"
+                  >
+                    <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-3">
+                      <div className="space-y-1.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-bold text-jf-navy">{opp.roleTitle}</span>
+                          <span className="text-xs font-medium text-slate-700">— {opp.companyName}</span>
+                          <span
+                            className={`px-2 py-0.5 text-[11px] font-mono font-semibold border rounded tabular-nums ${tier.cls}`}
+                          >
+                            {opp.matchScore}% · {tier.label}
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            {opp.engineSource === 'hidden_discovery'
+                              ? isFr
+                                ? 'Page carrière'
+                                : 'Career page'
+                              : opp.engineSource === 'employer_direct'
+                                ? isFr
+                                  ? 'Offre directe'
+                                  : 'Direct opening'
+                                : isFr
+                                  ? 'Offre publiée'
+                                  : 'Published job'}
+                            {' · '}
+                            {opp.sourceName}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+                          <span className="inline-flex items-center gap-1">
+                            <Globe className="w-3.5 h-3.5 text-slate-400" />
+                            {opp.location || opp.country || 'International'}
+                          </span>
+                          {opp.workMode && <span>· {opp.workMode}</span>}
+                          {opp.contractType && <span>· {opp.contractType}</span>}
+                          {opp.salaryRange && <span>· {opp.salaryRange}</span>}
+                          <span className="inline-flex items-center gap-1 text-emerald-700">
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            {opp.verificationStatus}
+                          </span>
+                          {isOpened && (
+                            <span className="inline-flex items-center gap-1 text-jf-blue font-medium">
+                              <Eye className="w-3.5 h-3.5" />
+                              {isFr ? 'Ouverte' : 'Opened'}
                             </span>
-                            <div className="flex flex-wrap items-center gap-2">
+                          )}
+                        </div>
+
+                        {Array.isArray(opp.matchReasons) && opp.matchReasons.length > 0 && (
+                          <p className="text-[11px] text-slate-500">
+                            {opp.matchReasons.slice(0, 3).join(' · ')}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <span
+                          className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border ${
+                            opp.status === 'sent' ||
+                            opp.status === 'confirmed' ||
+                            opp.status === 'interview' ||
+                            opp.status === 'offer'
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : opp.status === 'action_required'
+                                ? 'bg-amber-50 text-amber-800 border-amber-200'
+                                : opp.status === 'failed' || opp.status === 'rejected'
+                                  ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                  : 'bg-jf-ice text-jf-navy border-jf-border'
+                          }`}
+                        >
+                          {statusLabel(opp.status)}
+                        </span>
+
+                        <button
+                          type="button"
+                          disabled={downloadingOppId === opp.id}
+                          onClick={() => void handleDownloadTailoredPdf(opp)}
+                          className="px-2.5 py-1.5 text-xs font-semibold text-jf-navy bg-white border border-jf-border hover:border-jf-blue disabled:opacity-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          {downloadingOppId === opp.id ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Download className="w-3.5 h-3.5 text-jf-blue" />
+                          )}
+                          <span>CV PDF</span>
+                        </button>
+
+                        {isSentOrBeyond && !isOpened && (
+                          <button
+                            type="button"
+                            disabled={busyAction === `open_${opp.id}`}
+                            onClick={() => void handleMarkOppOpened(opp)}
+                            className="px-2.5 py-1.5 text-xs font-semibold text-jf-blue bg-jf-ice border border-jf-border hover:border-jf-blue disabled:opacity-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>{isFr ? 'Marquer ouverte' : 'Mark opened'}</span>
+                          </button>
+                        )}
+
+                        {opp.status === 'action_required' && (
+                          <button
+                            type="button"
+                            disabled={busyAction === `opp_${opp.id}`}
+                            onClick={() => void handleUpdateOppStatus(opp, 'sent')}
+                            className="px-2.5 py-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-50 rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>{isFr ? 'Marquer envoyée' : 'Mark sent'}</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenApplyModal({
+                              companyId: opp.companyId || undefined,
+                              companyName: opp.companyName,
+                              roleTitle: opp.roleTitle,
+                              location: opp.location || opp.country || 'International',
+                              opportunityType:
+                                opp.engineSource === 'hidden_discovery'
+                                  ? 'hidden_opportunity'
+                                  : 'published_job',
+                              officialUrl: opp.officialUrl || undefined,
+                              sourceName: opp.sourceName,
+                              publishedDate: opp.publishedDate || undefined,
+                              salaryRange: opp.salaryRange || undefined,
+                              description: opp.description || undefined,
+                            })
+                          }
+                          className="px-3 py-1.5 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{isFr ? 'Postuler' : 'Apply'}</span>
+                        </button>
+
+                        {safeUrl && (
+                          <a
+                            href={safeUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-1.5 text-xs font-semibold text-jf-blue bg-jf-ice border border-jf-border hover:border-jf-blue rounded-lg inline-flex items-center gap-1"
+                          >
+                            <span>{isFr ? 'Offre' : 'Link'}</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+
+                        <select
+                          aria-label={isFr ? 'Changer statut' : 'Change status'}
+                          value={opp.status}
+                          disabled={busyAction === `opp_${opp.id}`}
+                          onChange={(e) =>
+                            void handleUpdateOppStatus(
+                              opp,
+                              e.target.value as CampaignOpportunityStatus
+                            )
+                          }
+                          className="px-2 py-1.5 text-[11px] bg-white border border-jf-border rounded-lg"
+                        >
+                          <option value="verified">{statusLabel('verified')}</option>
+                          <option value="matched">{statusLabel('matched')}</option>
+                          <option value="prepared">{statusLabel('prepared')}</option>
+                          <option value="action_required">{statusLabel('action_required')}</option>
+                          <option value="sent">{statusLabel('sent')}</option>
+                          <option value="confirmed">{statusLabel('confirmed')}</option>
+                          <option value="reply_received">{statusLabel('reply_received')}</option>
+                          <option value="interview">{statusLabel('interview')}</option>
+                          <option value="offer">{statusLabel('offer')}</option>
+                          <option value="rejected">{statusLabel('rejected')}</option>
+                        </select>
+
+                        <button
+                          type="button"
+                          onClick={() => setExpandedOppId(isExpanded ? null : opp.id)}
+                          className="p-1.5 text-slate-500 hover:text-jf-navy border border-jf-border rounded-lg cursor-pointer"
+                          aria-label="Détails"
+                        >
+                          {isExpanded ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="pt-3 border-t border-jf-border grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
+                        <div className="space-y-2">
+                          <div className="font-semibold text-jf-navy flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1.5">
+                              <FileText className="w-3.5 h-3.5 text-jf-blue" />
+                              <span>{isFr ? 'Lettre préparée' : 'Prepared cover letter'}</span>
+                            </span>
+                            {opp.coverLetterPreview && (
                               <button
                                 type="button"
-                                disabled={downloadingOppId === opp.id}
-                                onClick={() => void handleDownloadTailoredPdf(opp)}
-                                className="px-2.5 py-1.5 font-semibold text-jf-navy bg-white border border-jf-border hover:border-jf-blue rounded-md inline-flex items-center gap-1 cursor-pointer"
+                                onClick={() => void handleCopyCoverLetter(opp)}
+                                className="text-[11px] text-jf-blue hover:underline inline-flex items-center gap-1 cursor-pointer"
                               >
-                                <Download className="w-3.5 h-3.5 text-jf-blue" />
-                                <span>{isFr ? '1. Télécharger CV PDF adapté' : '1. Download Tailored PDF CV'}</span>
-                              </button>
-                              {opp.coverLetterPreview && (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleCopyCoverLetter(opp)}
-                                  className="px-2.5 py-1.5 font-semibold text-jf-navy bg-white border border-jf-border hover:border-jf-blue rounded-md inline-flex items-center gap-1 cursor-pointer"
-                                >
-                                  {copiedOppId === opp.id ? (
-                                    <CheckCheck className="w-3.5 h-3.5 text-emerald-600" />
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5 text-slate-500" />
-                                  )}
-                                  <span>{isFr ? '2. Copier lettre + signature' : '2. Copy Letter + Signature'}</span>
-                                </button>
-                              )}
-                              {safeUrl && (
-                                <a
-                                  href={safeUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="px-2.5 py-1.5 font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-md inline-flex items-center gap-1"
-                                >
-                                  <span>{isFr ? '3. Ouvrir le portail officiel' : '3. Open Official Portal'}</span>
-                                  <ExternalLink className="w-3 h-3" />
-                                </a>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                            <div className="space-y-2">
-                              <div className="font-semibold text-jf-navy flex items-center justify-between gap-2">
-                                <span className="flex items-center gap-1.5">
-                                  <FileText className="w-3.5 h-3.5 text-jf-blue" />
-                                  <span>
-                                    {isFr
-                                      ? 'Lettre préparée & signature réelle'
-                                      : 'Prepared Cover Letter & Real Signature'}
-                                  </span>
-                                </span>
-                                {opp.coverLetterPreview && (
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleCopyCoverLetter(opp)}
-                                    className="text-[11px] text-jf-blue hover:underline inline-flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <Copy className="w-3 h-3" />
-                                    <span>{isFr ? 'Copier' : 'Copy'}</span>
-                                  </button>
+                                {copiedOppId === opp.id ? (
+                                  <CheckCheck className="w-3 h-3 text-emerald-600" />
+                                ) : (
+                                  <Copy className="w-3 h-3" />
                                 )}
-                              </div>
-                              <pre className="p-3 bg-jf-ice border border-jf-border rounded-lg whitespace-pre-wrap font-sans text-xs text-slate-700 max-h-56 overflow-y-auto">
-                                {opp.coverLetterPreview ||
-                                  (isFr
-                                    ? 'Cliquez sur « Postuler » pour générer votre dossier complet.'
-                                    : 'Click "Apply" to prepare your full application.')}
-                              </pre>
-                            </div>
-
-                            <div className="space-y-2">
-                              <div className="font-semibold text-jf-navy">
-                                {isFr ? 'Adaptation CV & Journal de vérification' : 'CV Note & Audit Trail'}
-                              </div>
-                              {opp.tailoredCvNote && (
-                                <p className="p-2.5 bg-jf-ice border border-jf-border rounded-lg text-slate-700">
-                                  {opp.tailoredCvNote}
-                                </p>
-                              )}
-                              {opp.description && (
-                                <p className="text-slate-600 line-clamp-4">{opp.description}</p>
-                              )}
-                              {opp.events.length > 0 && (
-                                <ul className="space-y-1 text-[11px] text-slate-500">
-                                  {opp.events.slice(-5).map((ev, idx) => (
-                                    <li key={`${opp.id}_ev_${idx}`} className="font-mono">
-                                      {ev.at.slice(0, 16).replace('T', ' ')} · [{ev.status}] {ev.note}
-                                    </li>
-                                  ))}
-                                </ul>
-                              )}
-                            </div>
+                                <span>
+                                  {copiedOppId === opp.id
+                                    ? isFr
+                                      ? 'Copiée'
+                                      : 'Copied'
+                                    : isFr
+                                      ? 'Copier'
+                                      : 'Copy'}
+                                </span>
+                              </button>
+                            )}
                           </div>
+                          <pre className="p-3 bg-jf-ice border border-jf-border rounded-lg whitespace-pre-wrap font-sans text-xs text-slate-700 max-h-52 overflow-y-auto">
+                            {opp.coverLetterPreview ||
+                              (isFr
+                                ? 'Cliquez sur « Postuler » pour préparer votre candidature.'
+                                : 'Click "Apply" to prepare your application.')}
+                          </pre>
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
 
-          {/* Recent Dual-Engine Execution Runs */}
+                        <div className="space-y-2">
+                          <div className="font-semibold text-jf-navy">
+                            {isFr ? 'Détails et historique' : 'Details & timeline'}
+                          </div>
+                          {opp.description && (
+                            <p className="text-slate-600 leading-relaxed line-clamp-4">{opp.description}</p>
+                          )}
+                          {opp.events.length > 0 && (
+                            <ul className="space-y-1 text-[11px] text-slate-500">
+                              {opp.events.slice(-5).map((ev, idx) => (
+                                <li key={`${opp.id}_ev_${idx}`} className="tabular-nums">
+                                  {formatDateTime(ev.at, isFr)} · {ev.note}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Compact Search History for Selected Campaign */}
           {runs.length > 0 && (
-            <section className="bg-white border border-jf-border rounded-xl p-5 space-y-3">
+            <div className="pt-4 border-t border-jf-border space-y-2.5">
               <div className="flex items-center justify-between">
-                <h3 className="text-sm font-semibold text-jf-navy flex items-center gap-1.5">
-                  <Clock className="w-4 h-4 text-jf-blue" />
-                  <span>
-                    {isFr
-                      ? 'Historique des recherches'
-                      : 'Search History'}
-                  </span>
+                <h3 className="text-xs font-bold text-jf-navy inline-flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-jf-blue" />
+                  <span>{isFr ? 'Historique des recherches' : 'Search history'}</span>
                 </h3>
-                <span className="text-xs text-slate-500 tabular-nums">
-                  {runs.length} {isFr ? 'dernières recherches' : 'recent runs'}
+                <span className="text-[11px] text-slate-500 tabular-nums">
+                  {runs.length} {isFr ? 'dernière(s)' : 'recent'}
                 </span>
               </div>
-
               <div className="overflow-x-auto border border-jf-border rounded-lg">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-jf-ice border-b border-jf-border text-slate-600">
                       <th className="py-2 px-3 font-semibold">{isFr ? 'Date' : 'Date'}</th>
-                      <th className="py-2 px-3 font-semibold">{isFr ? 'Type' : 'Type'}</th>
-                      <th className="py-2 px-3 font-semibold">{isFr ? 'Offres publiées' : 'Published Jobs'}</th>
-                      <th className="py-2 px-3 font-semibold">{isFr ? 'Pages carrières' : 'Career Pages'}</th>
+                      <th className="py-2 px-3 font-semibold">{isFr ? 'Offres publiées' : 'Published'}</th>
+                      <th className="py-2 px-3 font-semibold">{isFr ? 'Pages carrières' : 'Career pages'}</th>
                       <th className="py-2 px-3 font-semibold">{isFr ? 'Filtrées' : 'Filtered'}</th>
-                      <th className="py-2 px-3 font-semibold">{isFr ? 'Envoyées / Action' : 'Sent / Action'}</th>
+                      <th className="py-2 px-3 font-semibold">{isFr ? 'Envoyées' : 'Sent'}</th>
                       <th className="py-2 px-3 font-semibold">{isFr ? 'Statut' : 'Status'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-jf-border">
-                    {runs.map((run) => (
+                    {runs.slice(0, 6).map((run) => (
                       <tr key={run.id}>
-                        <td className="py-2 px-3 font-mono text-[11px] whitespace-nowrap">
-                          {run.startedAt.slice(0, 16).replace('T', ' ')}
+                        <td className="py-2 px-3 text-[11px] whitespace-nowrap tabular-nums">
+                          {formatDateTime(run.startedAt, isFr)}
                         </td>
-                        <td className="py-2 px-3 font-mono">{run.trigger}</td>
-                        <td className="py-2 px-3 tabular-nums">
-                          <span className="font-semibold text-jf-navy">{run.apiDiscoveredCount}</span>
-                          {run.apiProviders.length > 0 && (
-                            <span className="text-[11px] text-slate-500 block truncate max-w-[200px]">
-                              {run.apiProviders.join(', ')}
-                            </span>
-                          )}
+                        <td className="py-2 px-3 tabular-nums font-medium text-jf-navy">
+                          {run.apiDiscoveredCount}
                         </td>
-                        <td className="py-2 px-3 tabular-nums">
-                          <span className="font-semibold text-indigo-700">
-                            {run.hiddenDiscoveredCount}
-                          </span>
-                          {run.hiddenSources.length > 0 && (
-                            <span className="text-[11px] text-slate-500 block truncate max-w-[200px]">
-                              {run.hiddenSources.join(', ')}
-                            </span>
-                          )}
+                        <td className="py-2 px-3 tabular-nums font-medium text-jf-blue">
+                          {run.hiddenDiscoveredCount}
                         </td>
-                        <td className="py-2 px-3 font-mono tabular-nums">
-                          {run.duplicatesRemovedCount} / {run.excludedFilteredCount}
+                        <td className="py-2 px-3 tabular-nums text-slate-600">
+                          {run.duplicatesRemovedCount + run.excludedFilteredCount}
                         </td>
-                        <td className="py-2 px-3 font-mono tabular-nums">
-                          <span className="text-emerald-700 font-semibold">{run.sentCount}</span> /{' '}
-                          <span className="text-amber-700">{run.actionRequiredCount}</span>
+                        <td className="py-2 px-3 tabular-nums font-medium text-emerald-700">
+                          {run.sentCount}
                         </td>
-                        <td className="py-2 px-3">
-                          <span
-                            className={`inline-flex items-center gap-1 font-mono text-[11px] font-semibold ${
-                              run.status === 'completed'
-                                ? 'text-emerald-700'
-                                : run.status === 'partial'
-                                  ? 'text-amber-700'
-                                  : 'text-rose-700'
-                            }`}
-                          >
-                            {run.status === 'completed' && <CheckCircle2 className="w-3.5 h-3.5" />}
-                            {run.status}
-                          </span>
-                          {(run.engineAError || run.engineBError) && (
-                            <div className="text-[10px] text-amber-700 max-w-xs truncate">
-                              {run.engineAError || run.engineBError}
-                            </div>
-                          )}
+                        <td className="py-2 px-3 text-[11px] font-medium">
+                          {run.status === 'completed'
+                            ? isFr
+                              ? 'Terminée'
+                              : 'Completed'
+                            : run.status === 'partial'
+                              ? isFr
+                                ? 'Partielle'
+                                : 'Partial'
+                              : isFr
+                                ? 'Échec'
+                                : 'Failed'}
                         </td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </div>
-            </section>
+            </div>
           )}
-        </div>
+        </section>
       )}
     </div>
   );

@@ -1746,6 +1746,7 @@ export interface CampaignStatsSnapshot {
   preparedCount: number;
   pendingCount?: number;
   sentCount: number;
+  openedCount?: number;
   confirmedCount?: number;
   repliesReceived: number;
   interviewsCount?: number;
@@ -1756,29 +1757,49 @@ export interface CampaignStatsSnapshot {
   excludedFiltered: number;
 }
 
+export interface CampaignSearchProfileClient {
+  primaryRoles: string[];
+  expandedRoles: string[];
+  coreSkills: string[];
+  qualificationKeywords: string[];
+  targetLocations: string[];
+  workModes: string[];
+  contractTypes: string[];
+  summary: string;
+  analyzedAt: string;
+}
+
 export interface CampaignRecord {
   id: string;
   userId: string;
   name: string;
   status: CampaignStatus;
+  currentSituation?: string;
   professions: string[];
   jobTitles: string[];
   sectors: string[];
   skills: string[];
+  educationLevel?: string;
+  certifications?: string[];
   countries: string[];
   cities: string[];
+  mobility?: string;
   radiusKm: number;
   workModes: string[];
   contractTypes: string[];
   salaryMin: number;
   salaryMax: number;
+  salaryCurrency?: string;
   experienceLevel: string;
   languages: string[];
+  availability?: string;
+  workAuthorization?: string;
   essentialCriteria?: string[];
   visaSponsorshipRequired?: boolean;
   cvVersionId?: string;
   cvVersionName?: string;
   conversationSummary?: string;
+  searchProfile?: CampaignSearchProfileClient | null;
   targetCompanies: string[];
   excludedCompanies: string[];
   emailSignature: string;
@@ -1828,6 +1849,7 @@ export interface CampaignOpportunityRecord {
   coverLetterPreview: string;
   deliveryMethod: string;
   errorMessage: string;
+  openedAt?: string | null;
   events: CampaignOpportunityEvent[];
   discoveredAt: string;
   updatedAt: string;
@@ -1883,19 +1905,26 @@ export interface CompanyEstimateResponse {
 export interface CampaignPayloadInput {
   name: string;
   status?: CampaignStatus;
+  currentSituation?: string;
   professions?: string[];
   jobTitles?: string[];
   sectors?: string[];
   skills?: string[];
+  educationLevel?: string;
+  certifications?: string[];
   countries?: string[];
   cities?: string[];
+  mobility?: string;
   radiusKm?: number;
   workModes?: string[];
   contractTypes?: string[];
   salaryMin?: number;
   salaryMax?: number;
+  salaryCurrency?: string;
   experienceLevel?: string;
   languages?: string[];
+  availability?: string;
+  workAuthorization?: string;
   essentialCriteria?: string[];
   visaSponsorshipRequired?: boolean;
   cvVersionId?: string;
@@ -1907,6 +1936,65 @@ export interface CampaignPayloadInput {
   autoApplyEnabled?: boolean;
   consentGranted?: boolean;
   minMatchScore?: number;
+}
+
+export interface CampaignActivityLogEntry {
+  id: string;
+  userId: string;
+  campaignId: string;
+  campaignName: string;
+  eventType:
+    | 'campaign_created'
+    | 'campaign_updated'
+    | 'campaign_paused'
+    | 'campaign_resumed'
+    | 'campaign_deleted'
+    | 'search_started'
+    | 'search_completed'
+    | 'opportunities_discovered'
+    | 'application_sent'
+    | 'application_opened'
+    | 'application_status_updated'
+    | 'background_run_completed';
+  title: string;
+  description: string;
+  metadata: Record<string, any>;
+  createdAt: string;
+}
+
+export interface JobBoostBadge {
+  id: string;
+  titleFr: string;
+  titleEn: string;
+  descriptionFr: string;
+  descriptionEn: string;
+  unlocked: boolean;
+  current: number;
+  target: number;
+  unlockedAt: string | null;
+}
+
+export interface JobBoostDashboardResponse {
+  metrics: {
+    thisMonth: number;
+    thisMonthRuns: number;
+    thisMonthSent: number;
+    thisMonthDiscovered: number;
+    sent: number;
+    opened: number;
+    activeCampaigns: number;
+    totalCampaigns: number;
+    totalOpportunities: number;
+    repliesReceived: number;
+    interviewsCount: number;
+    offersCount: number;
+    monthKey: string;
+  };
+  badges: JobBoostBadge[];
+  activityLog: CampaignActivityLogEntry[];
+  campaigns: CampaignRecord[];
+  exclusions: UserExcludedCompanyRecord[];
+  entitlements: BillingEntitlements;
 }
 
 export interface CampaignAssistantQuestionClient {
@@ -1993,12 +2081,31 @@ export function postCampaignAssistantSynthesize(payload: {
   );
 }
 
+export function fetchJobBoostDashboard() {
+  return requestJson<JobBoostDashboardResponse>('GET', '/api/campaigns/dashboard');
+}
+
 export function fetchCampaigns() {
   return requestJson<{
     campaigns: CampaignRecord[];
     exclusions: UserExcludedCompanyRecord[];
     entitlements: BillingEntitlements;
   }>('GET', '/api/campaigns');
+}
+
+export function markCampaignOpportunityOpenedApi(
+  campaignId: string,
+  opportunityId: string,
+  note?: string
+) {
+  return requestJson<{
+    opportunity: CampaignOpportunityRecord;
+    campaign: CampaignRecord | null;
+  }>(
+    'POST',
+    `/api/campaigns/${encodeURIComponent(campaignId)}/opportunities/${encodeURIComponent(opportunityId)}/open`,
+    { note }
+  );
 }
 
 export function estimateCampaignCompanies(payload: {

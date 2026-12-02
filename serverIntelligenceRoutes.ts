@@ -28,6 +28,7 @@ import {
   getEngineDb,
   getEngineOverviewMetrics,
   getSubmissionAttachmentForActor,
+  getUserJobBoostDashboard,
   getUserWorkspaceData,
   type HrContactRecord,
   listAllActiveCareerJobs,
@@ -46,9 +47,12 @@ import {
   listRuntimeErrors,
   listSignals,
   listUserApplicationSubmissions,
+  listUserCampaignActivityLogs,
   listUserCampaigns,
   listUserExcludedCompanies,
   listUserNotifications,
+  logCampaignActivity,
+  markCampaignOpportunityOpened,
   markNotificationRead,
   mergeCompanies,
   type NotificationRecord,
@@ -79,7 +83,10 @@ import {
   getUserEntitlements,
   requirePremiumPlan,
 } from './serverBillingEngine.ts';
-import { runDualEngineCampaignCycle } from './serverCampaignEngine.ts';
+import {
+  analyzeCampaignSearchProfile,
+  runDualEngineCampaignCycle,
+} from './serverCampaignEngine.ts';
 import {
   processCampaignAssistantTurn,
   synthesizeCampaignSearchSheet,
@@ -2189,19 +2196,26 @@ export function createIntelligenceRouter() {
   const CampaignPayloadSchema = z.object({
     name: z.string().trim().min(2).max(160),
     status: z.enum(['draft', 'active', 'paused', 'completed']).optional(),
+    currentSituation: z.string().trim().max(120).optional().default(''),
     professions: z.array(z.string().trim().max(120)).max(20).optional().default([]),
     jobTitles: z.array(z.string().trim().max(120)).max(25).optional().default([]),
     sectors: z.array(z.string().trim().max(120)).max(30).optional().default([]),
     skills: z.array(z.string().trim().max(80)).max(40).optional().default([]),
+    educationLevel: z.string().trim().max(160).optional().default(''),
+    certifications: z.array(z.string().trim().max(120)).max(25).optional().default([]),
     countries: z.array(z.string().trim().max(80)).max(25).optional().default([]),
     cities: z.array(z.string().trim().max(80)).max(25).optional().default([]),
+    mobility: z.string().trim().max(120).optional().default(''),
     radiusKm: z.number().int().min(0).max(500).optional().default(50),
     workModes: z.array(z.string().trim().max(40)).max(10).optional().default([]),
     contractTypes: z.array(z.string().trim().max(40)).max(15).optional().default([]),
     salaryMin: z.number().min(0).max(5_000_000).optional().default(0),
     salaryMax: z.number().min(0).max(5_000_000).optional().default(0),
+    salaryCurrency: z.string().trim().max(12).optional().default('EUR'),
     experienceLevel: z.string().trim().max(80).optional().default(''),
     languages: z.array(z.string().trim().max(50)).max(15).optional().default([]),
+    availability: z.string().trim().max(100).optional().default(''),
+    workAuthorization: z.string().trim().max(140).optional().default(''),
     essentialCriteria: z.array(z.string().trim().max(50)).max(15).optional().default([]),
     visaSponsorshipRequired: z.boolean().optional().default(false),
     cvVersionId: z.string().trim().max(120).optional().default(''),
@@ -2215,7 +2229,41 @@ export function createIntelligenceRouter() {
     minMatchScore: z.number().int().min(40).max(95).optional().default(70),
   });
 
-  const CampaignUpdateSchema = CampaignPayloadSchema.partial();
+  const CampaignUpdateSchema = z.object({
+    name: z.string().trim().min(2).max(160).optional(),
+    status: z.enum(['draft', 'active', 'paused', 'completed']).optional(),
+    currentSituation: z.string().trim().max(120).optional(),
+    professions: z.array(z.string().trim().max(120)).max(20).optional(),
+    jobTitles: z.array(z.string().trim().max(120)).max(25).optional(),
+    sectors: z.array(z.string().trim().max(120)).max(30).optional(),
+    skills: z.array(z.string().trim().max(80)).max(40).optional(),
+    educationLevel: z.string().trim().max(160).optional(),
+    certifications: z.array(z.string().trim().max(120)).max(25).optional(),
+    countries: z.array(z.string().trim().max(80)).max(25).optional(),
+    cities: z.array(z.string().trim().max(80)).max(25).optional(),
+    mobility: z.string().trim().max(120).optional(),
+    radiusKm: z.number().int().min(0).max(500).optional(),
+    workModes: z.array(z.string().trim().max(40)).max(10).optional(),
+    contractTypes: z.array(z.string().trim().max(40)).max(15).optional(),
+    salaryMin: z.number().min(0).max(5_000_000).optional(),
+    salaryMax: z.number().min(0).max(5_000_000).optional(),
+    salaryCurrency: z.string().trim().max(12).optional(),
+    experienceLevel: z.string().trim().max(80).optional(),
+    languages: z.array(z.string().trim().max(50)).max(15).optional(),
+    availability: z.string().trim().max(100).optional(),
+    workAuthorization: z.string().trim().max(140).optional(),
+    essentialCriteria: z.array(z.string().trim().max(50)).max(15).optional(),
+    visaSponsorshipRequired: z.boolean().optional(),
+    cvVersionId: z.string().trim().max(120).optional(),
+    cvVersionName: z.string().trim().max(160).optional(),
+    conversationSummary: z.string().trim().max(1500).optional(),
+    targetCompanies: z.array(z.string().trim().max(120)).max(200).optional(),
+    excludedCompanies: z.array(z.string().trim().max(120)).max(200).optional(),
+    emailSignature: z.string().trim().max(1200).optional(),
+    autoApplyEnabled: z.boolean().optional(),
+    consentGranted: z.boolean().optional(),
+    minMatchScore: z.number().int().min(40).max(95).optional(),
+  });
 
   const EstimateCompaniesSchema = z.object({
     sectors: z.array(z.string().trim().max(120)).max(30).optional().default([]),
@@ -2315,6 +2363,28 @@ export function createIntelligenceRouter() {
     }
   );
 
+  router.get('/campaigns/dashboard', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
+    const uid = req.authUser!.uid;
+    const overview = getUserJobBoostDashboard(uid);
+    const campaigns = listUserCampaigns(uid);
+    const exclusions = listUserExcludedCompanies(uid);
+    const entitlements = getUserEntitlements(req.authUser);
+    res.json({
+      ...overview,
+      campaigns,
+      exclusions,
+      entitlements,
+    });
+  });
+
+  router.get('/campaigns/activity', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
+    const uid = req.authUser!.uid;
+    const campaignId = String(req.query.campaignId || '').trim();
+    const limit = Math.max(1, Math.min(100, Number(req.query.limit) || 40));
+    const activityLog = listUserCampaignActivityLogs(uid, campaignId, limit);
+    res.json({ activityLog });
+  });
+
   router.get('/campaigns', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
     const uid = req.authUser!.uid;
     const campaigns = listUserCampaigns(uid);
@@ -2412,10 +2482,30 @@ export function createIntelligenceRouter() {
       }
     }
 
+    const workspace = getUserWorkspaceData(uid);
+    const analyzedProfile = analyzeCampaignSearchProfile(data, workspace?.profile || {});
+
     const campaign = createCampaign({
       userId: uid,
       ...data,
+      searchProfile: analyzedProfile,
       autoApplyEnabled: Boolean(data.autoApplyEnabled && (entitlements.isPremium || entitlements.isAdmin)),
+    });
+
+    logCampaignActivity({
+      userId: uid,
+      campaignId: campaign.id,
+      campaignName: campaign.name,
+      eventType: 'campaign_created',
+      title: `Campagne créée — ${campaign.name}`,
+      description:
+        analyzedProfile.summary ||
+        `Critères enregistrés (${campaign.jobTitles.slice(0, 3).join(', ') || 'profil candidat'}).`,
+      metadata: {
+        status: campaign.status,
+        jobTitles: campaign.jobTitles,
+        countries: campaign.countries,
+      },
     });
 
     writeAuditLog({
@@ -2484,21 +2574,62 @@ export function createIntelligenceRouter() {
       }
     }
 
-    const updated = updateCampaign(campaignId, uid, parsed.data);
+    const workspace = getUserWorkspaceData(uid);
+    const mergedForProfile = { ...existing, ...parsed.data };
+    const analyzedProfile = analyzeCampaignSearchProfile(mergedForProfile, workspace?.profile || {});
+
+    const updated = updateCampaign(campaignId, uid, {
+      ...parsed.data,
+      searchProfile: analyzedProfile,
+    });
     if (!updated) {
       res.status(404).json({ error: 'Campagne introuvable.' });
       return;
     }
+
+    if (parsed.data.status && parsed.data.status !== existing.status) {
+      logCampaignActivity({
+        userId: uid,
+        campaignId: updated.id,
+        campaignName: updated.name,
+        eventType: parsed.data.status === 'paused' ? 'campaign_paused' : 'campaign_resumed',
+        title:
+          parsed.data.status === 'paused'
+            ? `Campagne mise en pause — ${updated.name}`
+            : `Campagne activée — ${updated.name}`,
+        description: `Statut changé de ${existing.status} à ${updated.status}.`,
+      });
+    } else {
+      logCampaignActivity({
+        userId: uid,
+        campaignId: updated.id,
+        campaignName: updated.name,
+        eventType: 'campaign_updated',
+        title: `Campagne mise à jour — ${updated.name}`,
+        description: analyzedProfile.summary || 'Critères de recherche actualisés.',
+      });
+    }
+
     res.json({ campaign: updated, exclusions: listUserExcludedCompanies(uid) });
   });
 
   router.delete('/campaigns/:id', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
     const campaignId = String(req.params.id || '').trim();
-    const deleted = deleteCampaign(campaignId, req.authUser!.uid);
+    const uid = req.authUser!.uid;
+    const existing = getCampaignById(campaignId);
+    const deleted = deleteCampaign(campaignId, uid);
     if (!deleted) {
       res.status(404).json({ error: 'Campagne introuvable.' });
       return;
     }
+    logCampaignActivity({
+      userId: uid,
+      campaignId,
+      campaignName: existing?.name || 'Campagne',
+      eventType: 'campaign_deleted',
+      title: `Campagne supprimée — ${existing?.name || campaignId}`,
+      description: 'La campagne et ses résultats associés ont été supprimés.',
+    });
     res.json({ deleted: true, id: campaignId });
   });
 
@@ -2571,10 +2702,11 @@ export function createIntelligenceRouter() {
         res.status(400).json({ error: 'Statut d’opportunité invalide.' });
         return;
       }
+      const uid = req.authUser!.uid;
       const updated = updateCampaignOpportunityStatus({
         campaignId,
         opportunityId,
-        userId: req.authUser!.uid,
+        userId: uid,
         status: parsed.data.status,
         note: parsed.data.note,
         submissionId: parsed.data.submissionId,
@@ -2584,6 +2716,54 @@ export function createIntelligenceRouter() {
         return;
       }
       const campaign = getCampaignById(campaignId);
+      const isSent = parsed.data.status === 'sent';
+      const isOpened = ['confirmed', 'reply_received', 'interview', 'offer'].includes(parsed.data.status);
+      logCampaignActivity({
+        userId: uid,
+        campaignId,
+        campaignName: campaign?.name || '',
+        eventType: isSent
+          ? 'application_sent'
+          : isOpened
+            ? 'application_opened'
+            : 'application_status_updated',
+        title: `${updated.roleTitle} — ${updated.companyName}`,
+        description: parsed.data.note || `Statut mis à jour : ${parsed.data.status}.`,
+        metadata: { opportunityId, status: parsed.data.status },
+      });
+      res.json({ opportunity: updated, campaign });
+    }
+  );
+
+  router.post(
+    '/campaigns/:id/opportunities/:oppId/open',
+    requireFirebaseAuth,
+    standardLimiter,
+    (req: AuthedRequest, res) => {
+      const campaignId = String(req.params.id || '').trim();
+      const opportunityId = String(req.params.oppId || '').trim();
+      const uid = req.authUser!.uid;
+      const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 300) : undefined;
+      const updated = markCampaignOpportunityOpened({
+        campaignId,
+        opportunityId,
+        userId: uid,
+        note,
+      });
+      if (!updated) {
+        res.status(404).json({ error: 'Opportunité introuvable.' });
+        return;
+      }
+      const campaign = getCampaignById(campaignId);
+      logCampaignActivity({
+        userId: uid,
+        campaignId,
+        campaignName: campaign?.name || '',
+        eventType: 'application_opened',
+        title: `Candidature ouverte — ${updated.roleTitle} (${updated.companyName})`,
+        description: note || 'Ouverture ou consultation de candidature enregistrée.',
+        metadata: { opportunityId, openedAt: updated.openedAt },
+      });
       res.json({ opportunity: updated, campaign });
     }
   );

@@ -20,7 +20,7 @@ import {
   getCompanyById,
   getDailyAiUsageSummary,
   isSourceEnabled,
-  listActiveAutomatedCampaigns,
+  listActiveCampaignsDueForBackgroundRefresh,
   listActiveCandidateSubscriptions,
   listAllActiveCareerJobs,
   listCompanies,
@@ -1261,20 +1261,25 @@ export async function runWorkerTick(maxJobs = 3): Promise<{
       }
     }
 
-    // 1B. Schedule active automated paid campaigns whose hourly interval has elapsed (offline execution)
-    const activeCampaigns = listActiveAutomatedCampaigns(30);
+    // 1B. Schedule active campaigns whose background interval has elapsed (offline execution without browser session)
+    const activeCampaigns = listActiveCampaignsDueForBackgroundRefresh(30);
     for (const cmp of activeCampaigns) {
       const sub = getBillingSubscription(cmp.userId);
       const isPaidPremium =
         sub && sub.planId === 'candidate_premium' && (sub.status === 'active' || sub.status === 'trialing');
-      if (!isPaidPremium) continue;
+      const authRecord = getAuthUserByUid(cmp.userId);
+      const email = sub?.email || authRecord?.email || '';
+      const isHourlyAuto = Boolean(isPaidPremium && cmp.autoApplyEnabled && cmp.consentGranted);
+      const intervalMs = isHourlyAuto ? 60 * 60_000 : 6 * 60 * 60_000;
       const lastMs = cmp.lastRunAt ? Date.parse(cmp.lastRunAt) : 0;
-      if (!lastMs || nowMs - lastMs >= 60 * 60_000) {
-        const hourKey = new Date(nowMs).toISOString().slice(0, 13);
+      if (!lastMs || nowMs - lastMs >= intervalMs) {
+        const bucketKey = isHourlyAuto
+          ? new Date(nowMs).toISOString().slice(0, 13)
+          : `${new Date(nowMs).toISOString().slice(0, 10)}_b${Math.floor(new Date(nowMs).getUTCHours() / 6)}`;
         const { deduplicated } = enqueueBackgroundJob({
           jobType: 'run_campaign_cycle',
-          dedupKey: `campaign_cycle_${cmp.id}_${hourKey}`,
-          payload: { campaignId: cmp.id, uid: cmp.userId, email: sub.email || '', trigger: 'worker' },
+          dedupKey: `campaign_cycle_${cmp.id}_${bucketKey}`,
+          payload: { campaignId: cmp.id, uid: cmp.userId, email, trigger: 'worker' },
           createdBy: 'scheduler',
         });
         if (!deduplicated) scheduledRecurring++;
@@ -1441,20 +1446,26 @@ export async function runCronBatch(options?: {
       }
     }
 
-    // 2C. Schedule recurring dual-engine runs for active automated paid campaigns (runs even while user is offline)
-    const activeCampaigns = listActiveAutomatedCampaigns(40);
+    // 2C. Schedule recurring runs for active campaigns (runs offline even when user closes JOBFOUNDS)
+    const activeCampaigns = listActiveCampaignsDueForBackgroundRefresh(40);
     for (const cmp of activeCampaigns) {
       const sub = getBillingSubscription(cmp.userId);
-      if (!sub || sub.planId !== 'candidate_premium' || (sub.status !== 'active' && sub.status !== 'trialing')) {
-        continue;
-      }
+      const isPaidPremium = Boolean(
+        sub && sub.planId === 'candidate_premium' && (sub.status === 'active' || sub.status === 'trialing')
+      );
+      const authRecord = getAuthUserByUid(cmp.userId);
+      const email = sub?.email || authRecord?.email || '';
+      const isHourlyAuto = Boolean(isPaidPremium && cmp.autoApplyEnabled && cmp.consentGranted);
+      const intervalMs = isHourlyAuto ? 60 * 60_000 : 6 * 60 * 60_000;
       const lastRunMs = cmp.lastRunAt ? Date.parse(cmp.lastRunAt) : 0;
-      if (!lastRunMs || nowMs - lastRunMs >= 60 * 60_000) {
-        const hourKey = new Date(nowMs).toISOString().slice(0, 13);
+      if (!lastRunMs || nowMs - lastRunMs >= intervalMs) {
+        const bucketKey = isHourlyAuto
+          ? new Date(nowMs).toISOString().slice(0, 13)
+          : `${new Date(nowMs).toISOString().slice(0, 10)}_b${Math.floor(new Date(nowMs).getUTCHours() / 6)}`;
         const { deduplicated } = enqueueBackgroundJob({
           jobType: 'run_campaign_cycle',
-          dedupKey: `campaign_cycle_${cmp.id}_${hourKey}`,
-          payload: { campaignId: cmp.id, uid: cmp.userId, email: sub.email || '', trigger: 'cron' },
+          dedupKey: `campaign_cycle_${cmp.id}_${bucketKey}`,
+          payload: { campaignId: cmp.id, uid: cmp.userId, email, trigger: 'cron' },
           createdBy: options?.trigger || 'hostinger_cron',
         });
         if (!deduplicated) scheduledRecurring++;
