@@ -233,15 +233,54 @@ export interface CvEducation {
   degree: string;
   institution: string;
   year: string;
+  location?: string;
 }
 
-export type CvTemplateId = 'standard' | 'executive' | 'structured' | 'international';
+export interface CvCertification {
+  id: string;
+  name: string;
+  issuer: string;
+  year: string;
+}
+
+export interface CvProject {
+  id: string;
+  name: string;
+  role?: string;
+  period?: string;
+  description: string;
+  link?: string;
+}
+
+export type CvTemplateId =
+  | 'classic'
+  | 'modern'
+  | 'minimalist'
+  | 'executive'
+  | 'tech'
+  | 'engineer'
+  | 'finance'
+  | 'marketing'
+  | 'sales'
+  | 'academic'
+  | 'student'
+  | 'international'
+  | 'creative'
+  // Legacy aliases preserved for backward compatibility
+  | 'standard'
+  | 'structured';
+
+export type CvFontFamily = 'sans' | 'serif' | 'mono';
+export type CvLayoutMode = 'single' | 'sidebar' | 'split';
 
 export interface CvDocument {
   id: string;
   versionName: string;
   updatedAt: string;
   template: CvTemplateId;
+  accentColor?: string;
+  fontFamily?: CvFontFamily;
+  layout?: CvLayoutMode;
   fullName: string;
   headline: string;
   email: string;
@@ -252,7 +291,11 @@ export interface CvDocument {
   experiences: CvExperience[];
   education: CvEducation[];
   skills: string[];
+  softSkills?: string[];
   languages: string[];
+  certifications?: CvCertification[];
+  projects?: CvProject[];
+  otherInfo?: string;
 }
 
 export interface AtsReport {

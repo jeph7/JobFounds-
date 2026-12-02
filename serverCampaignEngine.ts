@@ -1,12 +1,14 @@
 import { GoogleGenAI } from '@google/genai';
 import {
   type CampaignEngineSource,
+  type CampaignMatchTier,
   type CampaignOpportunityRecord,
   type CampaignOpportunityStatus,
   type CampaignRecord,
   type CampaignRunRecord,
   type CampaignStatsSnapshot,
   buildExcludedCompanyMatcher,
+  classifyMatchTier,
   computeOpportunityDedupHash,
   createCampaignRun,
   createNotification,
@@ -117,47 +119,200 @@ function stripAccents(str: string): string {
     .toLowerCase();
 }
 
-function scoreOpportunityForCampaign(
+const ROLE_STOPWORDS = new Set([
+  'and', 'the', 'for', 'with', 'des', 'les', 'une', 'pour', 'avec', 'dans', 'par', 'sur',
+  'senior', 'junior', 'lead', 'staff', 'principal', 'mid', 'level', 'head', 'chief', 'associate',
+  'de', 'du', 'la', 'le', 'et', 'ou', 'en', 'au', 'aux', 'h/f', 'f/h', 'm/f',
+]);
+
+function normalizeLangKey(lang: string): string {
+  const low = stripAccents(lang);
+  if (/^(fr|french|francais)/.test(low)) return 'fr';
+  if (/^(en|english|anglais)/.test(low)) return 'en';
+  if (/^(es|spanish|espagnol)/.test(low)) return 'es';
+  if (/^(de|german|allemand)/.test(low)) return 'de';
+  if (/^(pt|portuguese|portugais)/.test(low)) return 'pt';
+  if (/^(ar|arabic|arabe)/.test(low)) return 'ar';
+  if (/^(nl|dutch|neerlandais)/.test(low)) return 'nl';
+  if (/^(it|italian|italien)/.test(low)) return 'it';
+  return low.slice(0, 4);
+}
+
+function normalizeCountryAliases(country: string): string[] {
+  const c = stripAccents(country).trim();
+  if (!c) return [];
+  if (/(france|french)/.test(c)) return ['france', 'paris', 'lyon', 'marseille', 'bordeaux', 'lille', 'toulouse', 'nantes'];
+  if (/(united states|usa|etats-unis|etats unis|^us$)/.test(c)) return ['united states', 'usa', 'us', 'new york', 'san francisco', 'austin', 'seattle', 'california'];
+  if (/(united kingdom|royaume-uni|royaume uni|^uk$|england)/.test(c)) return ['united kingdom', 'uk', 'london', 'manchester', 'england'];
+  if (/(germany|allemagne|deutschland)/.test(c)) return ['germany', 'deutschland', 'berlin', 'munich', 'frankfurt', 'hamburg'];
+  if (/(switzerland|suisse|schweiz)/.test(c)) return ['switzerland', 'suisse', 'geneva', 'geneve', 'zurich', 'lausanne'];
+  if (/(belgium|belgique)/.test(c)) return ['belgium', 'belgique', 'brussels', 'bruxelles', 'antwerp'];
+  if (/(canada)/.test(c)) return ['canada', 'montreal', 'toronto', 'vancouver', 'quebec', 'ottawa'];
+  if (/(spain|espagne|espana)/.test(c)) return ['spain', 'espagne', 'madrid', 'barcelona'];
+  if (/(netherlands|pays-bas|holland)/.test(c)) return ['netherlands', 'amsterdam', 'rotterdam'];
+  return [c];
+}
+
+export function scoreOpportunityForCampaign(
   campaign: CampaignRecord,
   profile: Record<string, any>,
   opp: DiscoveredCampaignCandidate
-): { score: number; matchedSkills: string[]; matchedCriteria: string[] } {
+): {
+  score: number;
+  matchTier: CampaignMatchTier;
+  matchedSkills: string[];
+  matchedCriteria: string[];
+  matchReasons: string[];
+  dealbreakerFailed: boolean;
+} {
+  const titleLow = stripAccents(opp.roleTitle);
+  const descLow = stripAccents(opp.description);
   const text = stripAccents(
     `${opp.roleTitle} ${opp.companyName} ${opp.description} ${opp.skills.join(' ')} ${opp.location} ${opp.country}`
   );
   const matchedCriteria: string[] = [];
+  const matchReasons: string[] = [];
 
-  // 1. Role / Profession match (30%)
-  const roleTerms = [...campaign.jobTitles, ...campaign.professions]
-    .flatMap((t) => stripAccents(t).split(/[^a-z0-9+#]+/))
-    .filter((w) => w.length >= 3);
-  const titleText = stripAccents(`${opp.roleTitle} ${opp.description}`);
-  const roleHits = Array.from(new Set(roleTerms)).filter((w) => titleText.includes(w));
-  const roleScore =
-    roleTerms.length === 0
-      ? 72
-      : roleHits.length > 0
-        ? Math.min(100, 55 + roleHits.length * 16)
-        : 32;
-  if (roleHits.length > 0) matchedCriteria.push(`Rôle (${roleHits.slice(0, 3).join(', ')})`);
+  // 1. Role / Profession precision match (32%)
+  const targetPhrases = [...campaign.jobTitles, ...campaign.professions]
+    .map((t) => stripAccents(t).trim())
+    .filter((t) => t.length >= 3);
+  const roleTerms = Array.from(
+    new Set(
+      targetPhrases
+        .flatMap((t) => t.split(/[^a-z0-9+#]+/))
+        .filter((w) => w.length >= 3 && !ROLE_STOPWORDS.has(w))
+    )
+  );
+  const exactPhraseHit = targetPhrases.some((ph) => titleLow.includes(ph));
+  const titleWordHits = roleTerms.filter((w) => titleLow.includes(w));
+  const descWordHits = roleTerms.filter((w) => !titleWordHits.includes(w) && descLow.includes(w));
 
-  // 2. Skills match (25%)
+  let roleScore = 72;
+  if (roleTerms.length > 0) {
+    if (exactPhraseHit) {
+      roleScore = 100;
+    } else if (titleWordHits.length >= 2) {
+      roleScore = Math.min(98, 78 + titleWordHits.length * 8);
+    } else if (titleWordHits.length === 1) {
+      roleScore = Math.min(88, 66 + descWordHits.length * 8);
+    } else if (descWordHits.length >= 2) {
+      roleScore = 54;
+    } else {
+      roleScore = 12;
+    }
+  }
+  if (exactPhraseHit) {
+    matchedCriteria.push(`Intitulé exact (${opp.roleTitle})`);
+    matchReasons.push(`Poste directement aligné : ${opp.roleTitle}`);
+  } else if (titleWordHits.length > 0) {
+    matchedCriteria.push(`Rôle (${titleWordHits.slice(0, 3).join(', ')})`);
+    matchReasons.push(`Correspondance métier : ${titleWordHits.slice(0, 3).join(', ')}`);
+  }
+
+  // 2. Skills match (24%)
   const allSkills = Array.from(
-    new Set([
-      ...campaign.skills,
-      ...(Array.isArray(profile.skills) ? profile.skills : []),
-    ].map((s) => stripAccents(String(s || ''))).filter((s) => s.length >= 2))
+    new Set(
+      [
+        ...campaign.skills,
+        ...(Array.isArray(profile.skills) ? profile.skills : []),
+      ]
+        .map((s) => stripAccents(String(s || '')).trim())
+        .filter((s) => s.length >= 2)
+    )
   );
   const matchedSkills = allSkills.filter((sk) => text.includes(sk));
-  const skillsScore =
-    allSkills.length === 0
-      ? 70
-      : matchedSkills.length > 0
-        ? Math.min(100, 48 + matchedSkills.length * 14)
-        : 38;
-  if (matchedSkills.length > 0) matchedCriteria.push(`Compétences (${matchedSkills.slice(0, 4).join(', ')})`);
+  let skillsScore = 70;
+  if (allSkills.length > 0) {
+    const ratio = matchedSkills.length / Math.min(allSkills.length, 6);
+    skillsScore =
+      matchedSkills.length > 0 ? Math.min(100, Math.round(52 + ratio * 48)) : 22;
+  }
+  if (matchedSkills.length > 0) {
+    matchedCriteria.push(`Compétences (${matchedSkills.slice(0, 4).join(', ')})`);
+    matchReasons.push(`Compétences confirmées : ${matchedSkills.slice(0, 5).join(', ')}`);
+  }
 
-  // 3. Sector & Target Company bonus (15%)
+  // 3. Geography & Work Mode (18%)
+  const cleanCountries = campaign.countries
+    .map(stripAccents)
+    .filter((c) => Boolean(c) && !/(international|worldwide|tous pays|anywhere)/.test(c));
+  const cleanCities = campaign.cities.map(stripAccents).filter(Boolean);
+  const cleanModes = campaign.workModes.map(stripAccents).filter(Boolean);
+  const oppGeo = stripAccents(`${opp.country} ${opp.location}`);
+  const oppMode = stripAccents(opp.workMode);
+
+  const isWorldwideOffer = /(worldwide|international|anywhere|global|emea|europe)/.test(oppGeo);
+  const countryMatch =
+    cleanCountries.length === 0 ||
+    isWorldwideOffer ||
+    cleanCountries.some((c) => {
+      const aliases = normalizeCountryAliases(c);
+      return aliases.some((a) => oppGeo.includes(a)) || c.includes(oppGeo);
+    });
+  const cityMatch = cleanCities.length > 0 && cleanCities.some((c) => oppGeo.includes(c));
+  const modeMatch =
+    cleanModes.length === 0 ||
+    cleanModes.some((m) => oppMode.includes(m) || (m === 'remote' && oppGeo.includes('remote')));
+
+  let geoModeScore = 65;
+  if (cityMatch && modeMatch) geoModeScore = 100;
+  else if (countryMatch && modeMatch) geoModeScore = 96;
+  else if (oppMode === 'remote' && (cleanModes.length === 0 || cleanModes.includes('remote'))) geoModeScore = 92;
+  else if (countryMatch) geoModeScore = 74;
+  else geoModeScore = 24;
+
+  if (countryMatch && modeMatch) {
+    matchedCriteria.push('Zone & mode alignés');
+    matchReasons.push(`Localisation & mode compatibles (${opp.location || opp.country} · ${opp.workMode})`);
+  } else if (countryMatch) {
+    matchedCriteria.push('Zone géographique');
+  }
+
+  // 4. Experience, Languages & Visa alignment (14%)
+  const expLow = stripAccents(campaign.experienceLevel || '');
+  const isCandJunior = /(debutant|entry|moins de 2|junior|< 2)/.test(expLow);
+  const isCandSenior = /(5 a 10|plus de 10|senior|lead|staff|executive|direct)/.test(expLow);
+  const oppSenior = /\b(senior|staff|principal|lead|director|vp|head of|architect)\b/.test(titleLow);
+  const oppJunior = /\b(junior|intern|stage|graduate|entry|apprenti)\b/.test(titleLow);
+  let expScore = 88;
+  let expMismatch = false;
+  if (isCandJunior && oppSenior) {
+    expScore = 40;
+    expMismatch = true;
+  } else if (isCandSenior && oppJunior) {
+    expScore = 55;
+  } else if ((isCandSenior && oppSenior) || (isCandJunior && oppJunior)) {
+    expScore = 98;
+  }
+
+  const candLangs = new Set((campaign.languages || []).map(normalizeLangKey).filter(Boolean));
+  const oppLangs = (opp.languages || []).map(normalizeLangKey).filter(Boolean);
+  let langMatch = true;
+  let langScore = 88;
+  if (candLangs.size > 0 && oppLangs.length > 0) {
+    langMatch = oppLangs.some((ol) => candLangs.has(ol));
+    langScore = langMatch ? 98 : 35;
+  }
+
+  let visaOk = true;
+  let visaScore = 90;
+  if (campaign.visaSponsorshipRequired) {
+    const explicitNoVisa = /(no visa|no sponsorship|without sponsorship|us citizens only|must be authorized without sponsorship)/.test(descLow);
+    const explicitYesVisa = /(visa sponsor|relocation|work permit|international candidates|worldwide|remote)/.test(`${descLow} ${oppGeo} ${oppMode}`);
+    if (explicitNoVisa) {
+      visaOk = false;
+      visaScore = 15;
+    } else if (explicitYesVisa) {
+      visaScore = 98;
+      matchReasons.push('Compatible mobilité / international');
+    } else {
+      visaScore = 72;
+    }
+  }
+  const fitScore = Math.round(expScore * 0.4 + langScore * 0.35 + visaScore * 0.25);
+
+  // 5. Sector, Target Company, Contract, Salary & Verification Reliability (12%)
   const targetCompanies = campaign.targetCompanies.map(normalizeCanonicalName).filter(Boolean);
   const oppCompNorm = normalizeCanonicalName(opp.companyName);
   const isTargetCompany =
@@ -169,35 +324,11 @@ function scoreOpportunityForCampaign(
       const words = stripAccents(sec).split(/[^a-z0-9]+/).filter((w) => w.length >= 3);
       return words.some((w) => text.includes(w));
     });
-  const sectorCompanyScore = isTargetCompany ? 100 : sectorHit ? 84 : 52;
-  if (isTargetCompany) matchedCriteria.push('Entreprise ciblée');
-  else if (sectorHit && campaign.sectors.length > 0) matchedCriteria.push('Secteur aligné');
+  if (isTargetCompany) {
+    matchedCriteria.push('Entreprise ciblée');
+    matchReasons.push(`Entreprise prioritaire ciblée : ${opp.companyName}`);
+  }
 
-  // 4. Geography & Work Mode (15%)
-  const cleanCountries = campaign.countries.map(stripAccents).filter(Boolean);
-  const cleanCities = campaign.cities.map(stripAccents).filter(Boolean);
-  const cleanModes = campaign.workModes.map(stripAccents).filter(Boolean);
-  const oppGeo = stripAccents(`${opp.country} ${opp.location}`);
-  const oppMode = stripAccents(opp.workMode);
-
-  const countryMatch =
-    cleanCountries.length === 0 ||
-    oppGeo.includes('worldwide') ||
-    oppGeo.includes('international') ||
-    oppGeo.includes('anywhere') ||
-    cleanCountries.some((c) => oppGeo.includes(c) || c.includes(oppGeo));
-  const cityMatch = cleanCities.length > 0 && cleanCities.some((c) => oppGeo.includes(c));
-  const modeMatch = cleanModes.length === 0 || cleanModes.some((m) => oppMode.includes(m));
-
-  let geoModeScore = 65;
-  if (cityMatch && modeMatch) geoModeScore = 100;
-  else if (countryMatch && modeMatch) geoModeScore = 94;
-  else if (oppMode === 'remote' && (cleanModes.length === 0 || cleanModes.includes('remote'))) geoModeScore = 90;
-  else if (countryMatch) geoModeScore = 76;
-  else geoModeScore = 36;
-  if (countryMatch || cityMatch) matchedCriteria.push('Zone géographique');
-
-  // 5. Contract, Salary & Verification Reliability (15%)
   const cleanContracts = campaign.contractTypes.map(stripAccents).filter(Boolean);
   const contractMatch =
     cleanContracts.length === 0 ||
@@ -208,26 +339,73 @@ function scoreOpportunityForCampaign(
   }
   const verScore =
     opp.verificationStatus === 'Verified'
-      ? 96
+      ? 98
       : opp.verificationStatus === 'Partially Verified'
-        ? 80
+        ? 82
         : 45;
   const metaScore = Math.round(
-    (contractMatch ? 92 : 60) * 0.4 + (salaryOk ? 90 : 40) * 0.25 + verScore * 0.35
+    (isTargetCompany ? 100 : sectorHit ? 88 : 60) * 0.25 +
+      (contractMatch ? 95 : 55) * 0.25 +
+      (salaryOk ? 92 : 35) * 0.2 +
+      verScore * 0.3
   );
 
-  const total = Math.round(
-    roleScore * 0.3 +
-      skillsScore * 0.25 +
-      sectorCompanyScore * 0.15 +
-      geoModeScore * 0.15 +
-      metaScore * 0.15
+  let total = Math.round(
+    roleScore * 0.32 +
+      skillsScore * 0.24 +
+      geoModeScore * 0.18 +
+      fitScore * 0.14 +
+      metaScore * 0.12
   );
+
+  // HARD DOMAIN GUARDRAIL: Never score unrelated professions >= 70%
+  if (roleTerms.length > 0 && !exactPhraseHit && titleWordHits.length === 0 && matchedSkills.length < 2) {
+    total = Math.min(total, 42);
+    matchReasons.push('Hors domaine cible (aucune correspondance directe avec le métier)');
+  }
+
+  // ESSENTIAL CRITERIA (DEALBREAKERS): Unmet essentials strictly cap score below 70%
+  const essentials = new Set((campaign.essentialCriteria || []).map((e) => stripAccents(e)));
+  const failedEssentials: string[] = [];
+  if (essentials.has('country') && cleanCountries.length > 0 && !countryMatch) {
+    failedEssentials.push('Zone géographique');
+  }
+  if ((essentials.has('workmode') || essentials.has('work_mode')) && cleanModes.length > 0 && !modeMatch) {
+    failedEssentials.push('Mode de travail');
+  }
+  if (essentials.has('language') && !langMatch) {
+    failedEssentials.push('Langue requise');
+  }
+  if ((essentials.has('visa') || campaign.visaSponsorshipRequired) && !visaOk) {
+    failedEssentials.push('Parrainage visa');
+  }
+  if (essentials.has('contract') && !contractMatch) {
+    failedEssentials.push('Type de contrat');
+  }
+  if (essentials.has('salary') && !salaryOk) {
+    failedEssentials.push('Salaire minimum');
+  }
+  if (essentials.has('experience') && expMismatch) {
+    failedEssentials.push('Niveau d’expérience');
+  }
+
+  let dealbreakerFailed = false;
+  if (failedEssentials.length > 0) {
+    dealbreakerFailed = true;
+    total = Math.min(total, 58);
+    matchReasons.push(`Critère essentiel non respecté : ${failedEssentials.join(', ')}`);
+  }
+
+  const finalScore = Math.min(99, Math.max(12, total));
+  const matchTier = classifyMatchTier(finalScore);
 
   return {
-    score: Math.min(99, Math.max(15, total)),
+    score: finalScore,
+    matchTier,
     matchedSkills: matchedSkills.slice(0, 8),
     matchedCriteria,
+    matchReasons: matchReasons.slice(0, 6),
+    dealbreakerFailed,
   };
 }
 
@@ -271,7 +449,8 @@ function buildCampaignCoverLetter(params: {
 
 /**
  * ENGINE A — API & Direct Employer Job Discovery
- * Queries all configured external job APIs + RSS feeds + open JOBFOUNDS direct employer postings.
+ * Queries up to 3 confirmed target job titles across all configured job APIs + RSS feeds in parallel,
+ * plus open JOBFOUNDS direct employer postings. Never runs a blind empty-query fallback that pulls unrelated professions.
  */
 async function runEngineAApiDiscovery(params: {
   campaign: CampaignRecord;
@@ -314,34 +493,45 @@ async function runEngineAApiDiscovery(params: {
     });
   }
 
-  // 1B. Aggregated Public & Configured External APIs (Arbeitnow, Remotive, The Muse, Jobicy, Himalayas,
-  // Working Nomads, RemoteOK, WeWorkRemotely RSS, ReliefWeb, Adzuna, Jooble)
-  const primaryQuery =
-    params.campaign.jobTitles[0] || params.campaign.professions[0] || params.campaign.skills[0] || '';
+  // 1B. Multi-title targeted queries across all public & configured External APIs
+  const targetQueries = Array.from(
+    new Set(
+      [...params.campaign.jobTitles, ...params.campaign.professions]
+        .map((q) => String(q || '').trim())
+        .filter((q) => q.length >= 2)
+    )
+  ).slice(0, 3);
+  if (targetQueries.length === 0 && params.campaign.skills[0]) {
+    targetQueries.push(params.campaign.skills[0]);
+  }
   const countryFilter = params.campaign.countries.join(',');
 
-  const feedRes = await fetchAggregatedLiveJobFeeds({
-    query: primaryQuery,
-    country: countryFilter,
-    excludedCompanies: params.excludedList,
-  });
+  const settledFeeds = await Promise.allSettled(
+    (targetQueries.length > 0 ? targetQueries : ['']).map((q) =>
+      fetchAggregatedLiveJobFeeds({
+        query: q,
+        country: countryFilter,
+        excludedCompanies: params.excludedList,
+      })
+    )
+  );
 
-  // If the first specific title returns very few results, also query broader feed without strict title query
-  let feedJobs = feedRes.jobs;
-  let activeProviders = [...feedRes.activeProviders];
+  const feedJobs: any[] = [];
+  const seenIds = new Set<string>();
+  const activeProvidersSet = new Set<string>();
   if (directJobs.length > 0) {
-    activeProviders.unshift('JOBFOUNDS Direct Employers');
+    activeProvidersSet.add('JOBFOUNDS Direct Employers');
   }
-  if (feedJobs.length < 8 && primaryQuery) {
-    const broader = await fetchAggregatedLiveJobFeeds({
-      country: countryFilter,
-      excludedCompanies: params.excludedList,
-    });
-    const seenIds = new Set(feedJobs.map((j) => j.id));
-    for (const j of broader.jobs) {
-      if (!seenIds.has(j.id)) feedJobs.push(j);
+
+  for (const res of settledFeeds) {
+    if (res.status !== 'fulfilled') continue;
+    for (const p of res.value.activeProviders) activeProvidersSet.add(p);
+    for (const j of res.value.jobs) {
+      if (!seenIds.has(j.id)) {
+        seenIds.add(j.id);
+        feedJobs.push(j);
+      }
     }
-    activeProviders = Array.from(new Set([...activeProviders, ...broader.activeProviders]));
   }
 
   for (const fj of feedJobs) {
@@ -374,7 +564,7 @@ async function runEngineAApiDiscovery(params: {
 
   return {
     offers,
-    activeProviders: Array.from(new Set(activeProviders)),
+    activeProviders: Array.from(activeProvidersSet),
     excludedCount,
   };
 }
@@ -702,9 +892,13 @@ export async function runDualEngineCampaignCycle(params: {
   const isExcluded = buildExcludedCompanyMatcher(params.authUser.uid, campaign.excludedCompanies);
   const workspace = getUserWorkspaceData(params.authUser.uid);
   const profile = workspace?.profile || {};
-  const primaryCv = Array.isArray(workspace?.cvs) && workspace.cvs.length > 0 ? workspace.cvs[0] : null;
+  const userCvs = Array.isArray(workspace?.cvs) ? workspace.cvs : [];
+  const selectedCv =
+    (campaign.cvVersionId ? userCvs.find((c: any) => c?.id === campaign.cvVersionId) : null) ||
+    userCvs[0] ||
+    null;
   const candidateName = clampStr(
-    primaryCv?.fullName || profile.fullName || params.authUser.email || 'Candidat JOBFOUNDS',
+    selectedCv?.fullName || profile.fullName || params.authUser.email || 'Candidat JOBFOUNDS',
     120
   );
   const candidateEmail = params.authUser.email || '';
@@ -775,7 +969,11 @@ export async function runDualEngineCampaignCycle(params: {
     entitlements.isAdmin || !entitlements.quotas ? null : entitlements.quotas.remainingAuto;
   let autoQuotaUsedThisRun = 0;
 
-  const persistedOpps: CampaignOpportunityRecord[] = [];
+  // Deduplicate, score, and rank strictly by precision matchScore descending (95-100% -> 85-94% -> 70-84% -> deprioritized <70%)
+  const rankedCandidates: Array<{
+    opp: DiscoveredCampaignCandidate;
+    scored: ReturnType<typeof scoreOpportunityForCampaign>;
+  }> = [];
 
   for (const opp of merged) {
     if (!opp.officialUrl) continue;
@@ -794,13 +992,25 @@ export async function runDualEngineCampaignCycle(params: {
     const scored = scoreOpportunityForCampaign(campaign, profile, opp);
     seenCompanyNames.add(normalizeCanonicalName(opp.companyName));
     if (opp.verificationStatus !== 'Unverified') verifiedCount++;
+    rankedCandidates.push({ opp, scored });
+  }
 
-    // Keep top relevant opportunities (or all direct/target-company matches) so the dashboard stays crisp and accurate
-    const isMatched = scored.score >= campaign.minMatchScore;
+  rankedCandidates.sort((a, b) => b.scored.score - a.scored.score);
+
+  const persistedOpps: CampaignOpportunityRecord[] = [];
+  const effectiveMinScore = Math.max(40, campaign.minMatchScore || 70);
+
+  for (const { opp, scored } of rankedCandidates) {
+    const isMatched = scored.score >= effectiveMinScore && !scored.dealbreakerFailed;
     if (isMatched) matchedCount++;
-    if (!isMatched && persistedOpps.length >= 60) continue;
+    // Deprioritize low-relevance (<70%) offers cleanly: keep only a small tail if matched results are scarce
+    if (!isMatched && persistedOpps.length >= 25) continue;
 
-    let status: CampaignOpportunityStatus = opp.verificationStatus === 'Unverified' ? 'discovered' : 'verified';
+    let status: CampaignOpportunityStatus = isMatched
+      ? 'matched'
+      : opp.verificationStatus === 'Unverified'
+        ? 'discovered'
+        : 'verified';
     let submissionId = '';
     let coverLetterPreview = '';
     let tailoredCvNote = '';
@@ -808,7 +1018,7 @@ export async function runDualEngineCampaignCycle(params: {
     let errorMessage = '';
     let eventNote = `Découverte via ${
       opp.engineSource === 'hidden_discovery' ? 'Hidden Job Discovery' : opp.sourceName
-    } (compatibilité ${scored.score}%)`;
+    } (compatibilité ${scored.score}% · ${scored.matchTier})`;
 
     // Organically grow the verified real companies database when offers include official corporate/ATS domains
     if (opp.officialUrl && opp.verificationStatus !== 'Unverified' && persistedOpps.length < 30) {
@@ -821,8 +1031,6 @@ export async function runDualEngineCampaignCycle(params: {
         sourceName: opp.sourceName,
       });
     }
-
-    const primaryCv = Array.isArray(workspace?.cvs) && workspace.cvs.length > 0 ? workspace.cvs[0] : null;
 
     // Prepare tailored cover letter + CV alignment note for ALL matched opportunities (Free + Paid)
     if (isMatched && opp.verificationStatus !== 'Unverified') {
@@ -860,7 +1068,7 @@ export async function runDualEngineCampaignCycle(params: {
           candidateName,
           candidateEmail,
           profile,
-          cv: primaryCv,
+          cv: selectedCv,
           emailSignature: campaign.emailSignature,
           targetOffer: {
             companyName: opp.companyName,
@@ -954,6 +1162,8 @@ export async function runDualEngineCampaignCycle(params: {
       description: opp.description,
       skills: opp.skills,
       matchScore: scored.score,
+      matchTier: scored.matchTier,
+      matchReasons: scored.matchReasons,
       verificationStatus: opp.verificationStatus,
       status,
       submissionId,

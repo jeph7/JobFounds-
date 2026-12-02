@@ -761,6 +761,29 @@ export function listDeployEnvVarsView(): DeployEnvVarItem[] {
   });
 }
 
+let vaultEnvCache: { loadedAt: number; map: Record<string, string> } = {
+  loadedAt: 0,
+  map: {},
+};
+
+export function invalidateDeployVaultEnvCache(): void {
+  vaultEnvCache = { loadedAt: 0, map: {} };
+}
+
+export function getDeployVaultEnvValue(key: string): string {
+  const cleanKey = String(key || '').trim();
+  if (!cleanKey || !ENV_CATALOG_MAP.has(cleanKey)) return '';
+  if (Date.now() - vaultEnvCache.loadedAt > 15_000) {
+    try {
+      const { envMap } = loadDecryptedProductionEnvMap();
+      vaultEnvCache = { loadedAt: Date.now(), map: envMap };
+    } catch {
+      return '';
+    }
+  }
+  return (vaultEnvCache.map[cleanKey] || '').trim();
+}
+
 export function saveDeployEnvVars(entries: Array<{ key: string; value?: string; clear?: boolean }>): DeployEnvVarItem[] {
   ensureDefaultConfigAndEnv();
   const db = getEngineDb();
@@ -803,6 +826,7 @@ export function saveDeployEnvVars(entries: Array<{ key: string; value?: string; 
     }
   }
 
+  invalidateDeployVaultEnvCache();
   return listDeployEnvVarsView();
 }
 

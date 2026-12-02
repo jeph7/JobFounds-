@@ -271,6 +271,7 @@ async function requestJson<T>(
   const res = await fetch(url, {
     method,
     credentials: 'same-origin',
+    cache: method === 'GET' ? 'no-store' : undefined,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
@@ -362,13 +363,56 @@ export function verifyJobOffer(params: {
   return postJson<VerificationReport>('/api/jobs/verify', params);
 }
 
+export interface CvExtractionReportClient {
+  fileName: string;
+  detectedFormat: 'pdf' | 'docx' | 'doc' | 'txt';
+  sizeBytes: number;
+  extractedChars: number;
+  extractionMethod: 'gemini_pdf_multimodal' | 'gemini_structured' | 'deterministic_parser';
+  sectionsDetected: {
+    identity: boolean;
+    contact: boolean;
+    summary: boolean;
+    experiencesCount: number;
+    educationCount: number;
+    skillsCount: number;
+    softSkillsCount: number;
+    languagesCount: number;
+    certificationsCount: number;
+    projectsCount: number;
+    otherInfo: boolean;
+  };
+  warnings: string[];
+}
+
+export interface CvOfferMatchResult {
+  atsScore: number;
+  matchingSkills: string[];
+  missingSkills: string[];
+  importantAtsKeywords: string[];
+  relevantExperiences: Array<{ role: string; company: string; reason: string }>;
+  improvements: string[];
+  integrityNote: string;
+}
+
 export function importCvFile(params: {
   fileName: string;
   mimeType: string;
   base64Data: string;
   lang: Lang;
 }) {
-  return postJson<Partial<CvDocument>>('/api/cv/import-file', params);
+  return postJson<Partial<CvDocument> & { extractionReport?: CvExtractionReportClient }>(
+    '/api/cv/import-file',
+    params
+  );
+}
+
+export function analyzeCvOfferMatch(params: {
+  cvData: CvDocument;
+  offerText: string;
+  lang: Lang;
+}) {
+  return postJson<CvOfferMatchResult>('/api/cv/offer-match', params);
 }
 
 export function optimizeCv(params: {
@@ -1661,16 +1705,22 @@ export function subscribeNewsletter(email: string, lang: string, source = 'homep
 // =============================================================================
 export type CampaignStatus = 'draft' | 'active' | 'paused' | 'completed';
 export type CampaignEngineSource = 'api_discovery' | 'hidden_discovery' | 'employer_direct';
+export type CampaignMatchTier = 'excellent' | 'strong' | 'interesting' | 'low';
 export type CampaignOpportunityStatus =
   | 'discovered'
+  | 'analyzing'
   | 'verified'
+  | 'matched'
   | 'prepared'
+  | 'pending_apply'
   | 'sent'
+  | 'confirmed'
   | 'action_required'
   | 'reply_received'
   | 'interview'
   | 'offer'
   | 'rejected'
+  | 'expired'
   | 'failed'
   | 'excluded';
 
@@ -1684,8 +1734,13 @@ export interface CampaignStatsSnapshot {
   matchedOffers: number;
   companiesIdentified: number;
   preparedCount: number;
+  pendingCount?: number;
   sentCount: number;
+  confirmedCount?: number;
   repliesReceived: number;
+  interviewsCount?: number;
+  offersCount?: number;
+  responseRate?: number;
   actionRequiredCount: number;
   failedCount: number;
   excludedFiltered: number;
@@ -1709,6 +1764,11 @@ export interface CampaignRecord {
   salaryMax: number;
   experienceLevel: string;
   languages: string[];
+  essentialCriteria?: string[];
+  visaSponsorshipRequired?: boolean;
+  cvVersionId?: string;
+  cvVersionName?: string;
+  conversationSummary?: string;
   targetCompanies: string[];
   excludedCompanies: string[];
   emailSignature: string;
@@ -1748,6 +1808,8 @@ export interface CampaignOpportunityRecord {
   description: string;
   skills: string[];
   matchScore: number;
+  matchTier?: CampaignMatchTier;
+  matchReasons?: string[];
   verificationStatus: string;
   dedupHash: string;
   status: CampaignOpportunityStatus;
@@ -1824,12 +1886,53 @@ export interface CampaignPayloadInput {
   salaryMax?: number;
   experienceLevel?: string;
   languages?: string[];
+  essentialCriteria?: string[];
+  visaSponsorshipRequired?: boolean;
+  cvVersionId?: string;
+  cvVersionName?: string;
+  conversationSummary?: string;
   targetCompanies?: string[];
   excludedCompanies?: string[];
   emailSignature?: string;
   autoApplyEnabled?: boolean;
   consentGranted?: boolean;
   minMatchScore?: number;
+}
+
+export interface CampaignAssistantQuestionClient {
+  step: string;
+  stepNumber: number;
+  totalSteps: number;
+  assistantMessage: string;
+  helperText?: string;
+  inputMode: 'single_choice' | 'multi_choice' | 'text_and_chips' | 'salary_range' | 'summary_ready';
+  options: Array<{ value: string; label: string; recommended?: boolean }>;
+  allowCustomText: boolean;
+  allowSkip: boolean;
+  placeholder?: string;
+}
+
+export interface CampaignSearchSheetClient {
+  name: string;
+  professions: string[];
+  jobTitles: string[];
+  sectors: string[];
+  skills: string[];
+  countries: string[];
+  cities: string[];
+  workModes: string[];
+  contractTypes: string[];
+  salaryMin: number;
+  salaryMax: number;
+  experienceLevel: string;
+  languages: string[];
+  essentialCriteria: string[];
+  visaSponsorshipRequired: boolean;
+  excludedCompanies: string[];
+  minMatchScore: number;
+  cvVersionId: string;
+  cvVersionName: string;
+  conversationSummary: string;
 }
 
 export interface AdminCampaignsOverviewResponse {
@@ -1849,6 +1952,35 @@ export interface AdminCampaignsOverviewResponse {
   };
   campaigns: CampaignRecord[];
   recentRuns: CampaignRunRecord[];
+}
+
+export function postCampaignAssistantTurn(payload: {
+  state?: Record<string, any> | null;
+  answer?: {
+    text?: string;
+    selected?: string[];
+    salaryMin?: number;
+    salaryMax?: number;
+    skipped?: boolean;
+  } | null;
+  lang: 'fr' | 'en';
+}) {
+  return requestJson<{
+    state: Record<string, any>;
+    question: CampaignAssistantQuestionClient;
+    searchSheet: CampaignSearchSheetClient | null;
+  }>('POST', '/api/campaigns/assistant/turn', payload);
+}
+
+export function postCampaignAssistantSynthesize(payload: {
+  state: Record<string, any>;
+  lang: 'fr' | 'en';
+}) {
+  return requestJson<{ searchSheet: CampaignSearchSheetClient }>(
+    'POST',
+    '/api/campaigns/assistant/synthesize',
+    payload
+  );
 }
 
 export function fetchCampaigns() {

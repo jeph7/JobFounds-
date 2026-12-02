@@ -114,16 +114,24 @@ service cloud.firestore {
           'id', 'ownerId', 'versionName', 'template', 'fullName', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'ownerId', 'versionName', 'template', 'fullName', 'headline',
-          'email', 'phone', 'location', 'linkedin', 'summary',
-          'experiences', 'education', 'skills', 'languages', 'updatedDate',
+          'id', 'ownerId', 'versionName', 'template', 'accentColor', 'fontFamily', 'layout',
+          'fullName', 'headline', 'email', 'phone', 'location', 'linkedin', 'summary',
+          'experiences', 'education', 'skills', 'softSkills', 'languages',
+          'certifications', 'projects', 'otherInfo', 'updatedDate',
           'createdAt', 'updatedAt'
         ])
         && data.id == cvId
         && data.ownerId == userId
         && data.ownerId == request.auth.uid
         && data.versionName is string && data.versionName.size() >= 1 && data.versionName.size() <= 140
-        && data.template in ['executive', 'structured', 'international']
+        && data.template in [
+          'classic', 'modern', 'minimalist', 'executive', 'tech', 'engineer',
+          'finance', 'marketing', 'sales', 'academic', 'student', 'international',
+          'creative', 'standard', 'structured'
+        ]
+        && (!('accentColor' in data) || (data.accentColor is string && data.accentColor.size() <= 24))
+        && (!('fontFamily' in data) || data.fontFamily in ['sans', 'serif', 'mono'])
+        && (!('layout' in data) || data.layout in ['single', 'sidebar', 'split'])
         && data.fullName is string && data.fullName.size() <= 120
         && (!('headline' in data) || (data.headline is string && data.headline.size() <= 220))
         && (!('email' in data) || (data.email is string && data.email.size() <= 200))
@@ -134,7 +142,11 @@ service cloud.firestore {
         && (!('experiences' in data) || isBoundedMapList(data.experiences, 25))
         && (!('education' in data) || isBoundedMapList(data.education, 15))
         && (!('skills' in data) || isBoundedStringList(data.skills, 40))
+        && (!('softSkills' in data) || isBoundedStringList(data.softSkills, 25))
         && (!('languages' in data) || isBoundedStringList(data.languages, 15))
+        && (!('certifications' in data) || isBoundedMapList(data.certifications, 20))
+        && (!('projects' in data) || isBoundedMapList(data.projects, 15))
+        && (!('otherInfo' in data) || (data.otherInfo is string && data.otherInfo.size() <= 2000))
         && (!('updatedDate' in data) || (data.updatedDate is string && data.updatedDate.size() <= 32))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -406,9 +418,11 @@ service cloud.firestore {
               isVerifiedOwner(userId) &&
               isNotBlockedUser() &&
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'versionName', 'template', 'fullName', 'headline', 'email',
-                'phone', 'location', 'linkedin', 'summary', 'experiences',
-                'education', 'skills', 'languages', 'updatedDate', 'updatedAt'
+                'versionName', 'template', 'accentColor', 'fontFamily', 'layout',
+                'fullName', 'headline', 'email', 'phone', 'location', 'linkedin',
+                'summary', 'experiences', 'education', 'skills', 'softSkills',
+                'languages', 'certifications', 'projects', 'otherInfo',
+                'updatedDate', 'updatedAt'
               ])
             )
           );

@@ -32,10 +32,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { CandidateProfile, Lang } from '../types';
+import { CandidateProfile, CvDocument, Lang } from '../types';
 import {
   addExcludedCompanyApi,
   BillingEntitlements,
+  CampaignMatchTier,
   CampaignOpportunityRecord,
   CampaignOpportunityStatus,
   CampaignPayloadInput,
@@ -56,10 +57,13 @@ import {
 } from '../utils/api';
 import { safeExternalUrl } from '../utils/safeUrl';
 import type { ApplicationModalTarget } from './ApplicationSubmissionModal';
+import { CampaignConversationAssistant } from './CampaignConversationAssistant';
 
 interface CampaignHubProps {
   lang: Lang;
   profile: CandidateProfile;
+  cvVersions?: CvDocument[];
+  activeCvId?: string;
   signedIn: boolean;
   entitlements: BillingEntitlements | null;
   onRequireSignIn: () => void;
@@ -118,6 +122,8 @@ function buildDefaultSignature(profile: CandidateProfile): string {
 export function CampaignHub({
   lang,
   profile,
+  cvVersions = [],
+  activeCvId = '',
   signedIn,
   entitlements,
   onRequireSignIn,
@@ -137,6 +143,7 @@ export function CampaignHub({
   const [loading, setLoading] = useState(false);
   const [oppsLoading, setOppsLoading] = useState(false);
   const [runningCampaignId, setRunningCampaignId] = useState<string | null>(null);
+  const [launchStageIndex, setLaunchStageIndex] = useState(0);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
@@ -153,7 +160,8 @@ export function CampaignHub({
   const [newExcludedName, setNewExcludedName] = useState('');
   const [newExcludedReason, setNewExcludedReason] = useState('');
 
-  // Wizard state (Create / Edit)
+  // Conversational AI Creation Assistant + Quick Edit Wizard
+  const [assistantOpen, setAssistantOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [editingCampaignId, setEditingCampaignId] = useState<string | null>(null);
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4 | 5>(1);
@@ -281,49 +289,50 @@ export function CampaignHub({
     return () => window.clearTimeout(timer);
   }, [wizardOpen, signedIn, formSectors, formCountries, formExcludedDraft, exclusions]);
 
+  // Animate honest multi-stage progress while dual-engine scan executes
+  useEffect(() => {
+    if (!runningCampaignId) {
+      setLaunchStageIndex(0);
+      return;
+    }
+    setLaunchStageIndex(0);
+    const id = window.setInterval(() => {
+      setLaunchStageIndex((prev) => (prev < 3 ? prev + 1 : 3));
+    }, 1800);
+    return () => window.clearInterval(id);
+  }, [runningCampaignId]);
+
   const openCreateWizard = () => {
     if (!signedIn) {
       onRequireSignIn();
       return;
     }
+    setWizardOpen(false);
     setEditingCampaignId(null);
-    setWizardStep(1);
-    setFormName(
-      profile.currentTitle
-        ? `${isFr ? 'Campagne' : 'Campaign'} ${profile.currentTitle}`
-        : isFr
-          ? 'Ma campagne de recherche'
-          : 'My Job Search Campaign'
-    );
-    setFormProfessions(profile.currentTitle || '');
-    setFormJobTitles(profile.currentTitle || '');
-    setFormSkills((profile.skills || []).join(', '));
-    setFormCountries((profile.preferredCountries || []).join(', '));
-    setFormCities('');
-    setFormRadiusKm(50);
-    setFormWorkModes(['Remote', 'Hybrid']);
-    setFormContractTypes(['Full-time']);
-    setFormExperience(
-      (profile.yearsExperience || 0) >= 6
-        ? 'Senior'
-        : (profile.yearsExperience || 0) >= 2
-          ? 'Mid-level'
-          : 'Entry'
-    );
-    setFormSalaryMin(0);
-    setFormSalaryMax(0);
-    setFormLanguages((profile.languages || []).join(', '));
-    setFormSectors([]);
-    setFormTargetCompanies('');
-    setFormExcludedDraft(exclusions.map((e) => e.companyName));
-    setWizardExcludedInput('');
-    setFormAutoApply(canUseAutoCampaign);
-    setFormConsent(false);
-    setFormMinScore(65);
-    setFormSignature(buildDefaultSignature(profile));
-    setRunImmediatelyOnSave(true);
     setErrorBanner(null);
-    setWizardOpen(true);
+    setAssistantOpen(true);
+  };
+
+  const handleLaunchFromAssistant = async (
+    payload: CampaignPayloadInput,
+    runImmediately: boolean
+  ) => {
+    const res = await createCampaignApi(payload);
+    const savedCampaign = res.campaign;
+    setExclusions(res.exclusions || exclusions);
+    setCampaigns((prev) => [savedCampaign, ...prev]);
+    setSelectedCampaignId(savedCampaign.id);
+    setAssistantOpen(false);
+    onNotify(
+      isFr
+        ? `Campagne « ${savedCampaign.name} » créée.`
+        : `Campaign "${savedCampaign.name}" created.`
+    );
+    if (runImmediately) {
+      await handleRunCampaignNow(savedCampaign.id);
+    } else {
+      await loadSelectedOpportunities(savedCampaign.id);
+    }
   };
 
   const openEditWizard = (campaign: CampaignRecord) => {
@@ -678,31 +687,68 @@ export function CampaignHub({
   const statusLabel = (st: CampaignOpportunityStatus): string => {
     const mapFr: Record<CampaignOpportunityStatus, string> = {
       discovered: 'Découverte',
+      analyzing: 'En analyse',
       verified: 'Vérifiée',
+      matched: 'Pertinente',
       prepared: 'Préparée',
+      pending_apply: 'En attente d’envoi',
       sent: 'Envoyée',
+      confirmed: 'Confirmée',
       action_required: 'Action requise',
       reply_received: 'Réponse reçue',
       interview: 'Entretien',
       offer: 'Offre reçue',
       rejected: 'Refusée',
+      expired: 'Expirée',
       failed: 'Échec envoi',
       excluded: 'Exclue',
     };
     const mapEn: Record<CampaignOpportunityStatus, string> = {
       discovered: 'Discovered',
+      analyzing: 'Analyzing',
       verified: 'Verified',
+      matched: 'Matched',
       prepared: 'Prepared',
+      pending_apply: 'Pending apply',
       sent: 'Sent',
+      confirmed: 'Confirmed',
       action_required: 'Action required',
       reply_received: 'Reply received',
       interview: 'Interview',
       offer: 'Offer',
       rejected: 'Rejected',
+      expired: 'Expired',
       failed: 'Delivery failed',
       excluded: 'Excluded',
     };
     return isFr ? mapFr[st] || st : mapEn[st] || st;
+  };
+
+  const resolveTierMeta = (score: number, tier?: CampaignMatchTier) => {
+    const t: CampaignMatchTier =
+      tier || (score >= 95 ? 'excellent' : score >= 85 ? 'strong' : score >= 70 ? 'interesting' : 'low');
+    if (t === 'excellent') {
+      return {
+        label: isFr ? 'Excellente' : 'Excellent',
+        cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+      };
+    }
+    if (t === 'strong') {
+      return {
+        label: isFr ? 'Très forte' : 'Strong',
+        cls: 'bg-sky-50 text-sky-800 border-sky-200',
+      };
+    }
+    if (t === 'interesting') {
+      return {
+        label: isFr ? 'Intéressante' : 'Good fit',
+        cls: 'bg-jf-ice text-jf-navy border-jf-border',
+      };
+    }
+    return {
+      label: isFr ? 'Faible' : 'Low fit',
+      cls: 'bg-slate-100 text-slate-600 border-slate-200',
+    };
   };
 
   if (!signedIn) {
@@ -890,7 +936,21 @@ export function CampaignHub({
         </section>
       )}
 
-      {/* GUIDED 5-STEP CAMPAIGN WIZARD */}
+      {/* CONVERSATIONAL AI CAMPAIGN CREATION ASSISTANT */}
+      {assistantOpen && (
+        <CampaignConversationAssistant
+          lang={lang}
+          profile={profile}
+          cvVersions={cvVersions}
+          activeCvId={activeCvId}
+          canUseAutoCampaign={canUseAutoCampaign}
+          onUpgradePlan={onUpgradePlan}
+          onLaunchCampaign={handleLaunchFromAssistant}
+          onClose={() => setAssistantOpen(false)}
+        />
+      )}
+
+      {/* QUICK EDIT WIZARD (for existing campaigns) */}
       {wizardOpen && (
         <section className="bg-white border border-jf-navy/20 rounded-xl p-5 sm:p-6 space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-jf-border">
@@ -1656,7 +1716,7 @@ export function CampaignHub({
       )}
 
       {/* EMPTY STATE WHEN NO CAMPAIGNS EXIST */}
-      {!loading && campaigns.length === 0 && !wizardOpen && (
+      {!loading && campaigns.length === 0 && !wizardOpen && !assistantOpen && (
         <section className="bg-white border border-jf-border rounded-xl p-10 text-center space-y-4">
           <Radar className="w-10 h-10 text-jf-blue mx-auto" />
           <div className="space-y-1.5 max-w-xl mx-auto">
@@ -1789,40 +1849,99 @@ export function CampaignHub({
             </div>
           </section>
 
+          {/* Live Multi-Step Launch Progress Banner */}
+          {runningCampaignId === selectedCampaign.id && (
+            <section className="bg-jf-navy text-white rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold">
+                  <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
+                  <span>
+                    {isFr
+                      ? 'Exécution en direct du double moteur JOBFOUNDS…'
+                      : 'Running JOBFOUNDS Dual Engine live…'}
+                  </span>
+                </div>
+                <span className="font-mono text-xs text-sky-200 tabular-nums">
+                  {launchStageIndex + 1} / 4
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+                {(isFr
+                  ? [
+                      '1. Interrogation des APIs d’emploi',
+                      '2. Exploration pages carrières & ATS',
+                      '3. Déduplication & matching précis',
+                      '4. Préparation dossiers & vérifications',
+                    ]
+                  : [
+                      '1. Querying connected Job APIs',
+                      '2. Scanning career pages & ATS boards',
+                      '3. Deduplication & precision scoring',
+                      '4. Preparing dossiers & verification',
+                    ]
+                ).map((stepLabel, idx) => {
+                  const done = idx < launchStageIndex;
+                  const active = idx === launchStageIndex;
+                  return (
+                    <div
+                      key={stepLabel}
+                      className={`px-3 py-2 rounded-lg border flex items-center gap-2 ${
+                        active
+                          ? 'bg-white/15 border-sky-300/60 text-white font-semibold'
+                          : done
+                            ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-100'
+                            : 'bg-white/5 border-white/10 text-slate-300'
+                      }`}
+                    >
+                      {done ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                      ) : active ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-300 shrink-0" />
+                      ) : (
+                        <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      )}
+                      <span className="truncate">{stepLabel}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
           {/* Honest Real-Time Campaign KPI Grid */}
           <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             {[
-              {
-                label: isFr ? 'APIs / Sources cachées' : 'APIs / Hidden Sources',
-                value: `${selectedCampaign.stats.apisQueried} / ${selectedCampaign.stats.hiddenSourcesExplored}`,
-                sub: isFr ? 'Moteurs simultanés' : 'Simultaneous engines',
-              },
               {
                 label: isFr ? 'Offres découvertes' : 'Offers Discovered',
                 value: `${selectedCampaign.stats.offersDiscovered}`,
                 sub: `${selectedCampaign.stats.apiDiscovered} API · ${selectedCampaign.stats.hiddenDiscovered} Hidden`,
               },
               {
-                label: isFr ? 'Vérifiées / Compatibles' : 'Verified / Matched',
-                value: `${selectedCampaign.stats.verifiedOffers} / ${selectedCampaign.stats.matchedOffers}`,
-                sub: `${selectedCampaign.stats.companiesIdentified} ${isFr ? 'entreprises' : 'companies'}`,
+                label: isFr ? 'Pertinentes (≥70%)' : 'Relevant (≥70%)',
+                value: `${selectedCampaign.stats.matchedOffers}`,
+                sub: `${selectedCampaign.stats.companiesIdentified} ${isFr ? 'entreprises vérifiées' : 'verified companies'}`,
               },
               {
-                label: isFr ? 'Candidatures préparées' : 'Prepared',
-                value: `${selectedCampaign.stats.preparedCount}`,
-                sub: `${selectedCampaign.stats.excludedFiltered} ${isFr ? 'exclues bloquées' : 'exclusions blocked'}`,
-              },
-              {
-                label: isFr ? 'Réellement envoyées' : 'Actually Sent',
+                label: isFr ? 'Candidatures envoyées' : 'Applications Sent',
                 value: `${selectedCampaign.stats.sentCount}`,
-                sub: `${selectedCampaign.stats.repliesReceived} ${isFr ? 'réponses reçues' : 'replies'}`,
+                sub: `${selectedCampaign.stats.confirmedCount ?? 0} ${isFr ? 'confirmées' : 'confirmed'}`,
                 highlight: 'emerald',
               },
               {
-                label: isFr ? 'Action requise' : 'Action Required',
-                value: `${selectedCampaign.stats.actionRequiredCount}`,
-                sub: isFr ? 'Portails externes officiels' : 'External official portals',
+                label: isFr ? 'En attente / Action' : 'Pending / Action',
+                value: `${(selectedCampaign.stats.pendingCount ?? 0) + selectedCampaign.stats.actionRequiredCount}`,
+                sub: `${selectedCampaign.stats.actionRequiredCount} ${isFr ? 'portails externes' : 'external portals'}`,
                 highlight: 'amber',
+              },
+              {
+                label: isFr ? 'Réponses & Entretiens' : 'Replies & Interviews',
+                value: `${selectedCampaign.stats.repliesReceived} / ${selectedCampaign.stats.interviewsCount ?? 0}`,
+                sub: `${selectedCampaign.stats.offersCount ?? 0} ${isFr ? 'offre(s) reçue(s)' : 'offer(s)'}`,
+              },
+              {
+                label: isFr ? 'Taux de réponse' : 'Response Rate',
+                value: `${selectedCampaign.stats.responseRate ?? 0}%`,
+                sub: `${selectedCampaign.stats.excludedFiltered} ${isFr ? 'exclusions bloquées' : 'exclusions blocked'}`,
               },
             ].map((kpi) => (
               <div
@@ -1953,9 +2072,16 @@ export function CampaignHub({
                             <span className="text-xs font-medium text-slate-700">
                               — {opp.companyName}
                             </span>
-                            <span className="px-2 py-0.5 text-[11px] font-mono font-semibold bg-jf-ice border border-jf-border rounded text-jf-navy tabular-nums">
-                              {opp.matchScore}%
-                            </span>
+                            {(() => {
+                              const tier = resolveTierMeta(opp.matchScore, opp.matchTier);
+                              return (
+                                <span
+                                  className={`px-2 py-0.5 text-[11px] font-mono font-semibold border rounded tabular-nums ${tier.cls}`}
+                                >
+                                  {opp.matchScore}% · {tier.label}
+                                </span>
+                              );
+                            })()}
                             <span
                               className={`px-2 py-0.5 text-[11px] font-medium rounded border ${
                                 opp.engineSource === 'hidden_discovery'
@@ -1994,6 +2120,23 @@ export function CampaignHub({
                               {opp.verificationStatus}
                             </span>
                           </div>
+
+                          {Array.isArray(opp.matchReasons) && opp.matchReasons.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5 pt-0.5">
+                              {opp.matchReasons.slice(0, 3).map((reason, rIdx) => (
+                                <span
+                                  key={`${opp.id}_mr_${rIdx}`}
+                                  className={`text-[11px] px-2 py-0.5 rounded border ${
+                                    reason.includes('non respecté') || reason.includes('Hors domaine')
+                                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                                      : 'bg-slate-50 text-slate-600 border-slate-200'
+                                  }`}
+                                >
+                                  {reason}
+                                </span>
+                              ))}
+                            </div>
+                          )}
 
                           {opp.errorMessage && (
                             <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-2.5 py-1.5 inline-block">
@@ -2129,13 +2272,18 @@ export function CampaignHub({
                           >
                             <option value="discovered">{statusLabel('discovered')}</option>
                             <option value="verified">{statusLabel('verified')}</option>
+                            <option value="matched">{statusLabel('matched')}</option>
                             <option value="prepared">{statusLabel('prepared')}</option>
+                            <option value="pending_apply">{statusLabel('pending_apply')}</option>
                             <option value="action_required">{statusLabel('action_required')}</option>
                             <option value="sent">{statusLabel('sent')}</option>
+                            <option value="confirmed">{statusLabel('confirmed')}</option>
                             <option value="reply_received">{statusLabel('reply_received')}</option>
                             <option value="interview">{statusLabel('interview')}</option>
                             <option value="offer">{statusLabel('offer')}</option>
                             <option value="rejected">{statusLabel('rejected')}</option>
+                            <option value="expired">{statusLabel('expired')}</option>
+                            <option value="failed">{statusLabel('failed')}</option>
                           </select>
 
                           <button

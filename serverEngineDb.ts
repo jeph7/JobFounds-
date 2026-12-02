@@ -1022,6 +1022,34 @@ export function getEngineDb(): DatabaseSync {
   ensureQuotaCol('monthly_cover_letters', 'INTEGER NOT NULL DEFAULT 5');
   ensureQuotaCol('monthly_ai_actions', 'INTEGER NOT NULL DEFAULT 20');
 
+  // Safe additive migration for campaigns & campaign_opportunities precision/conversational columns
+  const campCols = new Set(
+    (db.prepare('PRAGMA table_info(campaigns)').all() as Array<{ name: string }>).map((c) => c.name)
+  );
+  const ensureCampCol = (name: string, ddl: string) => {
+    if (!campCols.has(name)) {
+      db.exec(`ALTER TABLE campaigns ADD COLUMN ${name} ${ddl}`);
+    }
+  };
+  ensureCampCol('essential_criteria_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureCampCol('visa_sponsorship_required', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCampCol('cv_version_id', "TEXT NOT NULL DEFAULT ''");
+  ensureCampCol('cv_version_name', "TEXT NOT NULL DEFAULT ''");
+  ensureCampCol('conversation_summary', "TEXT NOT NULL DEFAULT ''");
+
+  const campOppCols = new Set(
+    (db.prepare('PRAGMA table_info(campaign_opportunities)').all() as Array<{ name: string }>).map(
+      (c) => c.name
+    )
+  );
+  const ensureCampOppCol = (name: string, ddl: string) => {
+    if (!campOppCols.has(name)) {
+      db.exec(`ALTER TABLE campaign_opportunities ADD COLUMN ${name} ${ddl}`);
+    }
+  };
+  ensureCampOppCol('match_tier', "TEXT NOT NULL DEFAULT 'low'");
+  ensureCampOppCol('match_reasons_json', "TEXT NOT NULL DEFAULT '[]'");
+
   // Safe idempotent migration for account_directory if created with earlier draft columns
   const dirColsInitial = new Set(
     (
@@ -5719,16 +5747,22 @@ export function countUserInterviewsInCurrentMonth(userId: string): number {
 
 export type CampaignStatus = 'draft' | 'active' | 'paused' | 'completed';
 export type CampaignEngineSource = 'api_discovery' | 'hidden_discovery' | 'employer_direct';
+export type CampaignMatchTier = 'excellent' | 'strong' | 'interesting' | 'low';
 export type CampaignOpportunityStatus =
   | 'discovered'
+  | 'analyzing'
   | 'verified'
+  | 'matched'
   | 'prepared'
+  | 'pending_apply'
   | 'sent'
+  | 'confirmed'
   | 'action_required'
   | 'reply_received'
   | 'interview'
   | 'offer'
   | 'rejected'
+  | 'expired'
   | 'failed'
   | 'excluded';
 
@@ -5742,8 +5776,13 @@ export interface CampaignStatsSnapshot {
   matchedOffers: number;
   companiesIdentified: number;
   preparedCount: number;
+  pendingCount: number;
   sentCount: number;
+  confirmedCount: number;
   repliesReceived: number;
+  interviewsCount: number;
+  offersCount: number;
+  responseRate: number;
   actionRequiredCount: number;
   failedCount: number;
   excludedFiltered: number;
@@ -5767,6 +5806,11 @@ export interface CampaignRecord {
   salaryMax: number;
   experienceLevel: string;
   languages: string[];
+  essentialCriteria: string[];
+  visaSponsorshipRequired: boolean;
+  cvVersionId: string;
+  cvVersionName: string;
+  conversationSummary: string;
   targetCompanies: string[];
   excludedCompanies: string[];
   emailSignature: string;
@@ -5806,6 +5850,8 @@ export interface CampaignOpportunityRecord {
   description: string;
   skills: string[];
   matchScore: number;
+  matchTier: CampaignMatchTier;
+  matchReasons: string[];
   verificationStatus: string;
   dedupHash: string;
   status: CampaignOpportunityStatus;
@@ -5878,12 +5924,24 @@ export function defaultCampaignStats(): CampaignStatsSnapshot {
     matchedOffers: 0,
     companiesIdentified: 0,
     preparedCount: 0,
+    pendingCount: 0,
     sentCount: 0,
+    confirmedCount: 0,
     repliesReceived: 0,
+    interviewsCount: 0,
+    offersCount: 0,
+    responseRate: 0,
     actionRequiredCount: 0,
     failedCount: 0,
     excludedFiltered: 0,
   };
+}
+
+export function classifyMatchTier(score: number): CampaignMatchTier {
+  if (score >= 95) return 'excellent';
+  if (score >= 85) return 'strong';
+  if (score >= 70) return 'interesting';
+  return 'low';
 }
 
 function mapCampaignRow(row: any): CampaignRecord {
@@ -5916,13 +5974,18 @@ function mapCampaignRow(row: any): CampaignRecord {
     salaryMax: Number(row.salary_max || 0),
     experienceLevel: String(row.experience_level || ''),
     languages: safeJsonArray(row.languages_json),
+    essentialCriteria: safeJsonArray(row.essential_criteria_json),
+    visaSponsorshipRequired: Boolean(row.visa_sponsorship_required),
+    cvVersionId: String(row.cv_version_id || ''),
+    cvVersionName: String(row.cv_version_name || ''),
+    conversationSummary: String(row.conversation_summary || ''),
     targetCompanies: safeJsonArray(row.target_companies_json),
     excludedCompanies: safeJsonArray(row.excluded_companies_json),
     emailSignature: String(row.email_signature || ''),
     autoApplyEnabled: Boolean(row.auto_apply_enabled),
     consentGranted: Boolean(row.consent_granted),
     consentTimestamp: row.consent_timestamp ? String(row.consent_timestamp) : null,
-    minMatchScore: Number(row.min_match_score || 65),
+    minMatchScore: Number(row.min_match_score || 70),
     lastRunAt: row.last_run_at ? String(row.last_run_at) : null,
     nextRunAt: row.next_run_at ? String(row.next_run_at) : null,
     stats,
@@ -5939,6 +6002,12 @@ function mapCampaignOpportunityRow(row: any): CampaignOpportunityRecord {
   } catch {
     events = [];
   }
+  const matchScore = Number(row.match_score || 0);
+  const rawTier = String(row.match_tier || '');
+  const matchTier: CampaignMatchTier =
+    rawTier === 'excellent' || rawTier === 'strong' || rawTier === 'interesting' || rawTier === 'low'
+      ? rawTier
+      : classifyMatchTier(matchScore);
   return {
     id: String(row.id),
     campaignId: String(row.campaign_id),
@@ -5959,7 +6028,9 @@ function mapCampaignOpportunityRow(row: any): CampaignOpportunityRecord {
     publishedDate: String(row.published_date || ''),
     description: String(row.description || ''),
     skills: safeJsonArray(row.skills_json),
-    matchScore: Number(row.match_score || 0),
+    matchScore,
+    matchTier,
+    matchReasons: safeJsonArray(row.match_reasons_json),
     verificationStatus: String(row.verification_status || 'Verified'),
     dedupHash: String(row.dedup_hash || ''),
     status: String(row.status || 'discovered') as CampaignOpportunityStatus,
@@ -6121,6 +6192,11 @@ export function createCampaign(input: {
   salaryMax?: number;
   experienceLevel?: string;
   languages?: string[];
+  essentialCriteria?: string[];
+  visaSponsorshipRequired?: boolean;
+  cvVersionId?: string;
+  cvVersionName?: string;
+  conversationSummary?: string;
   targetCompanies?: string[];
   excludedCompanies?: string[];
   emailSignature?: string;
@@ -6146,10 +6222,11 @@ export function createCampaign(input: {
       id, user_id, name, status, professions_json, job_titles_json, sectors_json,
       skills_json, countries_json, cities_json, radius_km, work_modes_json,
       contract_types_json, salary_min, salary_max, experience_level, languages_json,
-      target_companies_json, excluded_companies_json, email_signature,
+      essential_criteria_json, visa_sponsorship_required, cv_version_id, cv_version_name,
+      conversation_summary, target_companies_json, excluded_companies_json, email_signature,
       auto_apply_enabled, consent_granted, consent_timestamp, min_match_score,
       last_run_at, next_run_at, stats_json, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`
   ).run(
     id,
     clampStr(input.userId, 128),
@@ -6168,13 +6245,18 @@ export function createCampaign(input: {
     Math.max(0, Math.round(Number(input.salaryMax) || 0)),
     clampStr(input.experienceLevel || '', 80),
     JSON.stringify(cleanList(input.languages, 15)),
+    JSON.stringify(cleanList(input.essentialCriteria, 15)),
+    input.visaSponsorshipRequired ? 1 : 0,
+    clampStr(input.cvVersionId || '', 120),
+    clampStr(input.cvVersionName || '', 140),
+    clampStr(input.conversationSummary || '', 1500),
     JSON.stringify(cleanList(input.targetCompanies, 200)),
     JSON.stringify(cleanList(input.excludedCompanies, 200)),
     clampStr(input.emailSignature || '', 1200),
     autoApplyEnabled ? 1 : 0,
     consentGranted ? 1 : 0,
     consentGranted ? now : null,
-    Math.max(40, Math.min(95, Math.round(Number(input.minMatchScore) || 65))),
+    Math.max(40, Math.min(95, Math.round(Number(input.minMatchScore) || 70))),
     nextRunAt,
     JSON.stringify(defaultCampaignStats()),
     now,
@@ -6242,6 +6324,11 @@ export function updateCampaign(
     salaryMax: number;
     experienceLevel: string;
     languages: string[];
+    essentialCriteria: string[];
+    visaSponsorshipRequired: boolean;
+    cvVersionId: string;
+    cvVersionName: string;
+    conversationSummary: string;
     targetCompanies: string[];
     excludedCompanies: string[];
     emailSignature: string;
@@ -6276,7 +6363,9 @@ export function updateCampaign(
       name = ?, status = ?, professions_json = ?, job_titles_json = ?, sectors_json = ?,
       skills_json = ?, countries_json = ?, cities_json = ?, radius_km = ?, work_modes_json = ?,
       contract_types_json = ?, salary_min = ?, salary_max = ?, experience_level = ?,
-      languages_json = ?, target_companies_json = ?, excluded_companies_json = ?,
+      languages_json = ?, essential_criteria_json = ?, visa_sponsorship_required = ?,
+      cv_version_id = ?, cv_version_name = ?, conversation_summary = ?,
+      target_companies_json = ?, excluded_companies_json = ?,
       email_signature = ?, auto_apply_enabled = ?, consent_granted = ?, consent_timestamp = ?,
       min_match_score = ?, last_run_at = ?, next_run_at = ?, stats_json = ?, updated_at = ?
      WHERE id = ? AND user_id = ?`
@@ -6298,6 +6387,19 @@ export function updateCampaign(
     patch.salaryMax !== undefined ? Math.max(0, Math.round(Number(patch.salaryMax) || 0)) : existing.salaryMax,
     patch.experienceLevel !== undefined ? clampStr(patch.experienceLevel, 80) : existing.experienceLevel,
     JSON.stringify(cleanList(patch.languages, existing.languages, 15)),
+    JSON.stringify(cleanList(patch.essentialCriteria, existing.essentialCriteria, 15)),
+    patch.visaSponsorshipRequired !== undefined
+      ? patch.visaSponsorshipRequired
+        ? 1
+        : 0
+      : existing.visaSponsorshipRequired
+        ? 1
+        : 0,
+    patch.cvVersionId !== undefined ? clampStr(patch.cvVersionId, 120) : existing.cvVersionId,
+    patch.cvVersionName !== undefined ? clampStr(patch.cvVersionName, 140) : existing.cvVersionName,
+    patch.conversationSummary !== undefined
+      ? clampStr(patch.conversationSummary, 1500)
+      : existing.conversationSummary,
     JSON.stringify(cleanList(patch.targetCompanies, existing.targetCompanies, 200)),
     JSON.stringify(cleanList(patch.excludedCompanies, existing.excludedCompanies, 200)),
     patch.emailSignature !== undefined ? clampStr(patch.emailSignature, 1200) : existing.emailSignature,
@@ -6305,7 +6407,7 @@ export function updateCampaign(
     nextConsent ? 1 : 0,
     nextConsent && !existing.consentTimestamp ? now : existing.consentTimestamp,
     patch.minMatchScore !== undefined
-      ? Math.max(40, Math.min(95, Math.round(Number(patch.minMatchScore) || 65)))
+      ? Math.max(40, Math.min(95, Math.round(Number(patch.minMatchScore) || 70)))
       : existing.minMatchScore,
     patch.lastRunAt !== undefined ? patch.lastRunAt : existing.lastRunAt,
     patch.nextRunAt !== undefined ? patch.nextRunAt : existing.nextRunAt,
@@ -6442,6 +6544,8 @@ export function upsertCampaignOpportunity(input: {
   description?: string;
   skills?: string[];
   matchScore: number;
+  matchTier?: CampaignMatchTier;
+  matchReasons?: string[];
   verificationStatus?: string;
   status?: CampaignOpportunityStatus;
   submissionId?: string;
@@ -6454,6 +6558,10 @@ export function upsertCampaignOpportunity(input: {
   const db = getEngineDb();
   const now = new Date().toISOString();
   const dedupHash = computeOpportunityDedupHash(input.companyName, input.roleTitle, input.officialUrl);
+  const clampedScore = Math.min(100, Math.max(0, Math.round(input.matchScore)));
+  const computedTier: CampaignMatchTier = input.matchTier || classifyMatchTier(clampedScore);
+  const cleanReasons = (input.matchReasons || []).map((r) => clampStr(r, 120)).filter(Boolean).slice(0, 10);
+
   const existing = db
     .prepare('SELECT * FROM campaign_opportunities WHERE campaign_id = ? AND dedup_hash = ? LIMIT 1')
     .get(input.campaignId, dedupHash) as any;
@@ -6462,16 +6570,21 @@ export function upsertCampaignOpportunity(input: {
     const prev = mapCampaignOpportunityRow(existing);
     const progressedOrder: Record<string, number> = {
       discovered: 1,
+      analyzing: 1,
       verified: 2,
+      matched: 2,
       prepared: 3,
+      pending_apply: 3,
       action_required: 4,
       sent: 5,
-      reply_received: 6,
-      interview: 7,
-      offer: 8,
-      rejected: 8,
+      confirmed: 6,
+      reply_received: 7,
+      interview: 8,
+      offer: 9,
+      rejected: 9,
+      expired: 9,
       failed: 3,
-      excluded: 9,
+      excluded: 10,
     };
     const nextStatus: CampaignOpportunityStatus =
       input.status && (progressedOrder[input.status] || 0) >= (progressedOrder[prev.status] || 0)
@@ -6483,14 +6596,19 @@ export function upsertCampaignOpportunity(input: {
       events.push({ at: now, status: nextStatus, note: clampStr(input.eventNote, 300) });
     }
 
+    const nextScore = clampedScore;
+    const nextTier = classifyMatchTier(nextScore);
+
     db.prepare(
       `UPDATE campaign_opportunities SET
-        match_score = ?, status = ?, submission_id = ?, tailored_cv_note = ?,
-        cover_letter_preview = ?, delivery_method = ?, error_message = ?,
+        match_score = ?, match_tier = ?, match_reasons_json = ?, status = ?, submission_id = ?,
+        tailored_cv_note = ?, cover_letter_preview = ?, delivery_method = ?, error_message = ?,
         events_json = ?, updated_at = ?
        WHERE id = ?`
     ).run(
-      Math.max(prev.matchScore, Math.min(99, Math.max(0, Math.round(input.matchScore)))),
+      nextScore,
+      nextTier,
+      JSON.stringify(cleanReasons.length > 0 ? cleanReasons : prev.matchReasons),
       nextStatus,
       input.submissionId || prev.submissionId,
       input.tailoredCvNote ? clampStr(input.tailoredCvNote, 600) : prev.tailoredCvNote,
@@ -6526,10 +6644,10 @@ export function upsertCampaignOpportunity(input: {
       id, campaign_id, user_id, engine_source, source_name, company_id,
       company_name, role_title, location, country, work_mode, contract_type,
       salary_range, official_url, published_date, description, skills_json,
-      match_score, verification_status, dedup_hash, status, submission_id,
-      tailored_cv_note, cover_letter_preview, delivery_method, error_message,
-      events_json, discovered_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      match_score, match_tier, match_reasons_json, verification_status, dedup_hash,
+      status, submission_id, tailored_cv_note, cover_letter_preview,
+      delivery_method, error_message, events_json, discovered_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     input.campaignId,
@@ -6548,7 +6666,9 @@ export function upsertCampaignOpportunity(input: {
     clampStr(input.publishedDate || now.slice(0, 10), 40),
     clampStr(input.description || '', 2000),
     JSON.stringify((input.skills || []).map((s) => clampStr(s, 60)).filter(Boolean).slice(0, 15)),
-    Math.min(99, Math.max(0, Math.round(input.matchScore))),
+    clampedScore,
+    computedTier,
+    JSON.stringify(cleanReasons),
     clampStr(input.verificationStatus || 'Verified', 40),
     dedupHash,
     status,
@@ -6654,8 +6774,12 @@ export function refreshCampaignStatsFromDb(campaignId: string, userId: string): 
   let verifiedOffers = 0;
   let matchedOffers = 0;
   let preparedCount = 0;
+  let pendingCount = 0;
   let sentCount = 0;
+  let confirmedCount = 0;
   let repliesReceived = 0;
+  let interviewsCount = 0;
+  let offersCount = 0;
   let actionRequiredCount = 0;
   let failedCount = 0;
 
@@ -6665,14 +6789,20 @@ export function refreshCampaignStatsFromDb(campaignId: string, userId: string): 
     if (r.engine_source === 'hidden_discovery') hiddenDiscovered++;
     else apiDiscovered++;
     if (String(r.verification_status || '') !== 'Unverified') verifiedOffers++;
-    if (Number(r.match_score || 0) >= (existing?.minMatchScore || 65)) matchedOffers++;
+    if (Number(r.match_score || 0) >= (existing?.minMatchScore || 70)) matchedOffers++;
     const st = String(r.status || '');
-    if (st === 'prepared') preparedCount++;
-    if (['sent', 'reply_received', 'interview', 'offer', 'rejected'].includes(st)) sentCount++;
+    if (st === 'prepared' || st === 'pending_apply') preparedCount++;
+    if (['prepared', 'pending_apply', 'action_required'].includes(st)) pendingCount++;
+    if (['sent', 'confirmed', 'reply_received', 'interview', 'offer', 'rejected'].includes(st)) sentCount++;
+    if (st === 'confirmed') confirmedCount++;
     if (['reply_received', 'interview', 'offer', 'rejected'].includes(st)) repliesReceived++;
+    if (st === 'interview') interviewsCount++;
+    if (st === 'offer') offersCount++;
     if (st === 'action_required') actionRequiredCount++;
     if (st === 'failed') failedCount++;
   }
+
+  const responseRate = sentCount > 0 ? Math.round((repliesReceived / sentCount) * 100) : 0;
 
   const nextStats: CampaignStatsSnapshot = {
     ...baseStats,
@@ -6683,8 +6813,13 @@ export function refreshCampaignStatsFromDb(campaignId: string, userId: string): 
     matchedOffers,
     companiesIdentified: companiesSet.size,
     preparedCount,
+    pendingCount,
     sentCount,
+    confirmedCount,
     repliesReceived,
+    interviewsCount,
+    offersCount,
+    responseRate,
     actionRequiredCount,
     failedCount,
   };

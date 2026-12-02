@@ -80,6 +80,10 @@ import {
   requirePremiumPlan,
 } from './serverBillingEngine.ts';
 import { runDualEngineCampaignCycle } from './serverCampaignEngine.ts';
+import {
+  processCampaignAssistantTurn,
+  synthesizeCampaignSearchSheet,
+} from './serverCampaignAssistant.ts';
 import { monitorCompanyCareerPage } from './serverCareerMonitor.ts';
 import {
   classifyRecruiterEmailReply,
@@ -2198,12 +2202,17 @@ export function createIntelligenceRouter() {
     salaryMax: z.number().min(0).max(5_000_000).optional().default(0),
     experienceLevel: z.string().trim().max(80).optional().default(''),
     languages: z.array(z.string().trim().max(50)).max(15).optional().default([]),
+    essentialCriteria: z.array(z.string().trim().max(50)).max(15).optional().default([]),
+    visaSponsorshipRequired: z.boolean().optional().default(false),
+    cvVersionId: z.string().trim().max(120).optional().default(''),
+    cvVersionName: z.string().trim().max(160).optional().default(''),
+    conversationSummary: z.string().trim().max(1500).optional().default(''),
     targetCompanies: z.array(z.string().trim().max(120)).max(200).optional().default([]),
     excludedCompanies: z.array(z.string().trim().max(120)).max(200).optional().default([]),
     emailSignature: z.string().trim().max(1200).optional().default(''),
     autoApplyEnabled: z.boolean().optional().default(false),
     consentGranted: z.boolean().optional().default(false),
-    minMatchScore: z.number().int().min(40).max(95).optional().default(65),
+    minMatchScore: z.number().int().min(40).max(95).optional().default(70),
   });
 
   const CampaignUpdateSchema = CampaignPayloadSchema.partial();
@@ -2222,20 +2231,89 @@ export function createIntelligenceRouter() {
   const OpportunityPatchSchema = z.object({
     status: z.enum([
       'discovered',
+      'analyzing',
       'verified',
+      'matched',
       'prepared',
+      'pending_apply',
       'sent',
+      'confirmed',
       'action_required',
       'reply_received',
       'interview',
       'offer',
       'rejected',
+      'expired',
       'failed',
       'excluded',
     ]),
     note: z.string().trim().max(300).optional(),
     submissionId: z.string().trim().max(120).optional(),
   });
+
+  const AssistantTurnSchema = z.object({
+    state: z.record(z.string(), z.any()).optional().nullable(),
+    answer: z
+      .object({
+        text: z.string().max(600).optional(),
+        selected: z.array(z.string().max(140)).max(30).optional(),
+        salaryMin: z.number().min(0).max(5_000_000).optional(),
+        salaryMax: z.number().min(0).max(5_000_000).optional(),
+        skipped: z.boolean().optional(),
+      })
+      .optional()
+      .nullable(),
+    lang: z.enum(['fr', 'en']).optional().default('fr'),
+  });
+
+  router.post(
+    '/campaigns/assistant/turn',
+    requireFirebaseAuth,
+    standardLimiter,
+    async (req: AuthedRequest, res) => {
+      const parsed = AssistantTurnSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Requête assistant de campagne invalide.' });
+        return;
+      }
+      try {
+        const result = await processCampaignAssistantTurn({
+          userId: req.authUser!.uid,
+          state: parsed.data.state || null,
+          answer: parsed.data.answer || null,
+          lang: parsed.data.lang,
+        });
+        res.json(result);
+      } catch (err) {
+        res.status(500).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Impossible de faire avancer l’assistant de campagne.',
+        });
+      }
+    }
+  );
+
+  router.post(
+    '/campaigns/assistant/synthesize',
+    requireFirebaseAuth,
+    standardLimiter,
+    (req: AuthedRequest, res) => {
+      const state = req.body?.state;
+      const lang = req.body?.lang === 'en' ? 'en' : 'fr';
+      if (!state || typeof state !== 'object') {
+        res.status(400).json({ error: 'État de conversation manquant.' });
+        return;
+      }
+      const searchSheet = synthesizeCampaignSearchSheet({
+        userId: req.authUser!.uid,
+        state,
+        lang,
+      });
+      res.json({ searchSheet });
+    }
+  );
 
   router.get('/campaigns', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
     const uid = req.authUser!.uid;
@@ -2572,10 +2650,13 @@ export function createIntelligenceRouter() {
 
       const workspace = getUserWorkspaceData(uid);
       const profile = (workspace?.profile || {}) as Record<string, any>;
+      const userCvs = Array.isArray(workspace?.cvs) ? workspace.cvs : [];
       const primaryCv =
-        Array.isArray(workspace?.cvs) && workspace.cvs.length > 0 ? workspace.cvs[0] : null;
+        (campaign.cvVersionId ? userCvs.find((c: any) => c?.id === campaign.cvVersionId) : null) ||
+        userCvs[0] ||
+        null;
       const candidateName =
-        String(profile.fullName || req.authUser?.email?.split('@')[0] || 'Candidat').trim();
+        String(primaryCv?.fullName || profile.fullName || req.authUser?.email?.split('@')[0] || 'Candidat').trim();
       const candidateEmail = String(req.authUser?.email || profile.email || '').trim();
 
       const pdf = generateTailoredPdfCv({

@@ -85,10 +85,12 @@ export function AccountPrivacyHub({
   const [deleting, setDeleting] = useState(false);
   const [billing, setBilling] = useState<BillingStatusResponse | null>(null);
   const [billingLoading, setBillingLoading] = useState(true);
+  const [billingLoadError, setBillingLoadError] = useState<string | null>(null);
   const [billingActionId, setBillingActionId] = useState<string | null>(null);
   const [billingMsg, setBillingMsg] = useState<string | null>(null);
 
   const reloadBilling = async () => {
+    setBillingLoadError(null);
     const res = await fetchBillingStatus();
     setBilling(res);
     onBillingUpdated?.(res);
@@ -98,6 +100,7 @@ export function AccountPrivacyHub({
   useEffect(() => {
     let active = true;
     setBillingLoading(true);
+    setBillingLoadError(null);
     fetchBillingStatus()
       .then((res) => {
         if (active) {
@@ -105,8 +108,19 @@ export function AccountPrivacyHub({
           onBillingUpdated?.(res);
         }
       })
-      .catch(() => {
-        if (active) setBilling(null);
+      .catch((err) => {
+        if (active) {
+          setBilling(null);
+          setBillingLoadError(
+            err instanceof Error
+              ? err.message
+              : L(
+                  lang,
+                  'Impossible de vérifier le statut Stripe pour le moment.',
+                  'Unable to load Stripe billing status right now.'
+                )
+          );
+        }
       })
       .finally(() => {
         if (active) setBillingLoading(false);
@@ -595,16 +609,50 @@ export function AccountPrivacyHub({
               <Loader2 className="w-4 h-4 animate-spin text-jf-blue" />
               <span>{L(lang, 'Chargement des formules…', 'Loading plans…')}</span>
             </div>
+          ) : billingLoadError && !billing ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-700 bg-jf-ice/70 border border-jf-border rounded-lg px-4 py-3">
+              <span>{billingLoadError}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setBillingLoading(true);
+                  void reloadBilling().catch(() => {}).finally(() => setBillingLoading(false));
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-jf-border bg-white font-semibold text-jf-navy hover:bg-jf-ice cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>{L(lang, 'Réessayer', 'Retry')}</span>
+              </button>
+            </div>
           ) : (
             <div className="space-y-4">
               {!billing?.stripeConfigured && (
-                <p className="text-xs text-slate-600 bg-jf-ice/70 border border-jf-border rounded-lg px-4 py-3 leading-relaxed">
-                  {L(
-                    lang,
-                    'Pour activer les paiements Stripe en production, renseignez STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_CANDIDATE_STARTER et STRIPE_PRICE_CANDIDATE_PREMIUM dans les variables serveur.',
-                    'To activate live Stripe payments, set STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_CANDIDATE_STARTER, and STRIPE_PRICE_CANDIDATE_PREMIUM on the server.'
-                  )}
-                </p>
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 bg-jf-ice/70 border border-jf-border rounded-lg px-4 py-3 leading-relaxed">
+                  <p>
+                    {billing?.entitlements?.isAdmin
+                      ? L(
+                          lang,
+                          'Administration : Stripe n’est pas encore détecté sur cet environnement serveur. Vérifiez STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_CANDIDATE_STARTER et STRIPE_PRICE_CANDIDATE_PREMIUM dans les variables de cet hébergement (ou dans le coffre Hostinger).',
+                          'Admin notice: Stripe is not detected on this server environment yet. Check STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_CANDIDATE_STARTER, and STRIPE_PRICE_CANDIDATE_PREMIUM in this host’s environment variables (or Hostinger vault).'
+                        )
+                      : L(
+                          lang,
+                          'Le paiement en ligne Stripe est momentanément indisponible sur cet environnement. Réessayez dans quelques instants.',
+                          'Online Stripe checkout is temporarily unavailable on this environment. Please try again shortly.'
+                        )}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBillingLoading(true);
+                      void reloadBilling().catch(() => {}).finally(() => setBillingLoading(false));
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-jf-border bg-white font-semibold text-jf-navy hover:bg-jf-ice shrink-0 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>{L(lang, 'Actualiser', 'Refresh')}</span>
+                  </button>
+                </div>
               )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

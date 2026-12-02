@@ -1929,6 +1929,8 @@ export default function App() {
               <CampaignHub
                 lang={lang}
                 profile={profile}
+                cvVersions={cvVersions}
+                activeCvId={activeCvId}
                 signedIn={isVerifiedSignedIn}
                 entitlements={entitlements}
                 onRequireSignIn={handleOpenLoginModal}

@@ -28,6 +28,7 @@ import {
   requireFirebaseAuth,
 } from './serverSecurity.ts';
 import { getResendFromEmail } from './serverApplicationEngine.ts';
+import { getDeployVaultEnvValue } from './serverDeployEngine.ts';
 
 const STRIPE_API_BASE = 'https://api.stripe.com/v1';
 
@@ -164,32 +165,52 @@ export interface UserEntitlements {
   quotas?: UserQuotaSnapshot;
 }
 
+function readBillingEnv(key: string): string {
+  const fromProcess = (process.env[key] || '').trim();
+  if (fromProcess) return fromProcess;
+  return getDeployVaultEnvValue(key);
+}
+
 function getStripeSecretKey(): string {
-  return (process.env.STRIPE_SECRET_KEY || '').trim();
+  return readBillingEnv('STRIPE_SECRET_KEY');
 }
 
 function getStripeWebhookSecret(): string {
-  return (process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+  return readBillingEnv('STRIPE_WEBHOOK_SECRET');
 }
 
 export function getPlanPriceId(planId: BillingPlanId): string {
   if (planId === 'candidate_starter') {
-    return (process.env.STRIPE_PRICE_CANDIDATE_STARTER || '').trim();
+    return readBillingEnv('STRIPE_PRICE_CANDIDATE_STARTER');
   }
   if (planId === 'candidate_premium') {
     return (
-      process.env.STRIPE_PRICE_CANDIDATE_PREMIUM ||
-      process.env.STRIPE_PRICE_CANDIDATE_PRO ||
-      ''
-    ).trim();
+      readBillingEnv('STRIPE_PRICE_CANDIDATE_PREMIUM') ||
+      readBillingEnv('STRIPE_PRICE_CANDIDATE_PRO')
+    );
   }
   return '';
 }
 
+interface LiveStripeCatalogCache {
+  fetchedAt: number;
+  amounts: Partial<Record<BillingPlanId, number>>;
+  resolvedPriceIds: Partial<Record<BillingPlanId, string>>;
+}
+
+let liveStripeCatalogCache: LiveStripeCatalogCache = {
+  fetchedAt: 0,
+  amounts: {},
+  resolvedPriceIds: {},
+};
+
 export function isStripeBillingConfigured(): boolean {
   return Boolean(
     getStripeSecretKey() &&
-      (getPlanPriceId('candidate_starter') || getPlanPriceId('candidate_premium'))
+      (getPlanPriceId('candidate_starter') ||
+        getPlanPriceId('candidate_premium') ||
+        liveStripeCatalogCache.resolvedPriceIds.candidate_starter ||
+        liveStripeCatalogCache.resolvedPriceIds.candidate_premium)
   );
 }
 
@@ -198,8 +219,14 @@ function resolvePlanIdFromPriceId(priceId: string): BillingPlanId {
   if (!clean) return 'free';
   const starterPrice = getPlanPriceId('candidate_starter');
   const premiumPrice = getPlanPriceId('candidate_premium');
-  if (starterPrice && clean === starterPrice) return 'candidate_starter';
-  if (premiumPrice && clean === premiumPrice) return 'candidate_premium';
+  const resolvedStarter = liveStripeCatalogCache.resolvedPriceIds.candidate_starter || '';
+  const resolvedPremium = liveStripeCatalogCache.resolvedPriceIds.candidate_premium || '';
+  if ((starterPrice && clean === starterPrice) || (resolvedStarter && clean === resolvedStarter)) {
+    return 'candidate_starter';
+  }
+  if ((premiumPrice && clean === premiumPrice) || (resolvedPremium && clean === resolvedPremium)) {
+    return 'candidate_premium';
+  }
   return 'free';
 }
 
@@ -814,49 +841,115 @@ export function createBillingRouter(): express.Router {
     bucketPrefix: 'billing',
   });
 
-  let livePriceCache: { fetchedAt: number; amounts: Partial<Record<BillingPlanId, number>> } = {
-    fetchedAt: 0,
-    amounts: {},
-  };
-
-  async function resolveLiveStripeAmounts(): Promise<Partial<Record<BillingPlanId, number>>> {
-    if (!getStripeSecretKey()) return {};
-    if (Date.now() - livePriceCache.fetchedAt < 10 * 60_000) {
-      return livePriceCache.amounts;
+  async function resolveLiveStripeCatalog(): Promise<LiveStripeCatalogCache> {
+    if (!getStripeSecretKey()) {
+      return { fetchedAt: 0, amounts: {}, resolvedPriceIds: {} };
     }
-    const next: Partial<Record<BillingPlanId, number>> = {};
+    if (Date.now() - liveStripeCatalogCache.fetchedAt < 10 * 60_000) {
+      return liveStripeCatalogCache;
+    }
+
+    const amounts: Partial<Record<BillingPlanId, number>> = {};
+    const resolvedPriceIds: Partial<Record<BillingPlanId, string>> = {};
+    let needsCatalogLookup = false;
+
     for (const planId of ['candidate_starter', 'candidate_premium'] as const) {
-      const priceId = getPlanPriceId(planId);
-      if (!priceId || !priceId.startsWith('price_')) continue;
+      const configuredPriceId = getPlanPriceId(planId);
+      if (!configuredPriceId || !configuredPriceId.startsWith('price_')) {
+        needsCatalogLookup = true;
+        continue;
+      }
       try {
-        const res = await callStripeApi(`/prices/${encodeURIComponent(priceId)}`, 'GET');
+        const res = await callStripeApi(`/prices/${encodeURIComponent(configuredPriceId)}`, 'GET');
         const unitAmount = Number(res.data?.unit_amount);
-        if (res.ok && Number.isFinite(unitAmount) && unitAmount >= 0) {
-          next[planId] = Math.round(unitAmount) / 100;
+        if (res.ok && res.data?.active !== false && Number.isFinite(unitAmount) && unitAmount >= 0) {
+          amounts[planId] = Math.round(unitAmount) / 100;
+          resolvedPriceIds[planId] = String(res.data.id || configuredPriceId);
+        } else {
+          needsCatalogLookup = true;
         }
       } catch {
-        // Keep exact Stripe catalog fallback if Stripe API is unreachable
+        // Keep configured price ID if Stripe API is temporarily unreachable
+        resolvedPriceIds[planId] = configuredPriceId;
       }
     }
-    livePriceCache = { fetchedAt: Date.now(), amounts: next };
-    return next;
+
+    // If a configured Price ID had a typo (e.g. l vs I) or was replaced in Stripe Dashboard,
+    // verify against the live active monthly prices in the connected Stripe account.
+    if (needsCatalogLookup) {
+      try {
+        const listRes = await callStripeApi(
+          '/prices?active=true&limit=30&expand[]=data.product',
+          'GET'
+        );
+        const items: any[] = Array.isArray(listRes.data?.data) ? listRes.data.data : [];
+        for (const price of items) {
+          if (!price?.id || price?.active === false) continue;
+          if (price?.recurring?.interval !== 'month') continue;
+          const unitAmount = Number(price.unit_amount);
+          if (!Number.isFinite(unitAmount) || unitAmount <= 0) continue;
+          const productName = String(
+            typeof price.product === 'object' ? price.product?.name || '' : ''
+          ).toLowerCase();
+
+          if (
+            !resolvedPriceIds.candidate_premium &&
+            (productName.includes('premium') || unitAmount === 2999)
+          ) {
+            resolvedPriceIds.candidate_premium = String(price.id);
+            amounts.candidate_premium = Math.round(unitAmount) / 100;
+          } else if (
+            !resolvedPriceIds.candidate_starter &&
+            (productName.includes('professional') ||
+              productName.includes('professionnel') ||
+              productName.includes('starter') ||
+              unitAmount === 1500)
+          ) {
+            resolvedPriceIds.candidate_starter = String(price.id);
+            amounts.candidate_starter = Math.round(unitAmount) / 100;
+          }
+        }
+      } catch {
+        // Non-blocking fallback
+      }
+    }
+
+    liveStripeCatalogCache = {
+      fetchedAt: Date.now(),
+      amounts,
+      resolvedPriceIds,
+    };
+    return liveStripeCatalogCache;
+  }
+
+  async function resolveEffectivePlanPriceId(planId: 'candidate_starter' | 'candidate_premium'): Promise<string> {
+    const live = await resolveLiveStripeCatalog();
+    return live.resolvedPriceIds[planId] || getPlanPriceId(planId);
   }
 
   router.get('/status', billingLimiter, async (req: AuthedRequest, res) => {
-    const liveAmounts = await resolveLiveStripeAmounts();
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    const liveCatalog = await resolveLiveStripeCatalog();
+    const hasSecret = Boolean(getStripeSecretKey());
     const plans = getBillingCatalog().map((plan) => {
-      const liveUsd = liveAmounts[plan.id];
+      const liveUsd = liveCatalog.amounts[plan.id];
+      const effectiveConfigured =
+        hasSecret && Boolean(liveCatalog.resolvedPriceIds[plan.id] || getPlanPriceId(plan.id));
       if (typeof liveUsd === 'number' && Number.isFinite(liveUsd)) {
         const formattedFr = liveUsd.toFixed(2).replace('.', ',');
         const formattedEn = liveUsd.toFixed(2);
         return {
           ...plan,
+          configured: effectiveConfigured,
           priceMonthlyUsd: liveUsd,
           priceLabelFr: `${formattedFr} $ / mois`,
           priceLabelEn: `$${formattedEn} / month`,
         };
       }
-      return plan;
+      return {
+        ...plan,
+        configured: effectiveConfigured,
+      };
     });
     const stripeConfigured = isStripeBillingConfigured();
     const sub = req.authUser?.uid ? getBillingSubscription(req.authUser.uid) : null;
@@ -881,6 +974,7 @@ export function createBillingRouter(): express.Router {
 
   // Live authenticated quota snapshot
   router.get('/quotas', billingLimiter, requireFirebaseAuth, (req: AuthedRequest, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
     const entitlements = getUserEntitlements(req.authUser);
     res.json({
       effectivePlanId: entitlements.effectivePlanId,
@@ -954,7 +1048,7 @@ export function createBillingRouter(): express.Router {
       return;
     }
 
-    const priceId = getPlanPriceId(planId);
+    const priceId = await resolveEffectivePlanPriceId(planId);
     if (!getStripeSecretKey() || !priceId) {
       res.status(503).json({
         error:
@@ -1013,7 +1107,7 @@ export function createBillingRouter(): express.Router {
         res.status(400).json({ error: 'Plan cible invalide (Starter ou Premium requis).' });
         return;
       }
-      const targetPriceId = getPlanPriceId(targetPlan);
+      const targetPriceId = await resolveEffectivePlanPriceId(targetPlan);
       if (!getStripeSecretKey() || !targetPriceId) {
         res.status(503).json({
           error:

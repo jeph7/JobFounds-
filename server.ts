@@ -4,8 +4,17 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import mammoth from 'mammoth';
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  CvImportValidationError,
+  EXPANDED_CV_PARSE_SCHEMA,
+  analyzeCvAgainstOffer,
+  buildExtractionReport,
+  hasSubstantiveCvContent,
+  normalizeParsedCv,
+  parseCvTextDeterministically,
+  processImportedCvFile,
+} from './serverCvEngine.ts';
 import {
   type AuthedRequest,
   attachFirebaseAuth,
@@ -918,76 +927,133 @@ Return ONLY a valid JSON object:
     }
   });
 
-  // MODULE 4 — NATIVE PDF / DOCX / TXT CV IMPORT
-  app.post('/api/cv/import-file', async (req, res) => {
+  // MODULE 4 — REAL PDF / DOCX / DOC / TXT CV IMPORT (STRICT VALIDATION & HONEST EXTRACTION)
+  app.post('/api/cv/import-file', uploadLimiter, async (req, res) => {
     try {
-      const { fileName = '', mimeType = '', base64Data = '', lang = 'en' } = req.body ?? {};
-      if (!base64Data) {
-        res.status(400).json({ error: 'No file data provided.' });
+      const { fileName = '', mimeType = '', base64Data = '', lang = 'fr' } = req.body ?? {};
+      const { cv, report } = await processImportedCvFile({
+        fileName: String(fileName || ''),
+        mimeType: String(mimeType || ''),
+        base64Data: String(base64Data || ''),
+        lang: String(lang || 'fr'),
+        model: MODEL,
+        getAiClient,
+      });
+
+      res.json({
+        ...cv,
+        extractionReport: report,
+      });
+    } catch (err) {
+      if (err instanceof CvImportValidationError) {
+        res.status(err.statusCode).json({
+          error: err.message,
+          code: err.code,
+        });
+        return;
+      }
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // MODULE 4B — OPTION B: AI-GUIDED STEP-BY-STEP CV CREATION FROM SCRATCH (STRICTLY FACTUAL)
+  app.post('/api/cv/guided-draft', aiLimiter, async (req, res) => {
+    try {
+      const { draft = {}, lang = 'fr' } = req.body ?? {};
+      const outputLang = getOutputLanguage(lang);
+      const fr = String(lang || 'fr').toLowerCase().startsWith('fr');
+
+      const normalizedInput = normalizeParsedCv(draft);
+      if (!normalizedInput.fullName && !normalizedInput.headline && normalizedInput.experiences.length === 0) {
+        res.status(400).json({
+          error: fr
+            ? 'Renseignez au minimum votre nom, poste visé ou une expérience avant de générer votre CV.'
+            : 'Please enter at least your name, target role, or one experience before generating your CV.',
+        });
         return;
       }
 
-      const ai = getAiClient();
-      const outputLang = getOutputLanguage(lang);
-      const lowerName = fileName.toLowerCase();
-      const integrityRule = `ABSOLUTE INTEGRITY RULE: Extract ONLY real information explicitly present in the uploaded CV document. NEVER invent, fabricate, or guess degrees, employers, dates, or skills. Preserve exact factual history.`;
+      const integrityRule =
+        'ABSOLUTE INTEGRITY RULE: Polish ONLY the real facts provided by the candidate. NEVER invent employers, degrees, certifications, dates, metrics, or skills not provided by the user. Craft a crisp 3-sentence professional summary and clean ATS-friendly action-verb highlights strictly from the user’s real inputs.';
 
-      const fileBuffer = Buffer.from(base64Data, 'base64');
-
-      // Native PDF multimodal extraction directly via Gemini
-      if (mimeType === 'application/pdf' || lowerName.endsWith('.pdf')) {
+      try {
+        const ai = getAiClient();
         const response = await ai.models.generateContent({
           model: MODEL,
-          contents: {
-            parts: [
-              {
-                inlineData: {
-                  mimeType: 'application/pdf',
-                  data: base64Data,
-                },
-              },
-              {
-                text: `Extract structured CV data faithfully from this PDF resume. Keep all facts truthful and exact. Use the resume's language or ${outputLang} for labels if needed. Assign clean alphanumeric IDs to experiences and education items.`,
-              },
-            ],
-          },
+          contents: `Polish this candidate's real step-by-step CV answers in ${outputLang}. Improve clarity, executive phrasing, and ATS readability while keeping every single fact 100% truthful.\n\nCANDIDATE INPUTS:\n${JSON.stringify(normalizedInput)}`,
           config: {
             systemInstruction: integrityRule,
             responseMimeType: 'application/json',
-            responseSchema: CV_PARSE_SCHEMA,
+            responseSchema: EXPANDED_CV_PARSE_SCHEMA,
           },
         });
-        res.json(parseJsonFromText(response.text));
+        const parsed = normalizeParsedCv(parseJsonFromText(response.text));
+        res.json({
+          cv: {
+            ...normalizedInput,
+            ...parsed,
+            fullName: parsed.fullName || normalizedInput.fullName,
+            email: parsed.email || normalizedInput.email,
+            phone: parsed.phone || normalizedInput.phone,
+            location: parsed.location || normalizedInput.location,
+            linkedin: parsed.linkedin || normalizedInput.linkedin,
+            experiences: parsed.experiences.length > 0 ? parsed.experiences : normalizedInput.experiences,
+            education: parsed.education.length > 0 ? parsed.education : normalizedInput.education,
+            skills: parsed.skills.length > 0 ? parsed.skills : normalizedInput.skills,
+            softSkills: parsed.softSkills.length > 0 ? parsed.softSkills : normalizedInput.softSkills,
+            languages: parsed.languages.length > 0 ? parsed.languages : normalizedInput.languages,
+            certifications:
+              parsed.certifications.length > 0 ? parsed.certifications : normalizedInput.certifications,
+            projects: parsed.projects.length > 0 ? parsed.projects : normalizedInput.projects,
+            otherInfo: parsed.otherInfo || normalizedInput.otherInfo,
+          },
+          aiPolished: true,
+        });
+        return;
+      } catch {
+        // Deterministic factual synthesis fallback
+        const fallbackSummary =
+          normalizedInput.summary ||
+          (fr
+            ? `${normalizedInput.headline || 'Professionnel'} basé(e) à ${normalizedInput.location || 'l’international'}, disposant de compétences avérées en ${normalizedInput.skills.slice(0, 5).join(', ') || 'son domaine d’expertise'}.`
+            : `${normalizedInput.headline || 'Professional'} based in ${normalizedInput.location || 'international markets'}, bringing verified strengths in ${normalizedInput.skills.slice(0, 5).join(', ') || 'core domain competencies'}.`);
+        res.json({
+          cv: {
+            ...normalizedInput,
+            summary: fallbackSummary,
+          },
+          aiPolished: false,
+        });
+      }
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
+  // MODULE 4C — JOB OFFER VS CV ATS COMPARISON (ZERO FABRICATION)
+  app.post('/api/cv/offer-match', aiLimiter, async (req, res) => {
+    try {
+      const { cvData = {}, offerText = '', lang = 'fr' } = req.body ?? {};
+      if (!String(offerText || '').trim()) {
+        res.status(400).json({
+          error:
+            String(lang).startsWith('fr')
+              ? 'Sélectionnez une offre ou collez sa description pour lancer la comparaison ATS.'
+              : 'Select a job offer or paste its description to run ATS comparison.',
+        });
         return;
       }
 
-      // Native DOCX extraction via mammoth
-      let extractedText = '';
-      if (
-        lowerName.endsWith('.docx') ||
-        mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
-      ) {
-        const mammothRes = await mammoth.extractRawText({ buffer: fileBuffer });
-        extractedText = mammothRes.value || '';
-      } else {
-        extractedText = fileBuffer.toString('utf8');
-      }
-
-      if (!extractedText.trim()) {
-        res.status(400).json({ error: 'Could not extract readable text from the uploaded file.' });
-        return;
-      }
-
-      const response = await ai.models.generateContent({
+      const result = await analyzeCvAgainstOffer({
+        cv: cvData,
+        offerText: String(offerText),
+        lang: String(lang || 'fr'),
         model: MODEL,
-        contents: `Extract structured CV data faithfully from this extracted document text. Preserve every real fact without inventing anything missing.\n\nDOCUMENT TEXT:\n${extractedText.slice(0, 30000)}`,
-        config: {
-          systemInstruction: integrityRule,
-          responseMimeType: 'application/json',
-          responseSchema: CV_PARSE_SCHEMA,
-        },
+        getAiClient,
       });
-      res.json(parseJsonFromText(response.text));
+      res.json(result);
     } catch (err) {
       const { status, message } = formatApiError(err);
       res.status(status).json({ error: message });
@@ -1064,16 +1130,65 @@ Return ONLY a valid JSON object:
       }
 
       if (action === 'import_parse') {
-        const response = await ai.models.generateContent({
-          model: MODEL,
-          contents: `Extract structured CV data from this raw resume text. Preserve every fact faithfully without inventing anything missing. Output text in the original resume's language or ${outputLang}.\n\nRAW CV TEXT:\n${rawText}`,
-          config: {
-            systemInstruction: integrityRule,
-            responseMimeType: 'application/json',
-            responseSchema: CV_PARSE_SCHEMA,
-          },
+        const cleanRaw = String(rawText || '').trim();
+        if (cleanRaw.length < 25) {
+          res.status(400).json({
+            error:
+              String(lang).startsWith('fr')
+                ? 'Le texte collé est trop court pour contenir un CV exploitable.'
+                : 'Pasted text is too short to contain a valid resume.',
+          });
+          return;
+        }
+        try {
+          const response = await ai.models.generateContent({
+            model: MODEL,
+            contents: `Extract ALL structured CV data faithfully from this raw resume text (fullName, headline, email, phone, location, linkedin, summary, experiences, education, technical skills, softSkills, languages, certifications, projects, otherInfo). Preserve every fact faithfully without inventing anything missing. Output text in the original resume's language or ${outputLang}.\n\nRAW CV TEXT:\n${cleanRaw.slice(0, 32000)}`,
+            config: {
+              systemInstruction: integrityRule,
+              responseMimeType: 'application/json',
+              responseSchema: EXPANDED_CV_PARSE_SCHEMA,
+            },
+          });
+          const parsed = normalizeParsedCv(parseJsonFromText(response.text));
+          if (hasSubstantiveCvContent(parsed)) {
+            res.json({
+              ...parsed,
+              extractionReport: buildExtractionReport({
+                fileName: 'pasted_cv.txt',
+                format: 'txt',
+                sizeBytes: Buffer.byteLength(cleanRaw, 'utf8'),
+                extractedChars: cleanRaw.length,
+                method: 'gemini_structured',
+                parsed,
+              }),
+            });
+            return;
+          }
+        } catch {
+          // Fallback to deterministic parser below
+        }
+        const deterministic = parseCvTextDeterministically(cleanRaw);
+        if (!hasSubstantiveCvContent(deterministic)) {
+          res.status(422).json({
+            error:
+              String(lang).startsWith('fr')
+                ? 'Impossible d’identifier des informations de CV structurées dans ce texte. Vérifiez le contenu collé.'
+                : 'Could not extract structured CV fields from this text. Please verify the pasted content.',
+          });
+          return;
+        }
+        res.json({
+          ...deterministic,
+          extractionReport: buildExtractionReport({
+            fileName: 'pasted_cv.txt',
+            format: 'txt',
+            sizeBytes: Buffer.byteLength(cleanRaw, 'utf8'),
+            extractedChars: cleanRaw.length,
+            method: 'deterministic_parser',
+            parsed: deterministic,
+          }),
         });
-        res.json(parseJsonFromText(response.text));
         return;
       }
 

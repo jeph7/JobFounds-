@@ -240,7 +240,16 @@ export function subscribeUserCvs(uid: string, onData: (items: CvDocument[]) => v
           id: data.id || d.id,
           versionName: data.versionName || 'CV',
           updatedAt: data.updatedDate || new Date().toISOString().slice(0, 10),
-          template: data.template || 'executive',
+          template: data.template || 'classic',
+          accentColor: typeof data.accentColor === 'string' ? data.accentColor : undefined,
+          fontFamily:
+            data.fontFamily === 'serif' || data.fontFamily === 'mono' || data.fontFamily === 'sans'
+              ? data.fontFamily
+              : undefined,
+          layout:
+            data.layout === 'sidebar' || data.layout === 'split' || data.layout === 'single'
+              ? data.layout
+              : undefined,
           fullName: data.fullName || '',
           headline: data.headline || '',
           email: data.email || '',
@@ -251,7 +260,11 @@ export function subscribeUserCvs(uid: string, onData: (items: CvDocument[]) => v
           experiences: Array.isArray(data.experiences) ? data.experiences : [],
           education: Array.isArray(data.education) ? data.education : [],
           skills: Array.isArray(data.skills) ? data.skills : [],
+          softSkills: Array.isArray(data.softSkills) ? data.softSkills : [],
           languages: Array.isArray(data.languages) ? data.languages : [],
+          certifications: Array.isArray(data.certifications) ? data.certifications : [],
+          projects: Array.isArray(data.projects) ? data.projects : [],
+          otherInfo: typeof data.otherInfo === 'string' ? data.otherInfo : '',
         };
       });
       onData(list);
@@ -266,9 +279,14 @@ export async function saveUserCv(uid: string, cv: CvDocument): Promise<void> {
   const ref = doc(db, 'users', uid, 'cvs', id);
   try {
     const snap = await getDoc(ref);
-    const fields = {
+    const fields: Record<string, any> = {
       versionName: cap(cv.versionName, 140) || 'CV',
-      template: cv.template,
+      template: cv.template || 'classic',
+      accentColor: cap(cv.accentColor, 24) || '#102B52',
+      fontFamily:
+        cv.fontFamily === 'serif' || cv.fontFamily === 'mono' ? cv.fontFamily : 'sans',
+      layout:
+        cv.layout === 'sidebar' || cv.layout === 'split' ? cv.layout : 'single',
       fullName: cap(cv.fullName, 120),
       headline: cap(cv.headline, 220),
       email: cap(cv.email, 200),
@@ -279,7 +297,11 @@ export async function saveUserCv(uid: string, cv: CvDocument): Promise<void> {
       experiences: (cv.experiences || []).slice(0, 25),
       education: (cv.education || []).slice(0, 15),
       skills: capList(cv.skills, 40, 80),
+      softSkills: capList(cv.softSkills, 25, 80),
       languages: capList(cv.languages, 15, 80),
+      certifications: (cv.certifications || []).slice(0, 20),
+      projects: (cv.projects || []).slice(0, 15),
+      otherInfo: cap(cv.otherInfo, 2000),
       updatedDate: cap(cv.updatedAt, 32) || new Date().toISOString().slice(0, 10),
       updatedAt: serverTimestamp(),
     };
