@@ -1,4 +1,6 @@
+import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
+import type { Request, Response } from 'express';
 import {
   type ApplicationDeliveryStatus,
   type ApplicationSubmissionChannel,
@@ -8,6 +10,7 @@ import {
   createNotification,
   hasUserAppliedToOffer,
   isSourceEnabled,
+  recordEmailTrackingEvent,
   recordSourceCall,
 } from './serverEngineDb.ts';
 import { verifyCorporateDomainMx } from './serverWorkerEngine.ts';
@@ -516,6 +519,20 @@ function validateAndSanitizeAttachments(rawAttachments?: ApplicationAttachmentPa
   return { resendAttachments, metadata };
 }
 
+function getPublicTrackingOrigin(): string {
+  const raw = (process.env.APP_URL || '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:') return '';
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.local')) return '';
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
 function buildApplicationEmailHtml(params: {
   candidateName: string;
   candidateEmail: string;
@@ -524,12 +541,17 @@ function buildApplicationEmailHtml(params: {
   opportunityType: 'published_job' | 'hidden_opportunity';
   coverLetter: string;
   attachmentsCount: number;
+  trackingPixelUrl?: string;
 }): string {
   const safeBody = escapeHtml(params.coverLetter).replace(/\n/g, '<br />');
   const headerBadge =
     params.opportunityType === 'hidden_opportunity'
       ? 'Targeted Spontaneous Application'
       : 'Professional Application';
+  const pixelImg =
+    params.trackingPixelUrl && params.trackingPixelUrl.startsWith('https://')
+      ? `<img src="${escapeHtml(params.trackingPixelUrl)}" width="1" height="1" alt="" style="display:block;border:0;width:1px;height:1px;opacity:0;" />`
+      : '';
   return `<!doctype html>
 <html lang="en">
   <body style="margin:0;padding:24px;background-color:#F8FAFC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0F172A;">
@@ -553,6 +575,7 @@ function buildApplicationEmailHtml(params: {
         </td>
       </tr>
     </table>
+    ${pixelImg}
   </body>
 </html>`;
 }
@@ -681,6 +704,12 @@ export async function submitRealApplication(
     }
 
     try {
+      const trackingToken = crypto.randomBytes(24).toString('hex');
+      const trackingOrigin = getPublicTrackingOrigin();
+      const trackingPixelUrl = trackingOrigin
+        ? `${trackingOrigin}/api/track/email-open/${trackingToken}.gif`
+        : '';
+
       const payload: Record<string, any> = {
         from: fromEmail,
         to: [recipientEmail],
@@ -695,7 +724,12 @@ export async function submitRealApplication(
           opportunityType: input.opportunityType,
           coverLetter,
           attachmentsCount: resendAttachments.length,
+          trackingPixelUrl,
         }),
+        tags: [
+          { name: 'source', value: 'jobfounds' },
+          { name: 'channel', value: 'application' },
+        ],
       };
       if (resendAttachments.length > 0) {
         payload.attachments = resendAttachments;
@@ -774,6 +808,7 @@ export async function submitRealApplication(
         transmitted: true,
         deliveryStatus: 'transmitted_email',
         providerMessageId: messageId,
+        trackingToken,
         submissionSource: input.submissionSource,
       });
 
@@ -970,5 +1005,204 @@ export async function submitRealApplication(
     availabilityCheck,
     message:
       'Dossier prêt. Ouvrez le formulaire officiel de l’employeur pour soumettre votre candidature, puis confirmez l’envoi une fois terminé.',
+  };
+}
+
+// =============================================================================
+// REAL EMAIL OPEN & DELIVERY TRACKING (RESEND SVIX WEBHOOK + 1x1 PIXEL)
+// =============================================================================
+
+const TRANSPARENT_1X1_GIF = Buffer.from(
+  'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+  'base64'
+);
+
+const RESEND_WEBHOOK_TOLERANCE_SECONDS = 300; // ±5 minutes replay protection
+
+/**
+ * Verifies Resend's official Svix webhook signature (`svix-id`, `svix-timestamp`, `svix-signature`).
+ * Supports standard Svix secrets (`whsec_<base64>`) as well as raw shared secrets.
+ */
+export function verifyResendWebhookSignature(params: {
+  rawBody: Buffer | string;
+  svixId: string;
+  svixTimestamp: string;
+  svixSignature: string;
+  secret: string;
+  nowMs?: number;
+}): { valid: boolean; reason?: string } {
+  const { rawBody, svixId, svixTimestamp, svixSignature, secret } = params;
+  const cleanSecret = (secret || '').trim();
+  if (!cleanSecret) return { valid: false, reason: 'Webhook secret not configured' };
+  if (!svixId || !svixTimestamp || !svixSignature) {
+    return { valid: false, reason: 'Missing required Svix signature headers' };
+  }
+
+  const tsNum = Number(svixTimestamp);
+  if (!Number.isFinite(tsNum) || tsNum <= 0) {
+    return { valid: false, reason: 'Invalid Svix timestamp' };
+  }
+  const nowSeconds = Math.floor((params.nowMs ?? Date.now()) / 1000);
+  if (Math.abs(nowSeconds - tsNum) > RESEND_WEBHOOK_TOLERANCE_SECONDS) {
+    return { valid: false, reason: 'Webhook timestamp outside tolerance window' };
+  }
+
+  const secretKeyBytes = cleanSecret.startsWith('whsec_')
+    ? Buffer.from(cleanSecret.slice('whsec_'.length), 'base64')
+    : Buffer.from(cleanSecret, 'utf8');
+  if (secretKeyBytes.length === 0) {
+    return { valid: false, reason: 'Malformed webhook secret' };
+  }
+
+  const bodyStr = Buffer.isBuffer(rawBody) ? rawBody.toString('utf8') : String(rawBody || '');
+  const signedPayload = `${svixId}.${svixTimestamp}.${bodyStr}`;
+  const expectedB64 = crypto
+    .createHmac('sha256', secretKeyBytes)
+    .update(signedPayload, 'utf8')
+    .digest('base64');
+  const expectedBuf = Buffer.from(expectedB64, 'utf8');
+
+  // Svix header can contain multiple space-separated entries like "v1,<b64> v1,<b64>"
+  const candidates = svixSignature
+    .trim()
+    .split(/\s+/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+
+  for (const entry of candidates) {
+    const commaIdx = entry.indexOf(',');
+    if (commaIdx <= 0) continue;
+    const version = entry.slice(0, commaIdx).trim();
+    const sig = entry.slice(commaIdx + 1).trim();
+    if (version !== 'v1' || !sig) continue;
+    const sigBuf = Buffer.from(sig, 'utf8');
+    if (sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return { valid: true };
+    }
+  }
+
+  return { valid: false, reason: 'Signature mismatch' };
+}
+
+/**
+ * Express handler for `POST /api/webhooks/resend` (mounted with `express.raw({ type: 'application/json' })`).
+ * Fails closed (503) if `RESEND_WEBHOOK_SECRET` is unset and rejects invalid signatures with 401.
+ */
+export function createResendWebhookHandler() {
+  return (req: Request, res: Response) => {
+    const secret = (process.env.RESEND_WEBHOOK_SECRET || '').trim();
+    if (!secret) {
+      return res.status(503).json({
+        error: 'RESEND_WEBHOOK_SECRET is not configured on the server.',
+      });
+    }
+
+    const rawBody = Buffer.isBuffer(req.body)
+      ? req.body
+      : typeof req.body === 'string'
+        ? Buffer.from(req.body, 'utf8')
+        : null;
+
+    if (!rawBody || rawBody.length === 0) {
+      return res.status(400).json({ error: 'Empty webhook payload.' });
+    }
+
+    const svixId = String(req.headers['svix-id'] || '').trim();
+    const svixTimestamp = String(req.headers['svix-timestamp'] || '').trim();
+    const svixSignature = String(req.headers['svix-signature'] || '').trim();
+
+    const verified = verifyResendWebhookSignature({
+      rawBody,
+      svixId,
+      svixTimestamp,
+      svixSignature,
+      secret,
+    });
+    if (!verified.valid) {
+      return res.status(401).json({ error: verified.reason || 'Invalid webhook signature.' });
+    }
+
+    let event: any;
+    try {
+      event = JSON.parse(rawBody.toString('utf8'));
+    } catch {
+      return res.status(400).json({ error: 'Invalid JSON payload.' });
+    }
+
+    const rawType = String(event?.type || '').trim().toLowerCase();
+    const data = event?.data && typeof event.data === 'object' ? event.data : {};
+    const emailId = clampStr(String(data.email_id || data.id || ''), 160);
+    const occurredAt = typeof event?.created_at === 'string' ? event.created_at : undefined;
+
+    if (!emailId) {
+      return res.status(200).json({ received: true, ignored: true, reason: 'missing_email_id' });
+    }
+
+    let mappedType: 'opened' | 'clicked' | 'delivered' | 'bounced' | 'complained' | null = null;
+    let detail = '';
+    if (rawType === 'email.opened') {
+      mappedType = 'opened';
+    } else if (rawType === 'email.clicked') {
+      mappedType = 'clicked';
+      const clickedLink = typeof data?.click?.link === 'string' ? data.click.link : '';
+      if (clickedLink) detail = clampStr(clickedLink, 180);
+    } else if (rawType === 'email.delivered') {
+      mappedType = 'delivered';
+    } else if (rawType === 'email.bounced') {
+      mappedType = 'bounced';
+      detail = clampStr(String(data?.bounce?.message || data?.bounce?.type || ''), 240);
+    } else if (rawType === 'email.complained') {
+      mappedType = 'complained';
+    }
+
+    if (!mappedType) {
+      return res.status(200).json({ received: true, ignored: true, eventType: rawType });
+    }
+
+    const result = recordEmailTrackingEvent({
+      providerMessageId: emailId,
+      eventType: mappedType,
+      source: 'resend_webhook',
+      occurredAt,
+      detail,
+    });
+
+    return res.status(200).json({
+      received: true,
+      eventType: mappedType,
+      matched: result.matched,
+      firstOpen: result.firstOpen,
+    });
+  };
+}
+
+/**
+ * Express handler for `GET /api/track/email-open/:token.gif`.
+ * Validates a 48-char opaque hex token (192 bits of entropy), records the real open event
+ * for transmitted submissions, and always returns a 1x1 transparent GIF with no-store headers.
+ */
+export function createEmailOpenPixelHandler() {
+  return (req: Request, res: Response) => {
+    const rawParam = String(req.params?.token || '').trim().toLowerCase();
+    const token = rawParam.endsWith('.gif') ? rawParam.slice(0, -4) : rawParam;
+
+    if (/^[a-f0-9]{48}$/.test(token)) {
+      try {
+        recordEmailTrackingEvent({
+          trackingToken: token,
+          eventType: 'opened',
+          source: 'tracking_pixel',
+        });
+      } catch (err) {
+        console.warn('[EmailTrack] Pixel recording error:', err instanceof Error ? err.message : err);
+      }
+    }
+
+    res.setHeader('Content-Type', 'image/gif');
+    res.setHeader('Content-Length', String(TRANSPARENT_1X1_GIF.length));
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, private');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+    return res.status(200).end(TRANSPARENT_1X1_GIF);
   };
 }

@@ -207,6 +207,9 @@ export interface ApplicationSubmissionRecord {
   employerStatus: EmployerApplicationStatus;
   employerReply: string;
   employerRepliedAt: string | null;
+  openedAt: string | null;
+  lastOpenedAt: string | null;
+  openCount: number;
   errorMessage: string;
   createdAt: string;
   updatedAt: string;
@@ -1081,6 +1084,19 @@ export function getEngineDb(): DatabaseSync {
   if (!subCols.has('opened_at')) {
     db.exec('ALTER TABLE application_submissions ADD COLUMN opened_at TEXT');
   }
+  if (!subCols.has('last_opened_at')) {
+    db.exec('ALTER TABLE application_submissions ADD COLUMN last_opened_at TEXT');
+  }
+  if (!subCols.has('open_count')) {
+    db.exec('ALTER TABLE application_submissions ADD COLUMN open_count INTEGER NOT NULL DEFAULT 0');
+  }
+  if (!subCols.has('tracking_token')) {
+    db.exec("ALTER TABLE application_submissions ADD COLUMN tracking_token TEXT NOT NULL DEFAULT ''");
+  }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_app_sub_provider_msg_id ON application_submissions(provider_message_id);
+    CREATE INDEX IF NOT EXISTS idx_app_sub_tracking_token ON application_submissions(tracking_token);
+  `);
 
   // Safe idempotent migration for account_directory if created with earlier draft columns
   const dirColsInitial = new Set(
@@ -2754,6 +2770,9 @@ function mapApplicationSubmissionRow(r: any): ApplicationSubmissionRecord {
     employerStatus: (r.employer_status || 'received') as EmployerApplicationStatus,
     employerReply: r.employer_reply || '',
     employerRepliedAt: r.employer_replied_at || null,
+    openedAt: r.opened_at || null,
+    lastOpenedAt: r.last_opened_at || null,
+    openCount: Number(r.open_count || 0),
     errorMessage: r.error_message || '',
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -2786,6 +2805,7 @@ export function createApplicationSubmission(input: {
   transmitted: boolean;
   deliveryStatus: ApplicationDeliveryStatus;
   providerMessageId?: string;
+  trackingToken?: string;
   errorMessage?: string;
   submissionSource?: 'manual' | 'auto_apply';
 }): ApplicationSubmissionRecord {
@@ -2793,6 +2813,7 @@ export function createApplicationSubmission(input: {
   const id = `sub_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   const now = new Date().toISOString();
   const safeSource = input.submissionSource === 'auto_apply' ? 'auto_apply' : 'manual';
+  const safeToken = clampStr(input.trackingToken || '', 96);
   db.prepare(`
     INSERT INTO application_submissions (
       id, user_id, recruiter_id, candidate_name, candidate_email,
@@ -2801,8 +2822,8 @@ export function createApplicationSubmission(input: {
       official_url, subject, cover_letter_preview, cover_letter_full, cv_version_name,
       attachments_json, attachments_data_json,
       explicit_authorization, authorization_timestamp, transmitted, delivery_status,
-      provider_message_id, employer_status, error_message, submission_source, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?)
+      provider_message_id, tracking_token, employer_status, error_message, submission_source, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?)
   `).run(
     id,
     clampStr(input.userId, 128),
@@ -2830,6 +2851,7 @@ export function createApplicationSubmission(input: {
     input.transmitted ? 1 : 0,
     input.deliveryStatus,
     clampStr(input.providerMessageId || '', 160),
+    safeToken,
     clampStr(input.errorMessage || '', 500),
     safeSource,
     now,
@@ -2953,6 +2975,46 @@ export function confirmPortalSubmission(params: {
         updated_at = ?
     WHERE id = ? AND user_id = ?
   `).run(now, clampStr(params.portalReference || '', 140), now, params.submissionId, params.userId);
+
+  // Sync any campaign opportunity linked to this portal submission
+  const linkedOpps = db
+    .prepare(
+      `SELECT co.*, c.name AS campaign_name
+       FROM campaign_opportunities co
+       LEFT JOIN campaigns c ON c.id = co.campaign_id
+       WHERE co.submission_id = ? AND co.user_id = ?`
+    )
+    .all(params.submissionId, params.userId) as any[];
+  const advancedStatuses = new Set(['sent', 'confirmed', 'reply_received', 'interview', 'offer', 'rejected']);
+  for (const oppRow of linkedOpps) {
+    const opp = mapCampaignOpportunityRow(oppRow);
+    const nextStatus: CampaignOpportunityStatus = advancedStatuses.has(opp.status) ? opp.status : 'sent';
+    const refNote = params.portalReference
+      ? `Soumission portail confirmée (réf. ${clampStr(params.portalReference, 80)})`
+      : 'Soumission portail employeur confirmée par le candidat';
+    const nextEvents = [
+      ...opp.events,
+      { at: now, status: nextStatus, note: refNote },
+    ].slice(-25);
+    db.prepare(
+      `UPDATE campaign_opportunities
+       SET status = ?, events_json = ?, updated_at = ?
+       WHERE id = ? AND user_id = ?`
+    ).run(nextStatus, JSON.stringify(nextEvents), now, opp.id, params.userId);
+    refreshCampaignStatsFromDb(opp.campaignId, params.userId);
+    if (!advancedStatuses.has(opp.status)) {
+      logCampaignActivity({
+        userId: params.userId,
+        campaignId: opp.campaignId,
+        campaignName: String(oppRow.campaign_name || ''),
+        eventType: 'application_sent',
+        title: `Candidature confirmée chez ${existing.companyName}`,
+        description: `${existing.roleTitle} — ${refNote}.`,
+        metadata: { submissionId: params.submissionId, opportunityId: opp.id, channel: 'official_portal' },
+      });
+    }
+  }
+
   return getApplicationSubmissionById(params.submissionId, params.userId);
 }
 
@@ -6952,6 +7014,383 @@ export function updateCampaignOpportunityStatus(params: {
   return updated ? mapCampaignOpportunityRow(updated) : null;
 }
 
+/**
+ * Links a manually submitted application (`application_submissions.id`) back to its
+ * corresponding `campaign_opportunities` row (strictly scoped to `user_id`), so subsequent
+ * Resend webhook / tracking pixel open events & portal confirmations update the exact card.
+ */
+export function linkSubmissionToCampaignOpportunity(params: {
+  userId: string;
+  submissionId: string;
+  campaignId?: string;
+  campaignOpportunityId?: string;
+  companyName: string;
+  roleTitle: string;
+  officialUrl?: string;
+  transmitted: boolean;
+  channel: ApplicationSubmissionChannel;
+}): CampaignOpportunityRecord | null {
+  const db = getEngineDb();
+  const cleanUid = clampStr(params.userId, 128);
+  const cleanSubId = clampStr(params.submissionId, 128);
+  if (!cleanUid || !cleanSubId) return null;
+
+  let row: any = null;
+  const cleanCampId = clampStr(params.campaignId || '', 128);
+  const cleanOppId = clampStr(params.campaignOpportunityId || '', 128);
+
+  if (cleanOppId && cleanCampId) {
+    row = db
+      .prepare(
+        `SELECT co.*, c.name AS campaign_name
+         FROM campaign_opportunities co
+         LEFT JOIN campaigns c ON c.id = co.campaign_id
+         WHERE co.id = ? AND co.campaign_id = ? AND co.user_id = ?
+         LIMIT 1`
+      )
+      .get(cleanOppId, cleanCampId, cleanUid);
+  }
+
+  // Fallback: match an unlinked opportunity in one of the user's campaigns for the same company + role or URL
+  if (!row) {
+    const cleanUrl = sanitizeHttpUrl(params.officialUrl);
+    const normComp = clampStr(params.companyName, 160).trim().toLowerCase();
+    const normRole = clampStr(params.roleTitle, 180).trim().toLowerCase();
+    if (cleanUrl) {
+      row = db
+        .prepare(
+          `SELECT co.*, c.name AS campaign_name
+           FROM campaign_opportunities co
+           LEFT JOIN campaigns c ON c.id = co.campaign_id
+           WHERE co.user_id = ? AND co.submission_id = '' AND co.official_url = ?
+           ORDER BY co.updated_at DESC LIMIT 1`
+        )
+        .get(cleanUid, cleanUrl);
+    }
+    if (!row && normComp && normRole) {
+      row = db
+        .prepare(
+          `SELECT co.*, c.name AS campaign_name
+           FROM campaign_opportunities co
+           LEFT JOIN campaigns c ON c.id = co.campaign_id
+           WHERE co.user_id = ? AND co.submission_id = ''
+             AND LOWER(TRIM(co.company_name)) = ? AND LOWER(TRIM(co.role_title)) = ?
+           ORDER BY co.updated_at DESC LIMIT 1`
+        )
+        .get(cleanUid, normComp, normRole);
+    }
+  }
+
+  if (!row) return null;
+
+  const existing = mapCampaignOpportunityRow(row);
+  const now = new Date().toISOString();
+  const advancedStatuses = new Set(['confirmed', 'reply_received', 'interview', 'offer', 'rejected']);
+  const nextStatus: CampaignOpportunityStatus = advancedStatuses.has(existing.status)
+    ? existing.status
+    : params.transmitted
+      ? 'sent'
+      : 'pending_apply';
+
+  const note = params.transmitted
+    ? params.channel === 'resend_email'
+      ? 'Candidature envoyée par e-mail vérifié depuis Job-Boost'
+      : params.channel === 'jobfounds_direct'
+        ? 'Candidature transmise directement à l’employeur JOBFOUNDS'
+        : 'Candidature enregistrée comme envoyée'
+    : 'Dossier préparé — en attente de confirmation sur le portail officiel';
+
+  const nextEvents = [
+    ...existing.events,
+    { at: now, status: nextStatus, note },
+  ].slice(-25);
+
+  db.prepare(
+    `UPDATE campaign_opportunities
+     SET status = ?, submission_id = ?, events_json = ?, updated_at = ?
+     WHERE id = ? AND user_id = ?`
+  ).run(nextStatus, cleanSubId, JSON.stringify(nextEvents), now, existing.id, cleanUid);
+
+  refreshCampaignStatsFromDb(existing.campaignId, cleanUid);
+
+  if (params.transmitted && existing.status !== 'sent' && !advancedStatuses.has(existing.status)) {
+    logCampaignActivity({
+      userId: cleanUid,
+      campaignId: existing.campaignId,
+      campaignName: String(row.campaign_name || ''),
+      eventType: 'application_sent',
+      title: `Candidature envoyée chez ${existing.companyName}`,
+      description: `${existing.roleTitle} — ${note}.`,
+      metadata: {
+        submissionId: cleanSubId,
+        opportunityId: existing.id,
+        channel: params.channel,
+      },
+    });
+  }
+
+  const updated = db.prepare('SELECT * FROM campaign_opportunities WHERE id = ?').get(existing.id) as any;
+  return updated ? mapCampaignOpportunityRow(updated) : null;
+}
+
+export interface EmailTrackingResult {
+  matched: boolean;
+  firstOpen: boolean;
+  submissionId: string;
+  userId: string;
+  linkedCampaignIds: string[];
+  eventType: 'opened' | 'clicked' | 'delivered' | 'bounced' | 'complained';
+}
+
+/**
+ * Records a real, verifiable email tracking event from either:
+ *  - Resend official webhook (`providerMessageId` verified via Svix HMAC-SHA256)
+ *  - Embedded 1x1 open-tracking pixel (`trackingToken`, 192-bit opaque hex)
+ * Synchronizes `application_submissions`, linked `campaign_opportunities`,
+ * Job-Boost stats, `campaign_activity_logs`, and candidate notifications.
+ */
+export function recordEmailTrackingEvent(params: {
+  providerMessageId?: string;
+  trackingToken?: string;
+  eventType: 'opened' | 'clicked' | 'delivered' | 'bounced' | 'complained';
+  source: 'resend_webhook' | 'tracking_pixel';
+  occurredAt?: string;
+  detail?: string;
+}): EmailTrackingResult {
+  const db = getEngineDb();
+  const cleanMsgId = clampStr(params.providerMessageId || '', 160);
+  const cleanToken = clampStr(params.trackingToken || '', 96);
+
+  let row: any = null;
+  if (cleanMsgId) {
+    row = db
+      .prepare(
+        `SELECT * FROM application_submissions
+         WHERE provider_message_id = ? AND transmitted = 1
+         ORDER BY created_at DESC LIMIT 1`
+      )
+      .get(cleanMsgId);
+  } else if (cleanToken) {
+    row = db
+      .prepare(
+        `SELECT * FROM application_submissions
+         WHERE tracking_token = ? AND transmitted = 1
+         ORDER BY created_at DESC LIMIT 1`
+      )
+      .get(cleanToken);
+  }
+
+  if (!row) {
+    return {
+      matched: false,
+      firstOpen: false,
+      submissionId: '',
+      userId: '',
+      linkedCampaignIds: [],
+      eventType: params.eventType,
+    };
+  }
+
+  const subId = String(row.id);
+  const userId = String(row.user_id);
+  const companyName = String(row.company_name || '');
+  const roleTitle = String(row.role_title || '');
+  const recipientEmail = String(row.recipient_email || '');
+  const now = params.occurredAt && !Number.isNaN(Date.parse(params.occurredAt))
+    ? new Date(params.occurredAt).toISOString()
+    : new Date().toISOString();
+
+  const linkedOpps = db
+    .prepare(
+      `SELECT co.*, c.name AS campaign_name
+       FROM campaign_opportunities co
+       LEFT JOIN campaigns c ON c.id = co.campaign_id
+       WHERE co.submission_id = ? AND co.user_id = ?`
+    )
+    .all(subId, userId) as any[];
+  const linkedCampaignIds = Array.from(new Set(linkedOpps.map((o) => String(o.campaign_id))));
+
+  if (params.eventType === 'opened' || params.eventType === 'clicked') {
+    const firstOpen = !row.opened_at;
+    const nextOpenedAt = row.opened_at ? String(row.opened_at) : now;
+    const nextOpenCount = Number(row.open_count || 0) + 1;
+    const currentEmpStatus = String(row.employer_status || 'received');
+    const nextEmpStatus = currentEmpStatus === 'received' ? 'viewed' : currentEmpStatus;
+
+    db.prepare(
+      `UPDATE application_submissions
+       SET opened_at = ?, last_opened_at = ?, open_count = ?, employer_status = ?, updated_at = ?
+       WHERE id = ? AND user_id = ?`
+    ).run(nextOpenedAt, now, nextOpenCount, nextEmpStatus, now, subId, userId);
+
+    const sourceLabel =
+      params.source === 'resend_webhook'
+        ? params.eventType === 'clicked'
+          ? 'Lien consulté par le recruteur (suivi e-mail Resend)'
+          : 'E-mail de candidature ouvert par le recruteur (suivi Resend)'
+        : 'E-mail de candidature ouvert par le recruteur';
+
+    for (const oppRow of linkedOpps) {
+      const opp = mapCampaignOpportunityRow(oppRow);
+      const nextOppStatus: CampaignOpportunityStatus =
+        opp.status === 'sent' ? 'confirmed' : opp.status;
+      const oppFirstOpen = !opp.openedAt;
+      const nextOppOpenedAt = opp.openedAt || now;
+      const nextEvents = oppFirstOpen
+        ? [
+            ...opp.events,
+            {
+              at: now,
+              status: nextOppStatus,
+              note: clampStr(params.detail ? `${sourceLabel} — ${params.detail}` : sourceLabel, 300),
+            },
+          ].slice(-25)
+        : opp.events;
+
+      db.prepare(
+        `UPDATE campaign_opportunities
+         SET status = ?, opened_at = ?, events_json = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      ).run(nextOppStatus, nextOppOpenedAt, JSON.stringify(nextEvents), now, opp.id, userId);
+
+      refreshCampaignStatsFromDb(opp.campaignId, userId);
+
+      if (oppFirstOpen) {
+        logCampaignActivity({
+          userId,
+          campaignId: opp.campaignId,
+          campaignName: String(oppRow.campaign_name || ''),
+          eventType: 'application_opened',
+          title: `Candidature ouverte par ${companyName}`,
+          description: `${roleTitle} (${recipientEmail || companyName}) — ${sourceLabel}.`,
+          metadata: {
+            submissionId: subId,
+            opportunityId: opp.id,
+            source: params.source,
+            eventType: params.eventType,
+            openedAt: nextOppOpenedAt,
+          },
+        });
+      }
+    }
+
+    if (firstOpen) {
+      // Log standalone open in Job-Boost activity feed if not already linked to a campaign opportunity
+      if (linkedOpps.length === 0) {
+        logCampaignActivity({
+          userId,
+          campaignId: '',
+          campaignName: 'Candidature directe',
+          eventType: 'application_opened',
+          title: `Candidature ouverte par ${companyName}`,
+          description: `${roleTitle} (${recipientEmail || companyName}) — ${sourceLabel}.`,
+          metadata: {
+            submissionId: subId,
+            source: params.source,
+            eventType: params.eventType,
+            openedAt: nextOpenedAt,
+          },
+        });
+      }
+
+      createNotification({
+        uid: userId,
+        type: 'application_update',
+        title: `Candidature ouverte : ${roleTitle}`,
+        body: `Votre e-mail de candidature chez ${companyName} a été ouvert par le destinataire.`,
+        companyId: String(row.company_id || ''),
+        companyName,
+        classification: 'confirmed_job',
+        channelStatus: { inApp: true, emailSent: false, pushReady: false },
+        dedupKey: `email_opened_${subId}`,
+      });
+    }
+
+    return {
+      matched: true,
+      firstOpen,
+      submissionId: subId,
+      userId,
+      linkedCampaignIds,
+      eventType: params.eventType,
+    };
+  }
+
+  if (params.eventType === 'bounced' || params.eventType === 'complained') {
+    const reason = clampStr(
+      params.detail ||
+        (params.eventType === 'bounced'
+          ? 'E-mail rejeté par le serveur destinataire (bounce).'
+          : 'Signalement anti-spam reçu via Resend.'),
+      400
+    );
+    db.prepare(
+      `UPDATE application_submissions
+       SET delivery_status = 'failed', error_message = ?, updated_at = ?
+       WHERE id = ? AND user_id = ?`
+    ).run(reason, now, subId, userId);
+
+    for (const oppRow of linkedOpps) {
+      const opp = mapCampaignOpportunityRow(oppRow);
+      const nextEvents = [
+        ...opp.events,
+        { at: now, status: 'failed', note: reason },
+      ].slice(-25);
+      db.prepare(
+        `UPDATE campaign_opportunities
+         SET status = 'failed', events_json = ?, updated_at = ?
+         WHERE id = ? AND user_id = ?`
+      ).run(JSON.stringify(nextEvents), now, opp.id, userId);
+      refreshCampaignStatsFromDb(opp.campaignId, userId);
+      logCampaignActivity({
+        userId,
+        campaignId: opp.campaignId,
+        campaignName: String(oppRow.campaign_name || ''),
+        eventType: 'application_status_updated',
+        title: `Échec de livraison e-mail — ${companyName}`,
+        description: `${roleTitle} (${recipientEmail}) : ${reason}`,
+        metadata: { submissionId: subId, opportunityId: opp.id, eventType: params.eventType },
+      });
+    }
+
+    createNotification({
+      uid: userId,
+      type: 'application_update',
+      title: `Livraison e-mail échouée : ${companyName}`,
+      body: `L’e-mail envoyé à ${recipientEmail || companyName} pour « ${roleTitle} » n’a pas pu être délivré (${reason}).`,
+      companyId: String(row.company_id || ''),
+      companyName,
+      classification: 'confirmed_job',
+      channelStatus: { inApp: true, emailSent: false, pushReady: false },
+      dedupKey: `email_bounce_${subId}`,
+    });
+
+    return {
+      matched: true,
+      firstOpen: false,
+      submissionId: subId,
+      userId,
+      linkedCampaignIds,
+      eventType: params.eventType,
+    };
+  }
+
+  // `delivered` event: keep submission transmitted cleanly, record subtle audit update without counting as opened
+  db.prepare(`UPDATE application_submissions SET updated_at = ? WHERE id = ? AND user_id = ?`).run(
+    now,
+    subId,
+    userId
+  );
+  return {
+    matched: true,
+    firstOpen: false,
+    submissionId: subId,
+    userId,
+    linkedCampaignIds,
+    eventType: 'delivered',
+  };
+}
+
 export function markCampaignOpportunityOpened(params: {
   campaignId: string;
   opportunityId: string;
@@ -7137,7 +7576,8 @@ export function getUserJobBoostDashboard(userId: string): JobBoostDashboardOverv
         SUM(CASE WHEN transmitted = 1 OR delivery_status IN ('sent', 'confirmed_by_candidate', 'delivered_direct') THEN 1 ELSE 0 END) AS subSent,
         SUM(CASE WHEN (transmitted = 1 OR delivery_status IN ('sent', 'confirmed_by_candidate', 'delivered_direct')) AND created_at >= ? THEN 1 ELSE 0 END) AS subMonthSent,
         SUM(CASE WHEN opened_at IS NOT NULL OR employer_status IN ('viewed', 'shortlisted', 'interview_scheduled', 'offer_received', 'message_received') THEN 1 ELSE 0 END) AS subOpened,
-        MIN(CASE WHEN transmitted = 1 OR delivery_status IN ('sent', 'confirmed_by_candidate', 'delivered_direct') THEN created_at END) AS firstSubSentAt
+        MIN(CASE WHEN transmitted = 1 OR delivery_status IN ('sent', 'confirmed_by_candidate', 'delivered_direct') THEN created_at END) AS firstSubSentAt,
+        MIN(CASE WHEN opened_at IS NOT NULL OR employer_status IN ('viewed', 'shortlisted', 'interview_scheduled', 'offer_received', 'message_received') THEN COALESCE(opened_at, updated_at) END) AS firstSubOpenedAt
        FROM application_submissions
        WHERE user_id = ?
          AND id NOT IN (
@@ -7218,7 +7658,7 @@ export function getUserJobBoostDashboard(userId: string): JobBoostDashboardOverv
       unlocked: opened >= 1,
       current: Math.min(opened, 1),
       target: 1,
-      unlockedAt: opened >= 1 ? String(oppSummary?.firstOpenedAt || '') || null : null,
+      unlockedAt: opened >= 1 ? String(oppSummary?.firstOpenedAt || subSummary?.firstSubOpenedAt || '') || null : null,
     },
     {
       id: 'three_campaigns',

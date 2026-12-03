@@ -67,6 +67,7 @@ interface CampaignHubProps {
   signedIn: boolean;
   entitlements: BillingEntitlements | null;
   openCreateSignal?: number;
+  refreshSignal?: number;
   onRequireSignIn: () => void;
   onUpgradePlan: () => void;
   onOpenApplyModal: (target: ApplicationModalTarget) => void;
@@ -144,6 +145,7 @@ export function CampaignHub({
   signedIn,
   entitlements,
   openCreateSignal = 0,
+  refreshSignal = 0,
   onRequireSignIn,
   onUpgradePlan,
   onOpenApplyModal,
@@ -268,6 +270,15 @@ export function CampaignHub({
       setFormOpen(true);
     }
   }, [openCreateSignal, signedIn]);
+
+  useEffect(() => {
+    if (refreshSignal > 0 && signedIn) {
+      void loadDashboardData();
+      if (selectedCampaign?.id) {
+        void loadSelectedOpportunities(selectedCampaign.id);
+      }
+    }
+  }, [refreshSignal, signedIn, loadDashboardData, selectedCampaign?.id, loadSelectedOpportunities]);
 
   const handleOpenCreateForm = () => {
     if (!signedIn) {
@@ -1413,6 +1424,9 @@ export function CampaignHub({
                               publishedDate: opp.publishedDate || undefined,
                               salaryRange: opp.salaryRange || undefined,
                               description: opp.description || undefined,
+                              isEmployerDirect: opp.engineSource === 'employer_direct',
+                              campaignId: opp.campaignId,
+                              campaignOpportunityId: opp.id,
                             })
                           }
                           className="px-3 py-1.5 text-xs font-bold text-white bg-slate-950 hover:bg-slate-800 rounded-lg inline-flex items-center gap-1 cursor-pointer"

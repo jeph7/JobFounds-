@@ -31,6 +31,7 @@ import {
   getUserJobBoostDashboard,
   getUserWorkspaceData,
   type HrContactRecord,
+  linkSubmissionToCampaignOpportunity,
   listAllActiveCareerJobs,
   listAuditLogs,
   listBackgroundJobs,
@@ -1355,6 +1356,8 @@ export function createIntelligenceRouter() {
     applicationId: z.string().max(128).optional(),
     companyId: z.string().max(128).optional(),
     recruiterId: z.string().max(128).optional(),
+    campaignId: z.string().max(128).optional(),
+    campaignOpportunityId: z.string().max(128).optional(),
     companyName: z.string().trim().min(1).max(160),
     roleTitle: z.string().trim().min(1).max(180),
     opportunityType: z.enum(['published_job', 'hidden_opportunity']).default('published_job'),
@@ -1476,6 +1479,19 @@ export function createIntelligenceRouter() {
           attachments: parsed.data.attachments,
           explicitAuthorization: parsed.data.explicitAuthorization,
           submissionSource: 'manual',
+        });
+
+        // Link manual submission back to its campaign opportunity card (if any) so card status & open tracking stay synced
+        linkSubmissionToCampaignOpportunity({
+          userId: req.authUser!.uid,
+          submissionId: result.submission.id,
+          campaignId: parsed.data.campaignId,
+          campaignOpportunityId: parsed.data.campaignOpportunityId,
+          companyName: parsed.data.companyName,
+          roleTitle: parsed.data.roleTitle,
+          officialUrl: parsed.data.officialUrl,
+          transmitted: result.transmitted,
+          channel: parsed.data.channel,
         });
 
         writeAuditLog({

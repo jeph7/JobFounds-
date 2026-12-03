@@ -40,7 +40,11 @@ import {
   evaluateProfileCompleteness,
   runCandidateAutoApplyBatch,
 } from './serverAutoApplyEngine.ts';
-import { detectScamRedFlags } from './serverApplicationEngine.ts';
+import {
+  createEmailOpenPixelHandler,
+  createResendWebhookHandler,
+  detectScamRedFlags,
+} from './serverApplicationEngine.ts';
 import { fetchAggregatedLiveJobFeeds } from './serverJobFeeds.ts';
 import {
   closeEngineDb,
@@ -260,6 +264,23 @@ export function createJobfoundsExpressApp(options: {
     express.raw({ type: 'application/json', limit: '512kb' }),
     createStripeWebhookHandler()
   );
+
+  // Resend official webhook requires the untouched raw request body for Svix HMAC-SHA256 verification
+  const emailTrackLimiter = createRateLimiter({
+    windowMs: 5 * 60_000,
+    maxAuthenticated: 300,
+    maxGuest: 300,
+    bucketPrefix: 'email_track',
+  });
+  app.post(
+    '/api/webhooks/resend',
+    emailTrackLimiter,
+    express.raw({ type: 'application/json', limit: '512kb' }),
+    createResendWebhookHandler()
+  );
+
+  // Real 1x1 open-tracking pixel for transmitted Resend application emails (opaque 192-bit token)
+  app.get('/api/track/email-open/:token', emailTrackLimiter, createEmailOpenPixelHandler());
 
   // Isolate 16MB payload limit strictly to CV uploads and application document attachments; keep all other routes capped at 256KB
   app.use('/api/cv/import-file', express.json({ limit: '16mb' }));

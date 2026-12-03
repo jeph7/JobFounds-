@@ -181,6 +181,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('matching');
   const [jobBoostMode, setJobBoostMode] = useState<'campaigns' | 'matching'>('campaigns');
   const [campaignCreateSignal, setCampaignCreateSignal] = useState(0);
+  const [campaignRefreshSignal, setCampaignRefreshSignal] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // Firebase Auth (Google), Email/Password + 5-Digit Verified Auth, Admin & Cloud Account State
@@ -1978,6 +1979,7 @@ export default function App() {
                 signedIn={isVerifiedSignedIn}
                 entitlements={entitlements}
                 openCreateSignal={campaignCreateSignal}
+                refreshSignal={campaignRefreshSignal}
                 onRequireSignIn={handleOpenLoginModal}
                 onUpgradePlan={() => setActiveTab('account')}
                 onOpenApplyModal={(target) => setApplicationModalTarget(target)}
@@ -2228,6 +2230,7 @@ export default function App() {
             onSaveTailoredCv={handleSaveTailoredCv}
             onApplicationRecorded={(recordedApp) => {
               handleSaveApplication(recordedApp);
+              setCampaignRefreshSignal((n) => n + 1);
               fetchBillingStatus()
                 .then((res) => {
                   if (res?.entitlements) setEntitlements(res.entitlements);
@@ -2249,7 +2252,10 @@ export default function App() {
               setApplicationModalTarget(null);
               setActiveTab('account');
             }}
-            onClose={() => setApplicationModalTarget(null)}
+            onClose={() => {
+              setApplicationModalTarget(null);
+              setCampaignRefreshSignal((n) => n + 1);
+            }}
           />
         </Suspense>
       )}

@@ -67,6 +67,8 @@ export interface ApplicationModalTarget {
   recommendedContactUrl?: string;
   isEmployerDirect?: boolean;
   recruiterId?: string;
+  campaignId?: string;
+  campaignOpportunityId?: string;
 }
 
 interface ApplicationSubmissionModalProps {
@@ -665,6 +667,8 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
       const res = await submitRealApplication({
         companyId: target.companyId,
         recruiterId: target.recruiterId,
+        campaignId: target.campaignId,
+        campaignOpportunityId: target.campaignOpportunityId,
         companyName: target.companyName,
         roleTitle: target.roleTitle,
         opportunityType: target.opportunityType,

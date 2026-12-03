@@ -1055,6 +1055,8 @@ export function submitRealApplication(payload: {
   applicationId?: string;
   companyId?: string;
   recruiterId?: string;
+  campaignId?: string;
+  campaignOpportunityId?: string;
   companyName: string;
   roleTitle: string;
   opportunityType: 'published_job' | 'hidden_opportunity';
