@@ -370,7 +370,10 @@ export interface CandidateProfile {
   linkedin?: string;
   bio?: string;
   currentTitle: string;
+  currentSituation?: string;
   targetRole?: string;
+  targetRoles?: string[];
+  experienceLevel?: string;
   yearsExperience: number;
   previousExperiencesSummary?: string;
   responsibilities?: string;
@@ -384,6 +387,7 @@ export interface CandidateProfile {
   languageProficiencies?: LanguageProficiency[];
   preferredCountries: string[];
   preferredCities: string[];
+  mobility?: string;
   minSalaryAnnualUsd: number;
   salaryCurrency: string;
   availability: string;
@@ -392,6 +396,7 @@ export interface CandidateProfile {
   contractTypes?: string[];
   originCountry: string;
   workAuthorization?: string;
+  visaSponsorshipRequired?: boolean;
   relocationReady?: boolean;
   targetSectors?: string[];
   motivations?: string;

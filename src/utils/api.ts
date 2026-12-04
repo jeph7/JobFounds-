@@ -2144,6 +2144,11 @@ export function runCampaignNowApi(campaignId: string, allowWebSearch = true) {
     campaign: CampaignRecord;
     run: CampaignRunRecord;
     opportunities: CampaignOpportunityRecord[];
+    totalFound?: number;
+    matchedCount?: number;
+    sentCount?: number;
+    isPremium?: boolean;
+    premiumRequired?: boolean;
   }>('POST', `/api/campaigns/${encodeURIComponent(campaignId)}/run`, { allowWebSearch });
 }
 
@@ -2163,6 +2168,9 @@ export function fetchCampaignOpportunities(
     campaign: CampaignRecord;
     opportunities: CampaignOpportunityRecord[];
     runs: CampaignRunRecord[];
+    totalFound?: number;
+    isPremium?: boolean;
+    premiumRequired?: boolean;
   }>('GET', `/api/campaigns/${encodeURIComponent(campaignId)}/opportunities${suffix}`);
 }
 

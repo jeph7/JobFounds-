@@ -12,7 +12,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import {
   AccountRole,
   CandidateProfile,
@@ -118,6 +118,99 @@ export async function ensureUserAccount(params: {
   }
 }
 
+function sanitizeCandidateProfileForFirestore(profile: CandidateProfile): Record<string, any> {
+  const safe: Record<string, any> = {};
+  const assignStr = (key: string, val: string | undefined, max = 300) => {
+    if (typeof val === 'string') {
+      safe[key] = cap(val, max);
+    }
+  };
+  const assignList = (key: string, val: string[] | undefined, maxItems = 40, maxStr = 100) => {
+    if (Array.isArray(val)) {
+      safe[key] = capList(val, maxItems, maxStr);
+    }
+  };
+
+  assignStr('fullName', profile.fullName, 120);
+  if (profile.avatarUrl) assignStr('avatarUrl', profile.avatarUrl, 500);
+  if (profile.phone) assignStr('phone', profile.phone, 60);
+  if (profile.city) assignStr('city', profile.city, 120);
+  if (profile.linkedin) assignStr('linkedin', profile.linkedin, 240);
+  if (profile.bio) assignStr('bio', profile.bio, 1200);
+
+  assignStr('currentTitle', profile.currentTitle, 180);
+  if (profile.currentSituation !== undefined) assignStr('currentSituation', profile.currentSituation, 160);
+  if (profile.targetRole !== undefined) assignStr('targetRole', profile.targetRole, 180);
+  if (profile.targetRoles !== undefined) assignList('targetRoles', profile.targetRoles, 20, 120);
+  if (profile.experienceLevel !== undefined) assignStr('experienceLevel', profile.experienceLevel, 100);
+  safe.yearsExperience = Math.min(60, Math.max(0, Math.round(Number(profile.yearsExperience) || 0)));
+
+  if (profile.previousExperiencesSummary) {
+    assignStr('previousExperiencesSummary', profile.previousExperiencesSummary, 2000);
+  }
+  if (profile.responsibilities) assignStr('responsibilities', profile.responsibilities, 1500);
+  if (profile.educationLevel !== undefined) assignStr('educationLevel', profile.educationLevel, 160);
+  assignStr('highestDegree', profile.highestDegree, 160);
+  if (profile.institutions) assignList('institutions', profile.institutions, 15, 140);
+  if (profile.certifications !== undefined) assignList('certifications', profile.certifications, 25, 120);
+  if (profile.complementaryTraining) assignStr('complementaryTraining', profile.complementaryTraining, 800);
+
+  assignList('skills', profile.skills, 50, 80);
+  assignList('languages', profile.languages, 20, 60);
+  if (Array.isArray(profile.languageProficiencies) && profile.languageProficiencies.length > 0) {
+    safe.languageProficiencies = profile.languageProficiencies
+      .filter((lp) => lp && typeof lp.language === 'string' && lp.language.trim())
+      .slice(0, 20)
+      .map((lp) => ({
+        language: cap(lp.language, 60),
+        level: cap(lp.level, 60),
+      }));
+  }
+
+  assignList('preferredCountries', profile.preferredCountries, 25, 80);
+  assignList('preferredCities', profile.preferredCities, 30, 80);
+  if (profile.mobility !== undefined) assignStr('mobility', profile.mobility, 120);
+  safe.minSalaryAnnualUsd = Math.max(0, Math.round(Number(profile.minSalaryAnnualUsd) || 0));
+  assignStr('salaryCurrency', profile.salaryCurrency || 'EUR', 12);
+  assignStr('availability', profile.availability, 120);
+
+  const validWorkModes = ['Remote', 'Hybrid', 'On-site'];
+  safe.preferredWorkModes = (Array.isArray(profile.preferredWorkModes) ? profile.preferredWorkModes : [])
+    .filter((m) => validWorkModes.includes(m))
+    .slice(0, 3);
+
+  const validContracts = ['Full-time', 'Part-time', 'Contract', 'Internship', 'Freelance'];
+  safe.preferredContracts = (Array.isArray(profile.preferredContracts) ? profile.preferredContracts : [])
+    .filter((c) => validContracts.includes(c))
+    .slice(0, 5);
+
+  if (profile.contractTypes !== undefined) assignList('contractTypes', profile.contractTypes, 10, 60);
+  assignStr('originCountry', profile.originCountry, 80);
+  if (profile.workAuthorization !== undefined) assignStr('workAuthorization', profile.workAuthorization, 160);
+  if (profile.visaSponsorshipRequired !== undefined) {
+    safe.visaSponsorshipRequired = Boolean(profile.visaSponsorshipRequired);
+  }
+  if (profile.relocationReady !== undefined) safe.relocationReady = Boolean(profile.relocationReady);
+  if (profile.targetSectors !== undefined) assignList('targetSectors', profile.targetSectors, 20, 100);
+  if (profile.motivations) assignStr('motivations', profile.motivations, 1000);
+  if (profile.careerGoals) assignStr('careerGoals', profile.careerGoals, 1000);
+  if (profile.interests) assignList('interests', profile.interests, 20, 80);
+  if (profile.preferredCompanyTypes) assignList('preferredCompanyTypes', profile.preferredCompanyTypes, 15, 80);
+  if (profile.desiredWorkEnvironment) assignStr('desiredWorkEnvironment', profile.desiredWorkEnvironment, 300);
+  if (profile.onboardingCompletedAt) assignStr('onboardingCompletedAt', profile.onboardingCompletedAt, 64);
+
+  // Enforce Firestore rule bound: data.profile.size() <= 50
+  const keys = Object.keys(safe);
+  if (keys.length > 48) {
+    const trimmed: Record<string, any> = {};
+    for (const k of keys.slice(0, 48)) {
+      trimmed[k] = safe[k];
+    }
+    return trimmed;
+  }
+  return safe;
+}
+
 export async function updateUserAccount(
   uid: string,
   updates: Partial<Omit<UserAccountDoc, 'uid' | 'email'>>
@@ -133,10 +226,53 @@ export async function updateUserAccount(
     if (updates.gdprConsent !== undefined) payload.gdprConsent = Boolean(updates.gdprConsent);
     if (updates.companyName !== undefined) payload.companyName = cap(updates.companyName, 140);
     if (updates.companyWebsite !== undefined) payload.companyWebsite = cap(updates.companyWebsite, 300);
-    if (updates.profile !== undefined) payload.profile = updates.profile;
+    if (updates.profile !== undefined) {
+      payload.profile = sanitizeCandidateProfileForFirestore(updates.profile);
+    }
     await updateDoc(ref, payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function saveCandidateProfileToFirestore(
+  uid: string,
+  profile: CandidateProfile
+): Promise<void> {
+  const cleanUid = cap(uid, 128);
+  if (!cleanUid) return;
+  const path = `users/${cleanUid}`;
+  const ref = doc(db, 'users', cleanUid);
+  const sanitizedProfile = sanitizeCandidateProfileForFirestore(profile);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const updatePayload: Record<string, any> = {
+        profile: sanitizedProfile,
+        updatedAt: serverTimestamp(),
+      };
+      if (profile.fullName && profile.fullName.trim()) {
+        updatePayload.fullName = cap(profile.fullName, 120);
+      }
+      await updateDoc(ref, updatePayload);
+    } else {
+      await setDoc(ref, {
+        uid: cleanUid,
+        email: cap(auth.currentUser?.email || '', 200) || 'member@jobfounds.local',
+        fullName: cap(profile.fullName, 120) || 'JOBFOUNDS Member',
+        accountRole: 'candidate',
+        lang: 'fr',
+        discoverable: false,
+        gdprConsent: true,
+        companyName: '',
+        companyWebsite: '',
+        profile: sanitizedProfile,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 

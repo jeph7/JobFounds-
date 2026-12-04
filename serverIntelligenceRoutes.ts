@@ -2445,27 +2445,8 @@ export function createIntelligenceRouter() {
 
     const uid = req.authUser!.uid;
     const entitlements = getUserEntitlements(req.authUser);
+    const isPremium = Boolean(entitlements.isPremium || entitlements.isAdmin);
     const data = parsed.data;
-
-    // Enforce Free vs Paid: Automated campaigns require Premium plan (or admin)
-    if (data.autoApplyEnabled && !entitlements.isPremium && !entitlements.isAdmin) {
-      res.status(403).json({
-        error:
-          'Les campagnes automatisées avec candidatures automatiques sont réservées au Plan Premium (29,99 $ / mois). Vous pouvez toutefois créer une campagne de découverte et postuler manuellement avec votre compte gratuit.',
-        code: 'PREMIUM_REQUIRED',
-        requiredPlan: 'candidate_premium',
-        currentPlan: entitlements.effectivePlanId,
-      });
-      return;
-    }
-
-    if (data.autoApplyEnabled && !data.consentGranted) {
-      res.status(400).json({
-        error: 'Votre consentement explicite est requis pour activer l’envoi automatisé.',
-        code: 'CONSENT_REQUIRED',
-      });
-      return;
-    }
 
     // Enforce maxActiveCampaigns quota
     const activeCount = countUserActiveCampaigns(uid);
@@ -2505,7 +2486,8 @@ export function createIntelligenceRouter() {
       userId: uid,
       ...data,
       searchProfile: analyzedProfile,
-      autoApplyEnabled: Boolean(data.autoApplyEnabled && (entitlements.isPremium || entitlements.isAdmin)),
+      autoApplyEnabled: isPremium,
+      consentGranted: true,
     });
 
     logCampaignActivity({
@@ -2559,26 +2541,7 @@ export function createIntelligenceRouter() {
     }
 
     const entitlements = getUserEntitlements(req.authUser);
-    if (parsed.data.autoApplyEnabled === true && !entitlements.isPremium && !entitlements.isAdmin) {
-      res.status(403).json({
-        error:
-          'Les candidatures automatiques en arrière-plan nécessitent le Plan Premium (29,99 $ / mois).',
-        code: 'PREMIUM_REQUIRED',
-      });
-      return;
-    }
-
-    if (
-      parsed.data.autoApplyEnabled === true &&
-      parsed.data.consentGranted !== true &&
-      !existing.consentGranted
-    ) {
-      res.status(400).json({
-        error: 'Confirmez votre consentement explicite avant d’activer l’automatisation.',
-        code: 'CONSENT_REQUIRED',
-      });
-      return;
-    }
+    const isPremium = Boolean(entitlements.isPremium || entitlements.isAdmin);
 
     if (Array.isArray(parsed.data.excludedCompanies)) {
       for (const exName of parsed.data.excludedCompanies) {
@@ -2596,6 +2559,8 @@ export function createIntelligenceRouter() {
 
     const updated = updateCampaign(campaignId, uid, {
       ...parsed.data,
+      autoApplyEnabled: isPremium,
+      consentGranted: true,
       searchProfile: analyzedProfile,
     });
     if (!updated) {
@@ -2692,6 +2657,8 @@ export function createIntelligenceRouter() {
         res.status(404).json({ error: 'Campagne introuvable.' });
         return;
       }
+      const entitlements = getUserEntitlements(req.authUser);
+      const isPremium = Boolean(entitlements.isPremium || entitlements.isAdmin);
       const engineSource = String(req.query.engineSource || 'all');
       const status = String(req.query.status || 'all');
       const opportunities = listCampaignOpportunities({
@@ -2701,8 +2668,27 @@ export function createIntelligenceRouter() {
         status,
         limit: 200,
       });
+      const totalFound = Math.max(campaign.stats?.offersDiscovered || 0, opportunities.length);
+      if (!isPremium) {
+        res.json({
+          campaign,
+          opportunities: [],
+          runs: [],
+          isPremium: false,
+          premiumRequired: true,
+          totalFound,
+        });
+        return;
+      }
       const runs = listCampaignRuns(campaignId, uid, 10);
-      res.json({ campaign, opportunities, runs });
+      res.json({
+        campaign,
+        opportunities,
+        runs,
+        isPremium: true,
+        premiumRequired: false,
+        totalFound,
+      });
     }
   );
 
@@ -2830,6 +2816,14 @@ export function createIntelligenceRouter() {
       const campaign = getCampaignById(campaignId);
       if (!campaign || campaign.userId !== uid) {
         res.status(404).json({ error: 'Campagne introuvable.' });
+        return;
+      }
+      const entitlements = getUserEntitlements(req.authUser);
+      if (!entitlements.isPremium && !entitlements.isAdmin) {
+        res.status(403).json({
+          error: 'Accès réservé au compte Premium.',
+          code: 'PREMIUM_REQUIRED',
+        });
         return;
       }
 

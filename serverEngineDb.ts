@@ -1093,6 +1093,44 @@ export function getEngineDb(): DatabaseSync {
   if (!subCols.has('tracking_token')) {
     db.exec("ALTER TABLE application_submissions ADD COLUMN tracking_token TEXT NOT NULL DEFAULT ''");
   }
+
+  // Safe idempotent cleanup of legacy technical wording in stored activity logs
+  db.exec(`
+    UPDATE campaign_activity_logs
+    SET
+      title = TRIM(
+        REPLACE(
+          REPLACE(
+            REPLACE(
+              REPLACE(
+                REPLACE(
+                  REPLACE(title, 'offres compatibles', 'offres'),
+                'offre compatible', 'offre'),
+              'campagnes intelligentes', 'campagnes'),
+            'campagne intelligente', 'campagne'),
+          ' vérifiées', ''),
+        ' vérifiée', '')
+      ),
+      description = TRIM(
+        REPLACE(
+          REPLACE(
+            REPLACE(
+              REPLACE(
+                REPLACE(
+                  REPLACE(description, 'offres compatibles', 'offres'),
+                'offre compatible', 'offre'),
+              'campagnes intelligentes', 'campagnes'),
+            'campagne intelligente', 'campagne'),
+          ' vérifiées', ''),
+        ' vérifiée', '')
+      )
+    WHERE title LIKE '%compatible%'
+       OR title LIKE '%intelligente%'
+       OR title LIKE '%vérifiée%'
+       OR description LIKE '%compatible%'
+       OR description LIKE '%intelligente%'
+       OR description LIKE '%vérifiée%';
+  `);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_app_sub_provider_msg_id ON application_submissions(provider_message_id);
     CREATE INDEX IF NOT EXISTS idx_app_sub_tracking_token ON application_submissions(tracking_token);
@@ -7133,13 +7171,22 @@ export function linkSubmissionToCampaignOpportunity(params: {
   return updated ? mapCampaignOpportunityRow(updated) : null;
 }
 
+export type EmailTrackingEventType =
+  | 'sent'
+  | 'delivered'
+  | 'delivery_delayed'
+  | 'opened'
+  | 'clicked'
+  | 'bounced'
+  | 'complained';
+
 export interface EmailTrackingResult {
   matched: boolean;
   firstOpen: boolean;
   submissionId: string;
   userId: string;
   linkedCampaignIds: string[];
-  eventType: 'opened' | 'clicked' | 'delivered' | 'bounced' | 'complained';
+  eventType: EmailTrackingEventType;
 }
 
 /**
@@ -7152,7 +7199,7 @@ export interface EmailTrackingResult {
 export function recordEmailTrackingEvent(params: {
   providerMessageId?: string;
   trackingToken?: string;
-  eventType: 'opened' | 'clicked' | 'delivered' | 'bounced' | 'complained';
+  eventType: EmailTrackingEventType;
   source: 'resend_webhook' | 'tracking_pixel';
   occurredAt?: string;
   detail?: string;
@@ -7375,6 +7422,96 @@ export function recordEmailTrackingEvent(params: {
     };
   }
 
+  if (params.eventType === 'delivery_delayed') {
+    const delayNote = clampStr(
+      params.detail
+        ? `Livraison e-mail temporairement retardée par le serveur destinataire — ${params.detail}`
+        : 'Livraison e-mail temporairement retardée par le serveur destinataire (nouvelle tentative en cours).',
+      300
+    );
+    db.prepare(`UPDATE application_submissions SET updated_at = ? WHERE id = ? AND user_id = ?`).run(
+      now,
+      subId,
+      userId
+    );
+
+    for (const oppRow of linkedOpps) {
+      const opp = mapCampaignOpportunityRow(oppRow);
+      const alreadyLoggedDelay = opp.events.some((ev) =>
+        ev.note.includes('temporairement retardée')
+      );
+      if (!alreadyLoggedDelay) {
+        const nextEvents = [
+          ...opp.events,
+          { at: now, status: opp.status, note: delayNote },
+        ].slice(-25);
+        db.prepare(
+          `UPDATE campaign_opportunities
+           SET events_json = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+        ).run(JSON.stringify(nextEvents), now, opp.id, userId);
+
+        logCampaignActivity({
+          userId,
+          campaignId: opp.campaignId,
+          campaignName: String(oppRow.campaign_name || ''),
+          eventType: 'application_status_updated',
+          title: `Livraison e-mail retardée — ${companyName}`,
+          description: `${roleTitle} (${recipientEmail || companyName}) : ${delayNote}`,
+          metadata: {
+            submissionId: subId,
+            opportunityId: opp.id,
+            source: params.source,
+            eventType: 'delivery_delayed',
+          },
+        });
+      }
+    }
+
+    return {
+      matched: true,
+      firstOpen: false,
+      submissionId: subId,
+      userId,
+      linkedCampaignIds,
+      eventType: 'delivery_delayed',
+    };
+  }
+
+  if (params.eventType === 'sent') {
+    db.prepare(`UPDATE application_submissions SET updated_at = ? WHERE id = ? AND user_id = ?`).run(
+      now,
+      subId,
+      userId
+    );
+
+    const advancedStatuses = new Set(['sent', 'confirmed', 'reply_received', 'interview', 'offer', 'rejected']);
+    for (const oppRow of linkedOpps) {
+      const opp = mapCampaignOpportunityRow(oppRow);
+      if (!advancedStatuses.has(opp.status)) {
+        const nextEvents = [
+          ...opp.events,
+          { at: now, status: 'sent', note: 'E-mail pris en charge pour expédition (Resend)' },
+        ].slice(-25);
+        db.prepare(
+          `UPDATE campaign_opportunities
+           SET status = 'sent', events_json = ?, updated_at = ?
+           WHERE id = ? AND user_id = ?`
+        ).run(JSON.stringify(nextEvents), now, opp.id, userId);
+        refreshCampaignStatsFromDb(opp.campaignId, userId);
+      }
+    }
+
+    return {
+      matched: true,
+      firstOpen: false,
+      submissionId: subId,
+      userId,
+      linkedCampaignIds,
+      eventType: 'sent',
+    };
+  }
+
   // `delivered` event: keep submission transmitted cleanly, record subtle audit update without counting as opened
   db.prepare(`UPDATE application_submissions SET updated_at = ? WHERE id = ? AND user_id = ?`).run(
     now,
@@ -7492,6 +7629,14 @@ export function listUserCampaignActivityLogs(
         )
         .all(cleanUid, safeLimit) as any[]);
 
+  const stripLegacyJargon = (text: string): string =>
+    text
+      .replace(/campagnes?\s+intelligentes?/gi, (m) => (/s$/i.test(m) ? 'campagnes' : 'campagne'))
+      .replace(/offres?\s+compatibles?/gi, (m) => (/s$/i.test(m) ? 'offres' : 'offre'))
+      .replace(/\s+vérifiées?/gi, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim();
+
   return rows.map((r) => {
     let metadata: Record<string, any> = {};
     try {
@@ -7500,14 +7645,33 @@ export function listUserCampaignActivityLogs(
     } catch {
       metadata = {};
     }
+    const eventType = String(r.event_type || 'campaign_updated') as CampaignActivityEventType;
+    const campaignName = String(r.campaign_name || '');
+    let title = stripLegacyJargon(String(r.title || ''));
+    let description = stripLegacyJargon(String(r.description || ''));
+
+    // Normalize legacy verbose search logs into concise numeric-first entries
+    if (eventType === 'search_started' && /sources|carrière|ATS|flux|analyse/i.test(`${title} ${description}`)) {
+      title = campaignName ? `Campagne lancée — ${campaignName}` : 'Campagne lancée';
+      description = '';
+    } else if (
+      (eventType === 'search_completed' || eventType === 'background_run_completed') &&
+      /sources|carrière|ATS|flux|compatib|préparé/i.test(`${title} ${description}`)
+    ) {
+      const total = Number(metadata.totalDiscovered ?? metadata.totalFound ?? 0);
+      const sent = Number(metadata.autoSent ?? metadata.sentCount ?? 0);
+      title = campaignName ? `${campaignName} — ${total} offre(s)` : `${total} offre(s)`;
+      description = sent > 0 ? `${total} offre(s) · ${sent} envoyé(s)` : `${total} offre(s)`;
+    }
+
     return {
       id: String(r.id),
       userId: String(r.user_id),
       campaignId: String(r.campaign_id || ''),
-      campaignName: String(r.campaign_name || ''),
-      eventType: String(r.event_type || 'campaign_updated') as CampaignActivityEventType,
-      title: String(r.title || ''),
-      description: String(r.description || ''),
+      campaignName,
+      eventType,
+      title,
+      description,
       metadata,
       createdAt: String(r.created_at || ''),
     };
@@ -7610,8 +7774,8 @@ export function getUserJobBoostDashboard(userId: string): JobBoostDashboardOverv
   const interviewsCount = Number(oppSummary?.interviewsCount || 0);
   const offersCount = Number(oppSummary?.offersCount || 0);
 
-  // "Ce mois" reflects real monthly campaign activity (applications sent this month, or verified offers discovered + runs if no sends yet)
-  const thisMonth = thisMonthSent > 0 ? thisMonthSent : thisMonthDiscovered > 0 ? thisMonthDiscovered : thisMonthRuns;
+  // "Ce mois-ci" strictly reflects real applications sent during the current month
+  const thisMonth = thisMonthSent;
 
   const firstSentAt = oppSummary?.firstSentAt || subSummary?.firstSubSentAt || null;
 
@@ -7620,8 +7784,8 @@ export function getUserJobBoostDashboard(userId: string): JobBoostDashboardOverv
       id: 'first_send',
       titleFr: 'Premier envoi',
       titleEn: 'First send',
-      descriptionFr: 'Envoyer votre première candidature vérifiée.',
-      descriptionEn: 'Send your first verified application.',
+      descriptionFr: 'Envoyer votre première candidature.',
+      descriptionEn: 'Send your first application.',
       unlocked: sent >= 1,
       current: Math.min(sent, 1),
       target: 1,

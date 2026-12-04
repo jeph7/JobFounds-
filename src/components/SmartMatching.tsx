@@ -713,7 +713,7 @@ export function SmartMatching({
                     {lang === 'fr' ? 'Autorisation explicite : ' : 'Explicit consent: '}
                   </strong>
                   {lang === 'fr'
-                    ? 'J’autorise JOBFOUNDS à rechercher toutes les offres compatibles avec mon profil et à transmettre mes candidatures sur les canaux directs accessibles (sans jamais inventer de compétences ni envoyer deux fois à la même offre). Les portails employeurs externes nécessitant une saisie manuelle restent honnêtement en statut « En attente d’autorisation ».'
+                    ? 'J’autorise JOBFOUNDS à rechercher les offres correspondant à mon profil et à transmettre mes candidatures.'
                     : 'I authorize JOBFOUNDS to search all compatible live offers and transmit my applications on accessible direct channels (without fabricating skills or sending duplicates). External employer portals remain honestly queued as Awaiting Authorization.'}
                 </span>
               </label>

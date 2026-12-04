@@ -315,7 +315,7 @@ export function createJobfoundsExpressApp(options: {
   // Idempotently seed the verified 66+ global ATS company catalog (covers all 16 sectors & global regions)
   // so fresh or existing deployments immediately have real verified companies & ATS scans queued.
   if (options.seedStarterTargets !== false) {
-    seedVerifiedAtsCatalog({ enqueueScans: true, maxQueuedScans: 15 });
+    seedVerifiedAtsCatalog({ enqueueScans: true, maxQueuedScans: 80 });
   }
 
   if (options.startWorker !== false) {

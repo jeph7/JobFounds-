@@ -1329,17 +1329,23 @@ async function fetchAdzunaJobs(
   if (!appId || !appKey || !isSourceEnabled('adzuna_api')) return [];
 
   const cc = mapCountryToAdzunaCode(countryTokens);
-  const params = new URLSearchParams({
-    app_id: appId,
-    app_key: appKey,
-    results_per_page: '30',
-  });
-  if (queryText && queryText.length >= 2) {
-    params.set('what', queryText);
-  }
-  const url = `https://api.adzuna.com/v1/api/jobs/${cc}/search/1?${params.toString()}`;
-  const data = await fetchJsonWithTimeout(url, 5000);
-  if (!Array.isArray(data?.results)) {
+  const fetchPage = async (page: number): Promise<any[]> => {
+    const params = new URLSearchParams({
+      app_id: appId,
+      app_key: appKey,
+      results_per_page: '50',
+    });
+    if (queryText && queryText.length >= 2) {
+      params.set('what', queryText);
+    }
+    const url = `https://api.adzuna.com/v1/api/jobs/${cc}/search/${page}?${params.toString()}`;
+    const data = await fetchJsonWithTimeout(url, 5500);
+    return Array.isArray(data?.results) ? data.results : [];
+  };
+
+  const [p1, p2] = await Promise.all([fetchPage(1), fetchPage(2)]);
+  const combinedResults = [...p1, ...p2];
+  if (combinedResults.length === 0) {
     recordSourceCall('adzuna_api', false, 'Empty or unreachable response');
     return [];
   }
@@ -1360,7 +1366,7 @@ async function fetchAdzunaJobs(
     es: 'Spain',
     pl: 'Poland',
   };
-  return data.results.slice(0, 30).map((item: any, idx: number) => {
+  return combinedResults.slice(0, 100).map((item: any, idx: number) => {
     const locDisplay = String(item.location?.display_name || '');
     const area: string[] = Array.isArray(item.location?.area) ? item.location.area.map(String) : [];
     const country = area[0] || countryLabelMap[cc] || 'International';
@@ -1413,30 +1419,40 @@ async function fetchJoobleJobs(
   const apiKey = (process.env.JOOBLE_API_KEY || '').trim();
   if (!apiKey || !isSourceEnabled('jooble_api')) return [];
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
-  try {
-    const res = await fetch(`https://jooble.org/api/${encodeURIComponent(apiKey)}`, {
-      method: 'POST',
-      signal: controller.signal,
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({
-        keywords: queryText || '',
-        location: countryTokens[0] || '',
-        page: '1',
-      }),
-    });
-    if (!res.ok) {
-      recordSourceCall('jooble_api', false, `HTTP ${res.status}`);
+  const fetchPage = async (page: string): Promise<any[]> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5500);
+    try {
+      const res = await fetch(`https://jooble.org/api/${encodeURIComponent(apiKey)}`, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({
+          keywords: queryText || '',
+          location: countryTokens[0] || '',
+          page,
+          ResultOnPage: '50',
+        }),
+      });
+      if (!res.ok) return [];
+      const data = (await res.json()) as { jobs?: any[] };
+      return Array.isArray(data?.jobs) ? data.jobs : [];
+    } catch {
       return [];
+    } finally {
+      clearTimeout(timer);
     }
-    const data = (await res.json()) as { jobs?: any[] };
-    if (!Array.isArray(data?.jobs)) {
-      recordSourceCall('jooble_api', false, 'Empty response');
+  };
+
+  try {
+    const [p1, p2] = await Promise.all([fetchPage('1'), fetchPage('2')]);
+    const combinedJobs = [...p1, ...p2];
+    if (combinedJobs.length === 0) {
+      recordSourceCall('jooble_api', false, 'Empty or unreachable response');
       return [];
     }
     recordSourceCall('jooble_api', true);
-    return data.jobs.slice(0, 30).map((item: any, idx: number) => {
+    return combinedJobs.slice(0, 100).map((item: any, idx: number) => {
       const loc = clampStr(item.location, 100) || countryTokens[0] || 'International';
       const rawType = String(item.type || '').toLowerCase();
       const contractType: NormalizedFeedJob['contractType'] = rawType.includes('part')
@@ -1473,8 +1489,6 @@ async function fetchJoobleJobs(
   } catch (err) {
     recordSourceCall('jooble_api', false, err instanceof Error ? err.message : String(err));
     return [];
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -1712,6 +1726,82 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
 
   const scored: Array<{ job: NormalizedFeedJob; geoScore: number }> = [];
 
+  const QUERY_STOPWORDS = new Set([
+    'de', 'du', 'des', 'le', 'la', 'les', 'en', 'et', 'ou', 'un', 'une', 'pour', 'avec', 'dans', 'sur',
+    'the', 'and', 'or', 'for', 'with', 'in', 'of', 'at', 'to', 'a', 'an', 'h', 'f', 'hf', 'm', 'w',
+  ]);
+  const BILINGUAL_SYNONYMS: Record<string, string[]> = {
+    developpeur: ['developer', 'engineer', 'software', 'dev', 'programmer'],
+    developer: ['developpeur', 'engineer', 'software', 'dev'],
+    ingenieur: ['engineer', 'developer', 'architect'],
+    engineer: ['ingenieur', 'developer'],
+    logiciel: ['software', 'application', 'web'],
+    software: ['logiciel', 'developer', 'engineer'],
+    fullstack: ['full', 'stack', 'full-stack'],
+    frontend: ['front', 'react', 'vue', 'angular', 'ui'],
+    backend: ['back', 'node', 'python', 'java', 'api', 'server'],
+    comptable: ['accountant', 'accounting', 'finance', 'audit', 'bookkeeper'],
+    accountant: ['comptable', 'accounting', 'finance'],
+    commercial: ['sales', 'business', 'account', 'executive', 'bdr', 'sdr'],
+    sales: ['commercial', 'account', 'business'],
+    projet: ['project', 'program', 'delivery', 'scrum'],
+    project: ['projet', 'program', 'delivery'],
+    produit: ['product', 'owner'],
+    product: ['produit', 'owner'],
+    marketing: ['growth', 'digital', 'brand', 'content', 'seo'],
+    logistique: ['logistics', 'supply', 'chain', 'operations'],
+    logistics: ['logistique', 'supply', 'operations'],
+    infirmier: ['nurse', 'nursing', 'clinical', 'healthcare'],
+    nurse: ['infirmier', 'infirmiere', 'clinical', 'healthcare'],
+    rh: ['hr', 'human', 'recruiter', 'talent', 'people'],
+    recruteur: ['recruiter', 'talent', 'hr', 'acquisition'],
+    securite: ['security', 'cybersecurity', 'infosec'],
+    security: ['securite', 'cybersecurity'],
+    donnees: ['data', 'analytics', 'bi', 'scientist'],
+    data: ['donnees', 'analytics', 'scientist', 'analyst'],
+    analyste: ['analyst', 'analytics'],
+    analyst: ['analyste', 'analytics'],
+    gestionnaire: ['manager', 'coordinator', 'specialist'],
+    responsable: ['manager', 'head', 'lead', 'director'],
+    chef: ['manager', 'lead', 'head'],
+    technicien: ['technician', 'support', 'engineer'],
+    juriste: ['legal', 'counsel', 'lawyer', 'compliance'],
+    financier: ['financial', 'finance', 'analyst', 'controller'],
+  };
+
+  const normalizedQuery = stripAccents(q).replace(/[-_/]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const compactQuery = normalizedQuery.replace(/\s+/g, '');
+  const queryTokens = normalizedQuery
+    .split(/[^a-z0-9+#]+/)
+    .filter((t) => t.length >= 2 && !QUERY_STOPWORDS.has(t));
+
+  const matchesFlexibleQuery = (job: NormalizedFeedJob): boolean => {
+    if (!normalizedQuery) return true;
+    const titleNorm = stripAccents(job.title).replace(/[-_/]+/g, ' ');
+    const fullNorm = stripAccents(
+      `${job.title} ${job.company} ${job.description} ${job.skills.join(' ')}`
+    ).replace(/[-_/]+/g, ' ');
+    const fullCompact = fullNorm.replace(/\s+/g, '');
+
+    if (fullNorm.includes(normalizedQuery) || (compactQuery.length >= 4 && fullCompact.includes(compactQuery))) {
+      return true;
+    }
+    if (queryTokens.length === 0) return true;
+
+    let titleHits = 0;
+    let totalHits = 0;
+    for (const token of queryTokens) {
+      const variants = [token, ...(BILINGUAL_SYNONYMS[token] || [])];
+      const hitTitle = variants.some((v) => titleNorm.includes(v));
+      const hitFull = hitTitle || variants.some((v) => fullNorm.includes(v));
+      if (hitTitle) titleHits++;
+      if (hitFull) totalHits++;
+    }
+    if (titleHits >= 1) return true;
+    const needed = queryTokens.length <= 2 ? 1 : Math.ceil(queryTokens.length * 0.5);
+    return totalHits >= needed;
+  };
+
   for (const job of combined) {
     if (!job.sourceUrl) {
       filteredOutCount++;
@@ -1741,12 +1831,7 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
     }
     seenSemantic.add(semKey);
 
-    if (
-      q &&
-      !stripAccents(`${job.title} ${job.company} ${job.description} ${job.skills.join(' ')}`).includes(
-        stripAccents(q)
-      )
-    ) {
+    if (q && !matchesFlexibleQuery(job)) {
       continue;
     }
 
@@ -1772,7 +1857,7 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
   });
 
   return {
-    jobs: scored.slice(0, 180).map((s) => s.job),
+    jobs: scored.slice(0, 250).map((s) => s.job),
     activeProviders,
     filteredOutCount,
   };

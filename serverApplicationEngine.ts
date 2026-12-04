@@ -1138,16 +1138,29 @@ export function createResendWebhookHandler() {
       return res.status(200).json({ received: true, ignored: true, reason: 'missing_email_id' });
     }
 
-    let mappedType: 'opened' | 'clicked' | 'delivered' | 'bounced' | 'complained' | null = null;
+    let mappedType:
+      | 'sent'
+      | 'delivered'
+      | 'delivery_delayed'
+      | 'opened'
+      | 'clicked'
+      | 'bounced'
+      | 'complained'
+      | null = null;
     let detail = '';
-    if (rawType === 'email.opened') {
+    if (rawType === 'email.sent') {
+      mappedType = 'sent';
+    } else if (rawType === 'email.delivered') {
+      mappedType = 'delivered';
+    } else if (rawType === 'email.delivery_delayed') {
+      mappedType = 'delivery_delayed';
+      detail = clampStr(String(data?.reason || data?.message || ''), 240);
+    } else if (rawType === 'email.opened') {
       mappedType = 'opened';
     } else if (rawType === 'email.clicked') {
       mappedType = 'clicked';
       const clickedLink = typeof data?.click?.link === 'string' ? data.click.link : '';
       if (clickedLink) detail = clampStr(clickedLink, 180);
-    } else if (rawType === 'email.delivered') {
-      mappedType = 'delivered';
     } else if (rawType === 'email.bounced') {
       mappedType = 'bounced';
       detail = clampStr(String(data?.bounce?.message || data?.bounce?.type || ''), 240);

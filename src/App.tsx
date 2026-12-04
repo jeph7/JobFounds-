@@ -35,6 +35,7 @@ import {
   deleteUserCv,
   deleteWatchlistItem,
   ensureUserAccount,
+  saveCandidateProfileToFirestore,
   saveUserApplication,
   saveUserCv,
   saveWatchlistItem,
@@ -75,6 +76,7 @@ import { MobileBottomNav, Sidebar, TopHeader } from './components/Sidebar';
 import { BrandLogo } from './components/ui';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { AuthModal, AuthModalMode } from './components/AuthModal';
+import { LandingPage } from './components/LandingPage';
 
 // Code-split workspace modules for fast initial paint and isolated vendor chunks
 const GlobalJobSearch = lazy(() =>
@@ -936,6 +938,7 @@ export default function App() {
         await signOutUser();
       }
       setActiveTab('matching');
+      setAuthModalOpen(false);
       showNotice(
         reason === 'inactivity'
           ? langRef.current === 'fr'
@@ -1030,17 +1033,20 @@ export default function App() {
     }
   };
 
-  const handleSaveProfile = (nextProfile: CandidateProfile) => {
+  const handleSaveProfileStrict = async (nextProfile: CandidateProfile): Promise<void> => {
     setProfile(nextProfile);
     if (authUser) {
-      updateUserAccount(authUser.uid, {
-        fullName: nextProfile.fullName,
-        profile: nextProfile,
-      }).catch(() => {});
+      await saveCandidateProfileToFirestore(authUser.uid, nextProfile);
       if (discoverable) {
         syncPublicCandidateDirectory(authUser.uid, nextProfile, true).catch(() => {});
       }
     }
+  };
+
+  const handleSaveProfile = (nextProfile: CandidateProfile) => {
+    void handleSaveProfileStrict(nextProfile).catch((err) => {
+      console.error('Profile Firestore sync error:', err);
+    });
   };
 
   const handleUpdateCvVersions = (nextVersions: CvDocument[]) => {
@@ -1526,24 +1532,41 @@ export default function App() {
     );
   }
 
-  // Direct Auth Gate: unauthenticated users sign in or register directly (no public landing page)
+  // Public Home Page (original LandingPage) with modal Auth flow
   if (!isVerifiedSignedIn) {
-    const gateMode: AuthModalMode =
-      passwordUser && !passwordUser.emailVerified
-        ? 'verify'
-        : authModalOpen
-          ? authModalMode
-          : 'login';
+    const needsVerify = Boolean(passwordUser && !passwordUser.emailVerified);
+    const modalOpen = authModalOpen || needsVerify;
+    const modalMode: AuthModalMode = needsVerify ? 'verify' : authModalMode;
+
     return (
       <>
-        <AuthModal
-          open
-          standalone
-          initialMode={gateMode}
+        <LandingPage
           lang={lang}
           onChangeLang={handleChangeLang}
-          pendingEmail={passwordUser && !passwordUser.emailVerified ? passwordUser.email : ''}
-          onClose={() => setAuthModalOpen(false)}
+          jobsCount={mergedJobs.length}
+          hiddenCount={opportunities.length}
+          trackedCount={applications.length}
+          signedInEmail={verifiedAccount?.email ?? null}
+          onNavigate={(tab, subTab) => openAuthFlow('login', { tab, subTab })}
+          onSelectPersona={(role, targetTab) => {
+            setAccountRole(role);
+            openAuthFlow('register', { tab: targetTab });
+          }}
+          onSignIn={() => openAuthFlow('login')}
+          onStartRegister={() => openAuthFlow('register')}
+        />
+
+        <AuthModal
+          open={modalOpen}
+          initialMode={modalMode}
+          lang={lang}
+          onChangeLang={handleChangeLang}
+          pendingEmail={needsVerify && passwordUser ? passwordUser.email : ''}
+          onClose={() => {
+            if (!needsVerify) {
+              setAuthModalOpen(false);
+            }
+          }}
           onAuthenticated={handlePasswordAuthenticated}
           onUnverifiedSession={handlePasswordUnverified}
           onGoogleSignIn={handleGoogleSignIn}
@@ -1974,12 +1997,14 @@ export default function App() {
               <CampaignHub
                 lang={lang}
                 profile={profile}
+                userUid={authUser?.uid || ''}
                 cvVersions={cvVersions}
                 activeCvId={activeCvId}
                 signedIn={isVerifiedSignedIn}
                 entitlements={entitlements}
                 openCreateSignal={campaignCreateSignal}
                 refreshSignal={campaignRefreshSignal}
+                onSaveProfile={handleSaveProfileStrict}
                 onRequireSignIn={handleOpenLoginModal}
                 onUpgradePlan={() => setActiveTab('account')}
                 onOpenApplyModal={(target) => setApplicationModalTarget(target)}
