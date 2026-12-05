@@ -1118,12 +1118,29 @@ export function getEngineDb(): DatabaseSync {
   ensureQuotaCol('monthly_cv_generations', 'INTEGER NOT NULL DEFAULT 5');
   ensureQuotaCol('monthly_cover_letters', 'INTEGER NOT NULL DEFAULT 5');
   ensureQuotaCol('monthly_ai_actions', 'INTEGER NOT NULL DEFAULT 20');
-  ensureQuotaCol('allow_ats_optimization', 'INTEGER NOT NULL DEFAULT 1');
+  ensureQuotaCol('allow_ats_optimization', 'INTEGER NOT NULL DEFAULT 0');
   ensureQuotaCol('allow_cv_generator', 'INTEGER NOT NULL DEFAULT 1');
   ensureQuotaCol('allow_interview_coach', 'INTEGER NOT NULL DEFAULT 1');
   ensureQuotaCol('allow_ai_features', 'INTEGER NOT NULL DEFAULT 1');
   ensureQuotaCol('allow_salary_analysis', 'INTEGER NOT NULL DEFAULT 0');
   ensureQuotaCol('allow_advanced_search', 'INTEGER NOT NULL DEFAULT 0');
+
+  // Keep unedited system-seeded quota rows aligned with current plan promises (never overwrite admin edits)
+  db.prepare(
+    `UPDATE plan_quota_configs
+     SET monthly_cover_letters = 0, allow_ats_optimization = 0
+     WHERE plan_id = 'free' AND updated_by = 'system'`
+  ).run();
+  db.prepare(
+    `UPDATE plan_quota_configs
+     SET monthly_cv_generations = -1, monthly_cover_letters = 0, allow_ats_optimization = 0
+     WHERE plan_id = 'candidate_starter' AND updated_by = 'system'`
+  ).run();
+  db.prepare(
+    `UPDATE plan_quota_configs
+     SET monthly_cv_generations = -1, allow_ats_optimization = 1
+     WHERE plan_id = 'candidate_premium' AND updated_by = 'system'`
+  ).run();
 
   // Safe additive migration for admin_roles RBAC (role + granular permissions)
   const adminRoleCols = new Set(
@@ -5807,14 +5824,14 @@ const DEFAULT_PLAN_QUOTAS: Record<QuotaPlanId, Omit<PlanQuotaConfigRecord, 'upda
     maxActiveCampaigns: 1,
     maxTargetCompanies: 25,
     monthlyCvGenerations: 3,
-    monthlyCoverLetters: 3,
+    monthlyCoverLetters: 0,
     monthlyAiActions: 10,
     monthlyInterviewSimulations: 3,
     allowProCvTemplates: false,
     allowCvBoostAdvanced: false,
     allowCandiboostAdvanced: false,
     allowAutoApply: false,
-    allowAtsOptimization: true,
+    allowAtsOptimization: false,
     allowCvGenerator: true,
     allowInterviewCoach: true,
     allowAiFeatures: true,
@@ -5828,15 +5845,15 @@ const DEFAULT_PLAN_QUOTAS: Record<QuotaPlanId, Omit<PlanQuotaConfigRecord, 'upda
     monthlyAutoApplications: 0,
     maxActiveCampaigns: 3,
     maxTargetCompanies: 150,
-    monthlyCvGenerations: 25,
-    monthlyCoverLetters: 25,
+    monthlyCvGenerations: -1,
+    monthlyCoverLetters: 0,
     monthlyAiActions: 80,
     monthlyInterviewSimulations: 15,
     allowProCvTemplates: false,
     allowCvBoostAdvanced: false,
     allowCandiboostAdvanced: true,
     allowAutoApply: false,
-    allowAtsOptimization: true,
+    allowAtsOptimization: false,
     allowCvGenerator: true,
     allowInterviewCoach: true,
     allowAiFeatures: true,
@@ -5850,7 +5867,7 @@ const DEFAULT_PLAN_QUOTAS: Record<QuotaPlanId, Omit<PlanQuotaConfigRecord, 'upda
     monthlyAutoApplications: 100,
     maxActiveCampaigns: 10,
     maxTargetCompanies: 1000,
-    monthlyCvGenerations: 200,
+    monthlyCvGenerations: -1,
     monthlyCoverLetters: 200,
     monthlyAiActions: 500,
     monthlyInterviewSimulations: 100,

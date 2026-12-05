@@ -664,8 +664,132 @@ function buildSafeAppBaseUrl(req: express.Request): string {
   return `${proto}://${safeHost}`;
 }
 
+function formatQuotaCount(value: number, lang: 'fr' | 'en'): string {
+  if (value < 0) return lang === 'fr' ? 'Illimité' : 'Unlimited';
+  return String(value);
+}
+
 export function getBillingCatalog(): BillingPlanView[] {
   const hasSecret = Boolean(getStripeSecretKey());
+  const starter = getPlanQuotaConfig('candidate_starter');
+  const premium = getPlanQuotaConfig('candidate_premium');
+
+  const starterFeaturesFr: string[] = [
+    `${formatQuotaCount(starter.monthlyManualApplications, 'fr')} candidatures manuelles vérifiées / mois`,
+    `Jusqu’à ${formatQuotaCount(starter.maxActiveCampaigns, 'fr')} campagnes actives dans Job-Boost (suivi Envoyés, Ouverts, badges et journal d’activité)`,
+    starter.monthlyCvGenerations < 0
+      ? 'Importation, édition et mise à jour illimitée de votre CV (PDF, DOCX, texte)'
+      : `Importation, édition et création de CV : ${starter.monthlyCvGenerations} / mois`,
+  ];
+  const starterFeaturesEn: string[] = [
+    `${formatQuotaCount(starter.monthlyManualApplications, 'en')} verified manual applications / month`,
+    `Up to ${formatQuotaCount(starter.maxActiveCampaigns, 'en')} active Job-Boost campaigns (Sent, Opened, badges & activity log)`,
+    starter.monthlyCvGenerations < 0
+      ? 'Unlimited CV import, editing, and updates (PDF, DOCX, text)'
+      : `CV import, editing, and generation: ${starter.monthlyCvGenerations} / month`,
+  ];
+
+  if (starter.allowInterviewCoach) {
+    starterFeaturesFr.push(
+      `Préparation et simulations d’entretien avec rapport : ${formatQuotaCount(starter.monthlyInterviewSimulations, 'fr')} / mois`
+    );
+    starterFeaturesEn.push(
+      `Interview simulations with evaluation reports: ${formatQuotaCount(starter.monthlyInterviewSimulations, 'en')} / month`
+    );
+  }
+  if (starter.allowAdvancedSearch) {
+    starterFeaturesFr.push('Recherche internationale d’offres vérifiées et veille des entreprises');
+    starterFeaturesEn.push('Verified international job search and active company monitoring');
+  }
+  if (starter.allowSalaryAnalysis) {
+    starterFeaturesFr.push('Analyses salariales et repères visa / mobilité internationale');
+    starterFeaturesEn.push('Salary benchmarks and international visa / mobility guidance');
+  }
+  if (starter.allowAtsOptimization) {
+    starterFeaturesFr.push('Optimisation ATS incluse');
+    starterFeaturesEn.push('ATS optimization included');
+  }
+  if (starter.allowAutoApply && starter.monthlyAutoApplications !== 0) {
+    starterFeaturesFr.push(
+      `Envoi automatique encadré : ${formatQuotaCount(starter.monthlyAutoApplications, 'fr')} / mois`
+    );
+    starterFeaturesEn.push(
+      `Controlled automatic applications: ${formatQuotaCount(starter.monthlyAutoApplications, 'en')} / month`
+    );
+  }
+  starterFeaturesFr.push('Notifications en direct sur l’avancement de vos candidatures');
+  starterFeaturesEn.push('Live notifications on your application progress');
+
+  const starterLimitationsFr: string[] = [];
+  const starterLimitationsEn: string[] = [];
+  if (!starter.allowProCvTemplates) {
+    starterLimitationsFr.push('Modèles de CV professionnels JOBFOUNDS réservés au Plan Premium');
+    starterLimitationsEn.push('JOBFOUNDS Pro CV templates reserved for Premium');
+  }
+  if (!starter.allowAtsOptimization || !starter.allowCvBoostAdvanced) {
+    starterLimitationsFr.push(
+      'Optimisation ATS avancée et lettres de motivation générées réservées au Plan Premium'
+    );
+    starterLimitationsEn.push(
+      'Advanced ATS optimization and automated cover letters reserved for Premium'
+    );
+  }
+  if (!starter.allowAutoApply || starter.monthlyAutoApplications === 0) {
+    starterLimitationsFr.push('Envoi automatique des campagnes réservé au Plan Premium');
+    starterLimitationsEn.push('Automatic campaign sending reserved for Premium');
+  }
+
+  const premiumFeaturesFr: string[] = [
+    'Toutes les fonctionnalités du Plan Professionnel incluses',
+    `${formatQuotaCount(premium.monthlyManualApplications, 'fr')} candidatures manuelles vérifiées / mois`,
+  ];
+  const premiumFeaturesEn: string[] = [
+    'All Professional Plan features included',
+    `${formatQuotaCount(premium.monthlyManualApplications, 'en')} verified manual applications / month`,
+  ];
+
+  if (premium.allowAutoApply && premium.monthlyAutoApplications !== 0) {
+    premiumFeaturesFr.push(
+      `Envoi automatique des candidatures avec contrôle anti-doublon : ${formatQuotaCount(premium.monthlyAutoApplications, 'fr')} / mois`
+    );
+    premiumFeaturesEn.push(
+      `Controlled automatic applications with deduplication: ${formatQuotaCount(premium.monthlyAutoApplications, 'en')} / month`
+    );
+  }
+  premiumFeaturesFr.push(
+    `Jusqu’à ${formatQuotaCount(premium.maxActiveCampaigns, 'fr')} campagnes actives (formulaire multi-étapes, suivi chiffré Envoyés / Ouverts / badges)`
+  );
+  premiumFeaturesEn.push(
+    `Up to ${formatQuotaCount(premium.maxActiveCampaigns, 'en')} active campaigns (multi-step form, Sent / Opened metrics & badges)`
+  );
+
+  if (premium.allowProCvTemplates || premium.allowAtsOptimization) {
+    premiumFeaturesFr.push('Modèles de CV professionnels JOBFOUNDS et optimisation ATS complète');
+    premiumFeaturesEn.push('JOBFOUNDS Pro CV templates and full ATS optimization');
+  }
+  if (premium.allowCvBoostAdvanced && premium.monthlyCoverLetters !== 0) {
+    premiumFeaturesFr.push(
+      `Adaptation ciblée du CV et lettres de motivation sur mesure (${formatQuotaCount(premium.monthlyCoverLetters, 'fr')} / mois)`
+    );
+    premiumFeaturesEn.push(
+      `Role-tailored CVs and custom cover letters (${formatQuotaCount(premium.monthlyCoverLetters, 'en')} / month)`
+    );
+  }
+  if (premium.allowInterviewCoach) {
+    premiumFeaturesFr.push(
+      `Simulations d’entretien étendues avec historique complet : ${formatQuotaCount(premium.monthlyInterviewSimulations, 'fr')} / mois`
+    );
+    premiumFeaturesEn.push(
+      `Expanded interview simulations with full history: ${formatQuotaCount(premium.monthlyInterviewSimulations, 'en')} / month`
+    );
+  }
+  premiumFeaturesFr.push(
+    'Suivi avancé des candidatures et synchronisation des réponses recruteurs (avec Gmail connecté)'
+  );
+  premiumFeaturesEn.push(
+    'Advanced application tracking and recruiter reply sync (when Gmail is connected)'
+  );
+
   return [
     {
       id: 'candidate_starter',
@@ -677,35 +801,13 @@ export function getBillingCatalog(): BillingPlanView[] {
       nameFr: 'Plan Professionnel',
       nameEn: 'Candidate Professional',
       descriptionFr:
-        'Pour accélérer vos candidatures manuelles avec un quota étendu, un suivi structuré et un accès complet au Job Board et à la préparation d’entretien.',
+        'Pour accélérer vos candidatures manuelles avec des quotas étendus, le suivi chiffré de vos envois, la création de CV et la préparation d’entretien.',
       descriptionEn:
-        'Accelerate manual applications with an expanded monthly quota, structured tracking, full Job Board access, and interview preparation.',
-      featuresFr: [
-        'Quota mensuel étendu de candidatures manuelles vérifiées',
-        'Recherche internationale d’offres vérifiées et suivi complet',
-        'Importation, édition et mise à jour illimitée de votre CV (PDF, DOCX, texte)',
-        'Préparation et simulations d’entretien avec rapport d’évaluation',
-        'Veille des entreprises qui recrutent réellement',
-        'Notifications en direct sur l’avancement de vos candidatures',
-      ],
-      featuresEn: [
-        'Expanded monthly manual application quota',
-        'Verified international job search and full application tracking',
-        'Unlimited CV import, editing, and updates (PDF, DOCX, text)',
-        'Interview coaching & simulations with structured evaluation reports',
-        'Active hiring company monitoring & career page signals',
-        'Live notifications on your application progress',
-      ],
-      limitationsFr: [
-        'Aucun accès aux modèles de CV professionnels avancés JOBFOUNDS',
-        'Aucun accès à l’optimisation ATS avancée ni aux lettres automatiques',
-        'Aucun accès aux candidatures automatiques (Auto-Apply)',
-      ],
-      limitationsEn: [
-        'No access to JOBFOUNDS Pro CV templates',
-        'No access to advanced ATS optimization or automated cover letters',
-        'No access to automatic applications (Auto-Apply)',
-      ],
+        'Accelerate manual applications with expanded monthly quotas, structured tracking, CV creation, and interview preparation.',
+      featuresFr: starterFeaturesFr,
+      featuresEn: starterFeaturesEn,
+      limitationsFr: starterLimitationsFr,
+      limitationsEn: starterLimitationsEn,
     },
     {
       id: 'candidate_premium',
@@ -718,29 +820,11 @@ export function getBillingCatalog(): BillingPlanView[] {
       nameEn: 'Candidate Premium',
       recommended: true,
       descriptionFr:
-        'Toute la puissance JOBFOUNDS : Job-Boost complet, CV Boost Pro + ATS, lettres ciblées, simulations d’entretien étendues et Auto-Apply encadré.',
+        'Accès complet JOBFOUNDS : campagnes avec envoi automatique encadré, suivi Envoyés/Ouverts, CV Pro + ATS, lettres ciblées et simulations d’entretien étendues.',
       descriptionEn:
-        'Full JOBFOUNDS suite: full Job-Boost suite, Pro CV Boost + ATS optimization, tailored cover letters, expanded interview coaching, and controlled Auto-Apply.',
-      featuresFr: [
-        'Toutes les fonctionnalités du Plan Professionnel incluses',
-        'Modèles de CV professionnels JOBFOUNDS & optimisation ATS complète',
-        'Adaptation ciblée du CV et lettres de motivation sur mesure par offre',
-        'Job-Boost complet : campagnes guidées & recherche étendue',
-        'Auto-Apply intelligent avec contrôle strict, anti-doublon et quota mensuel',
-        'Simulations d’entretien étendues (vocal & écrit) avec historique complet',
-        'Suivi avancé des candidatures et synchronisation des réponses recruteurs',
-        'Accès complet à toutes les fonctionnalités Premium JOBFOUNDS',
-      ],
-      featuresEn: [
-        'All Professional Plan features included',
-        'JOBFOUNDS Pro CV templates & full ATS optimization',
-        'Role-tailored CVs and custom cover letters for each opening',
-        'Full Job-Boost: guided campaigns & extended job discovery',
-        'Controlled Auto-Apply with deduplication and monthly quota governance',
-        'Expanded voice & interactive interview simulations with progress history',
-        'Advanced application tracking and recruiter reply sync',
-        'Full access to all JOBFOUNDS Premium modules',
-      ],
+        'Full JOBFOUNDS access: controlled automatic campaign sending, Sent/Opened metrics, Pro CV + ATS optimization, tailored cover letters, and expanded interview coaching.',
+      featuresFr: premiumFeaturesFr,
+      featuresEn: premiumFeaturesEn,
     },
   ];
 }
