@@ -28,7 +28,9 @@ import {
   changeBillingPlan,
   createBillingCheckout,
   fetchBillingStatus,
+  fetchUserGeoConsentApi,
   openBillingPortal,
+  saveUserGeoConsentApi,
   syncBillingStatus,
 } from '../utils/api';
 import { safeExternalUrl } from '../utils/safeUrl';
@@ -90,6 +92,104 @@ export function AccountPrivacyHub({
     url: string;
     label: string;
   } | null>(null);
+  const [gpsConsent, setGpsConsent] = useState(false);
+  const [gpsCoords, setGpsCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [gpsBusy, setGpsBusy] = useState(false);
+  const [gpsStatusMsg, setGpsStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!user?.uid) return;
+    fetchUserGeoConsentApi()
+      .then((res) => {
+        setGpsConsent(Boolean(res.gpsConsentGranted));
+        if (res.gpsConsentGranted && res.gpsLat !== null && res.gpsLng !== null) {
+          setGpsCoords({ lat: res.gpsLat, lng: res.gpsLng });
+        } else {
+          setGpsCoords(null);
+        }
+      })
+      .catch(() => {});
+  }, [user?.uid]);
+
+  const handleToggleExplicitGpsConsent = async (enable: boolean) => {
+    if (!user) return;
+    setGpsStatusMsg(null);
+    if (!enable) {
+      setGpsBusy(true);
+      try {
+        await saveUserGeoConsentApi({ consentGranted: false, lat: null, lng: null });
+        setGpsConsent(false);
+        setGpsCoords(null);
+        setGpsStatusMsg(
+          L(
+            lang,
+            'Consentement GPS révoqué et coordonnées effacées.',
+            'GPS consent revoked and coordinates erased.'
+          )
+        );
+      } catch {
+        setGpsStatusMsg(
+          L(lang, 'Impossible de mettre à jour votre préférence.', 'Failed to update preference.')
+        );
+      } finally {
+        setGpsBusy(false);
+      }
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsStatusMsg(
+        L(
+          lang,
+          'La géolocalisation n’est pas disponible sur ce navigateur.',
+          'Geolocation is not supported by this browser.'
+        )
+      );
+      return;
+    }
+
+    setGpsBusy(true);
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        try {
+          const saved = await saveUserGeoConsentApi({
+            consentGranted: true,
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+            accuracyM: pos.coords.accuracy,
+          });
+          setGpsConsent(saved.gpsConsentGranted);
+          if (saved.gpsLat !== null && saved.gpsLng !== null) {
+            setGpsCoords({ lat: saved.gpsLat, lng: saved.gpsLng });
+          }
+          setGpsStatusMsg(
+            L(
+              lang,
+              'Position GPS enregistrée avec votre consentement explicite.',
+              'GPS coordinates saved with your explicit consent.'
+            )
+          );
+        } catch {
+          setGpsStatusMsg(
+            L(lang, 'Erreur lors de l’enregistrement GPS.', 'Error saving GPS consent.')
+          );
+        } finally {
+          setGpsBusy(false);
+        }
+      },
+      () => {
+        setGpsBusy(false);
+        setGpsStatusMsg(
+          L(
+            lang,
+            'Autorisation GPS refusée par le navigateur. Aucune coordonnée collectée.',
+            'Browser geolocation permission denied. No coordinates collected.'
+          )
+        );
+      },
+      { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
+    );
+  };
 
   const openStripeUrlSafely = (rawUrl: string, label: string) => {
     const safeUrl = safeExternalUrl(rawUrl);
@@ -495,6 +595,47 @@ export function AccountPrivacyHub({
                 </span>
               </span>
             </label>
+
+            <div className="md:col-span-2 pt-3 border-t border-slate-100 flex flex-wrap items-start justify-between gap-3">
+              <div className="space-y-0.5 max-w-xl">
+                <div className="text-sm font-medium text-slate-900">
+                  {L(
+                    lang,
+                    'Partage facultatif de position GPS précise (consentement explicite)',
+                    'Optional precise GPS location sharing (explicit opt-in)'
+                  )}
+                </div>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  {L(
+                    lang,
+                    'Désactivé par défaut. JOBFOUNDS n’active jamais la géolocalisation GPS en arrière-plan sans votre accord explicite. Vous pouvez révoquer et effacer vos coordonnées à tout moment.',
+                    'Disabled by default. JOBFOUNDS never collects background GPS without explicit consent. You can revoke and erase your coordinates anytime.'
+                  )}
+                </p>
+                {gpsCoords && (
+                  <p className="text-[11px] font-mono text-emerald-700">
+                    GPS actif : {gpsCoords.lat.toFixed(4)}, {gpsCoords.lng.toFixed(4)}
+                  </p>
+                )}
+                {gpsStatusMsg && <p className="text-xs text-jf-blue font-medium">{gpsStatusMsg}</p>}
+              </div>
+              <button
+                type="button"
+                disabled={!user || gpsBusy}
+                onClick={() => void handleToggleExplicitGpsConsent(!gpsConsent)}
+                className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
+                  gpsConsent
+                    ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                    : 'border-jf-border bg-white text-jf-navy hover:bg-jf-ice'
+                }`}
+              >
+                {gpsBusy
+                  ? L(lang, 'Traitement…', 'Processing…')
+                  : gpsConsent
+                    ? L(lang, 'Révoquer et effacer mon GPS', 'Revoke & erase GPS')
+                    : L(lang, 'Partager ma position GPS', 'Share precise GPS')}
+              </button>
+            </div>
           </div>
 
           <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-4">

@@ -10,6 +10,7 @@ import {
   deleteAuthUserByUid,
   deleteUserWorkspaceData,
   getAccountModerationStatus,
+  getAdminRoleByEmail,
   getAuthUserByEmail,
   getAuthUserByUid,
   getLatestActiveVerificationCode,
@@ -34,10 +35,19 @@ import {
   upsertUserWorkspaceData,
   writeAuditLog,
 } from './serverEngineDb.ts';
+import {
+  getPlatformSettings,
+  getUserGeoProfile,
+  recordUserGeoEvent,
+  saveUserExplicitGpsConsent,
+} from './serverSuperAdminDb.ts';
+import { resolveIpGeoForRequest } from './serverGeoIp.ts';
 import { getResendFromEmail } from './serverApplicationEngine.ts';
 import {
   type AuthedRequest,
   BOOTSTRAP_ADMIN_EMAIL,
+  PRIMARY_SUPER_ADMIN_EMAIL,
+  type PlatformAdminRole,
   SESSION_COOKIE_NAME,
   type VerifiedAuthUser,
   checkAccountModeration,
@@ -46,13 +56,16 @@ import {
   extractClientIp,
   isAdminAuthUser,
   registerAdminEmailChecker,
+  registerAdminRoleResolver,
   registerUserModerationChecker,
   requireAdminAuth,
   requireFirebaseAuth,
+  resolveAdminAccess,
 } from './serverSecurity.ts';
 
-// Ensure dynamic SQLite admin_roles and account moderation lookups are always active
+// Ensure dynamic SQLite admin_roles, granular RBAC, and account moderation lookups are always active
 registerAdminEmailChecker(isEmailInAdminRoles);
+registerAdminRoleResolver(getAdminRoleByEmail);
 registerUserModerationChecker(getAccountModerationStatus);
 
 // Session signing key: prefers process.env.AUTH_SESSION_SECRET, falls back to persistent SQLite-stored 256-bit key so restarts never log users out.
@@ -80,22 +93,27 @@ export interface PublicAuthUser {
   emailVerified: boolean;
   accountRole: 'candidate' | 'recruiter';
   isAdmin: boolean;
+  isSuperAdmin: boolean;
+  platformAdminRole: PlatformAdminRole;
   moderationStatus: UserModerationStatus;
   provider: 'password';
 }
 
 function toPublicUser(user: AuthUserRecord): PublicAuthUser {
+  const access = resolveAdminAccess({
+    uid: user.uid,
+    email: user.email,
+    emailVerified: user.emailVerified,
+  });
   return {
     uid: user.uid,
     email: user.email,
     fullName: user.fullName,
     emailVerified: user.emailVerified,
     accountRole: user.accountRole,
-    isAdmin: isAdminAuthUser({
-      uid: user.uid,
-      email: user.email,
-      emailVerified: user.emailVerified,
-    }),
+    isAdmin: access.isAdmin,
+    isSuperAdmin: access.isSuperAdmin,
+    platformAdminRole: access.role,
     moderationStatus: user.moderationStatus,
     provider: 'password',
   };
@@ -762,6 +780,26 @@ export function createAuthRouter(): express.Router {
         return;
       }
 
+      const platformSettings = getPlatformSettings();
+      if (!platformSettings.allowNewSignups && email !== PRIMARY_SUPER_ADMIN_EMAIL) {
+        res.status(403).json({
+          error: 'Les nouvelles inscriptions sont temporairement désactivées par l’administration.',
+          code: 'SIGNUPS_DISABLED',
+        });
+        return;
+      }
+      if (
+        accountRole === 'recruiter' &&
+        !platformSettings.allowRecruiterSignups &&
+        email !== PRIMARY_SUPER_ADMIN_EMAIL
+      ) {
+        res.status(403).json({
+          error: 'Les inscriptions recruteur sont temporairement suspendues par l’administration.',
+          code: 'RECRUITER_SIGNUPS_DISABLED',
+        });
+        return;
+      }
+
       const { passwordHash, passwordSalt } = createPasswordCredentials(password);
       const created = createAuthUserRecord({
         email,
@@ -770,6 +808,18 @@ export function createAuthRouter(): express.Router {
         passwordSalt,
         accountRole,
       });
+
+      // Capture approximate IP geolocation on signup non-blockingly (never claims GPS precision)
+      void resolveIpGeoForRequest(req)
+        .then((geo) => {
+          recordUserGeoEvent({
+            uid: created.uid,
+            email: created.email,
+            isSignup: true,
+            ...geo,
+          });
+        })
+        .catch(() => {});
 
       const dispatch = await issueAndSendFiveDigitCode(created, { purpose: 'verify_email' });
       const token = issueAppSessionToken(created);
@@ -826,6 +876,18 @@ export function createAuthRouter(): express.Router {
 
       const token = issueAppSessionToken(user);
       setSessionCookie(req, res, token);
+
+      // Capture approximate last-login IP geolocation non-blockingly
+      void resolveIpGeoForRequest(req)
+        .then((geo) => {
+          recordUserGeoEvent({
+            uid: user.uid,
+            email: user.email,
+            isSignup: false,
+            ...geo,
+          });
+        })
+        .catch(() => {});
 
       if (!user.emailVerified) {
         const activeCode = getLatestActiveVerificationCode(user.uid, 'verify_email');
@@ -1134,8 +1196,19 @@ export function createAuthRouter(): express.Router {
         email: req.authUser.email,
         provider: 'firebase',
       });
+      void resolveIpGeoForRequest(req)
+        .then((geo) => {
+          recordUserGeoEvent({
+            uid: req.authUser!.uid,
+            email: req.authUser!.email,
+            isSignup: false,
+            ...geo,
+          });
+        })
+        .catch(() => {});
     }
 
+    const adminAccess = resolveAdminAccess(req.authUser);
     res.json({
       authenticated: true,
       user: {
@@ -1144,10 +1217,65 @@ export function createAuthRouter(): express.Router {
         fullName: '',
         emailVerified: req.authUser.emailVerified,
         accountRole: 'candidate',
-        isAdmin: isAdminAuthUser(req.authUser),
+        isAdmin: adminAccess.isAdmin,
+        isSuperAdmin: adminAccess.isSuperAdmin,
+        platformAdminRole: adminAccess.role,
         moderationStatus: mod.moderationStatus,
         provider: 'firebase',
       },
+    });
+  });
+
+  // 8a. Explicit-consent GPS geolocation opt-in / revocation (NEVER enabled in background without user consent)
+  router.get('/auth/geo-consent', workspaceLimiter, requireFirebaseAuth, (req: AuthedRequest, res) => {
+    const geo = getUserGeoProfile(req.authUser!.uid, false);
+    res.json({
+      gpsConsentGranted: Boolean(geo?.gpsConsentGranted),
+      gpsConsentAt: geo?.gpsConsentAt || null,
+      gpsLat: geo?.gpsLat ?? null,
+      gpsLng: geo?.gpsLng ?? null,
+      gpsAccuracyM: geo?.gpsAccuracyM ?? null,
+    });
+  });
+
+  router.post('/auth/geo-consent', workspaceLimiter, requireFirebaseAuth, (req: AuthedRequest, res) => {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const consentGranted = Boolean(body.consentGranted);
+    const lat = typeof body.lat === 'number' ? body.lat : null;
+    const lng = typeof body.lng === 'number' ? body.lng : null;
+    const accuracyM = typeof body.accuracyM === 'number' ? body.accuracyM : null;
+
+    if (
+      consentGranted &&
+      (lat === null ||
+        lng === null ||
+        !Number.isFinite(lat) ||
+        !Number.isFinite(lng) ||
+        lat < -90 ||
+        lat > 90 ||
+        lng < -180 ||
+        lng > 180)
+    ) {
+      res.status(400).json({ error: 'Coordonnées GPS invalides.' });
+      return;
+    }
+
+    const saved = saveUserExplicitGpsConsent({
+      uid: req.authUser!.uid,
+      email: req.authUser!.email || '',
+      consentGranted,
+      lat,
+      lng,
+      accuracyM,
+    });
+
+    res.json({
+      ok: true,
+      gpsConsentGranted: saved.gpsConsentGranted,
+      gpsConsentAt: saved.gpsConsentAt,
+      gpsLat: saved.gpsLat,
+      gpsLng: saved.gpsLng,
+      gpsAccuracyM: saved.gpsAccuracyM,
     });
   });
 

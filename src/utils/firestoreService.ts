@@ -907,10 +907,11 @@ export async function deleteAllUserCloudData(uid: string): Promise<void> {
 // -----------------------------------------------------------------------------
 // ADMIN MODERATION & PLATFORM GOVERNANCE (Authorized Admin accounts only)
 // -----------------------------------------------------------------------------
-export const BOOTSTRAP_ADMIN_EMAIL = 'guerrierjephly@gmail.com';
+export const PRIMARY_SUPER_ADMIN_EMAIL = 'guerrierjeph0@gmail.com';
+export const BOOTSTRAP_ADMIN_EMAIL = PRIMARY_SUPER_ADMIN_EMAIL;
 
 export async function checkIsAdminUser(uid: string, email?: string | null): Promise<boolean> {
-  if (email && email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL) return true;
+  if (email && email.toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL) return true;
   try {
     const snap = await getDoc(doc(db, 'admins', uid));
     return snap.exists();

@@ -179,8 +179,13 @@ function mapCompanyJobToListing(cj: CompanyJobDoc): JobListing {
 }
 
 export default function App() {
+  const isInitialAdminPath =
+    typeof window !== 'undefined' &&
+    window.location.pathname.replace(/\/+$/, '') === '/admin';
   const [lang, setLang] = useState<Lang>(() => loadStored<Lang>(STORAGE_KEYS.lang, 'en'));
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>('matching');
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(
+    isInitialAdminPath ? 'admin' : 'matching'
+  );
   const [jobBoostMode, setJobBoostMode] = useState<'campaigns' | 'matching'>('campaigns');
   const [campaignCreateSignal, setCampaignCreateSignal] = useState(0);
   const [campaignRefreshSignal, setCampaignRefreshSignal] = useState(0);
@@ -189,18 +194,39 @@ export default function App() {
   // Firebase Auth (Google), Email/Password + 5-Digit Verified Auth, Admin & Cloud Account State
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [passwordUser, setPasswordUser] = useState<AppAuthUser | null>(null);
-  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalOpen, setAuthModalOpen] = useState(isInitialAdminPath);
   const [authModalMode, setAuthModalMode] = useState<AuthModalMode>('login');
   const [pendingNav, setPendingNav] = useState<{
     tab: WorkspaceTab;
     subTab?: 'tracker' | 'interview' | 'mobility';
-  } | null>(null);
+  } | null>(isInitialAdminPath ? { tab: 'admin' } : null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [platformStatus, setPlatformStatus] = useState<{
+    maintenanceMode: boolean;
+    announcementBanner: string;
+  }>({ maintenanceMode: false, announcementBanner: '' });
   const [blockedAccount, setBlockedAccount] = useState<{
     status: 'rejected' | 'suspended';
     note?: string;
     email?: string;
   } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/platform/public-status', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        setPlatformStatus({
+          maintenanceMode: Boolean(data.maintenanceMode),
+          announcementBanner: typeof data.announcementBanner === 'string' ? data.announcementBanner : '',
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeTab]);
   const [accountRole, setAccountRole] = useState<AccountRole>(() =>
     loadStored<AccountRole>(STORAGE_KEYS.role, 'candidate')
   );
@@ -462,7 +488,7 @@ export default function App() {
         ]);
 
         const isOwnerAccount =
-          (user.email || '').trim().toLowerCase() === 'guerrierjephly@gmail.com';
+          (user.email || '').trim().toLowerCase() === 'guerrierjeph0@gmail.com';
         const isFsBlocked =
           !isOwnerAccount &&
           (account.moderationStatus === 'rejected' || account.moderationStatus === 'suspended');
@@ -1592,9 +1618,19 @@ export default function App() {
   ) => {
     if (tab === 'home' || tab === 'recruiters' || tab === 'hidden') {
       setActiveTab('matching');
+      if (typeof window !== 'undefined' && window.location.pathname === '/admin') {
+        window.history.pushState({}, '', '/');
+      }
       return;
     }
     setActiveTab(tab);
+    if (typeof window !== 'undefined') {
+      if (tab === 'admin' && window.location.pathname !== '/admin') {
+        window.history.pushState({}, '', '/admin');
+      } else if (tab !== 'admin' && window.location.pathname === '/admin') {
+        window.history.pushState({}, '', '/');
+      }
+    }
     if (subTab) {
       setCareerSubTab(subTab);
       setCareerSubTabSeq((s) => s + 1);
@@ -1653,6 +1689,30 @@ export default function App() {
               : 'max-w-[1360px] px-4 sm:px-8 py-6 sm:py-8'
           }`}
         >
+          {(platformStatus.maintenanceMode || platformStatus.announcementBanner.trim()) && (
+            <div
+              role="status"
+              className={`mb-5 px-4 py-3 rounded-xl border text-xs sm:text-sm font-medium flex flex-wrap items-center justify-between gap-2 ${
+                platformStatus.maintenanceMode
+                  ? 'bg-amber-50 border-amber-300 text-amber-900'
+                  : 'bg-sky-50 border-sky-200 text-jf-navy'
+              }`}
+            >
+              <span>
+                {platformStatus.maintenanceMode
+                  ? platformStatus.announcementBanner.trim() ||
+                    (lang === 'fr'
+                      ? 'Maintenance en cours — certaines fonctionnalités sont temporairement suspendues.'
+                      : 'Scheduled maintenance in progress — some features are temporarily paused.')
+                  : platformStatus.announcementBanner.trim()}
+              </span>
+              {platformStatus.maintenanceMode && isAdmin && (
+                <span className="text-[11px] font-mono font-semibold px-2 py-0.5 rounded bg-amber-200 text-amber-950">
+                  Mode maintenance actif (accès Admin conservé)
+                </span>
+              )}
+            </div>
+          )}
           {/* Unified 4-Module Segmented Sub-Navigation Bars (hidden on clean warm-canvas hubs so titles open cleanly edge-to-edge) */}
           {isJobBoostView && !isWarmCanvasHub && (
             <div className="mb-6 flex flex-wrap items-center justify-between gap-3 bg-white border border-jf-border rounded-xl p-2">

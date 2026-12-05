@@ -313,13 +313,76 @@ export function sanitizeHttpUrl(rawUrl: unknown): string {
   return isSafePublicHttpUrl(trimmed) ? trimmed : '';
 }
 
-export const BOOTSTRAP_ADMIN_EMAIL = 'guerrierjephly@gmail.com';
+export const PRIMARY_SUPER_ADMIN_EMAIL = 'guerrierjeph0@gmail.com';
+export const BOOTSTRAP_ADMIN_EMAIL = PRIMARY_SUPER_ADMIN_EMAIL;
+
+export type PlatformAdminRole = 'SUPER_ADMIN' | 'ADMIN' | 'USER';
+
+export type AdminPermission =
+  | 'users.read'
+  | 'users.write'
+  | 'users.moderate'
+  | 'subscriptions.read'
+  | 'subscriptions.manage'
+  | 'quotas.manage'
+  | 'payments.read'
+  | 'geo.read'
+  | 'geo.ip_read'
+  | 'campaigns.read'
+  | 'applications.read'
+  | 'settings.manage'
+  | 'admins.manage'
+  | 'audit.read';
+
+export const ALL_ADMIN_PERMISSIONS: AdminPermission[] = [
+  'users.read',
+  'users.write',
+  'users.moderate',
+  'subscriptions.read',
+  'subscriptions.manage',
+  'quotas.manage',
+  'payments.read',
+  'geo.read',
+  'geo.ip_read',
+  'campaigns.read',
+  'applications.read',
+  'settings.manage',
+  'admins.manage',
+  'audit.read',
+];
+
+export const DEFAULT_SECONDARY_ADMIN_PERMISSIONS: AdminPermission[] = [
+  'users.read',
+  'users.moderate',
+  'subscriptions.read',
+  'campaigns.read',
+  'applications.read',
+  'geo.read',
+  'audit.read',
+];
+
+export interface ResolvedAdminAccess {
+  role: PlatformAdminRole;
+  isAdmin: boolean;
+  isSuperAdmin: boolean;
+  isPrimarySuperAdmin: boolean;
+  permissions: AdminPermission[];
+}
 
 type AdminEmailChecker = (email: string) => boolean;
 let registeredAdminEmailChecker: AdminEmailChecker | null = null;
 
 export function registerAdminEmailChecker(fn: AdminEmailChecker): void {
   registeredAdminEmailChecker = fn;
+}
+
+type AdminRoleResolver = (
+  email: string
+) => { role: PlatformAdminRole; permissions: AdminPermission[] } | null;
+let registeredAdminRoleResolver: AdminRoleResolver | null = null;
+
+export function registerAdminRoleResolver(fn: AdminRoleResolver): void {
+  registeredAdminRoleResolver = fn;
 }
 
 export interface AccountModerationCheckResult {
@@ -342,7 +405,7 @@ export function checkAccountModeration(
     return { blocked: false, moderationStatus: 'approved', moderationNote: '' };
   }
   const email = (user.email || '').trim().toLowerCase();
-  if (email === BOOTSTRAP_ADMIN_EMAIL) {
+  if (email === PRIMARY_SUPER_ADMIN_EMAIL) {
     return { blocked: false, moderationStatus: 'approved', moderationNote: '' };
   }
   if (registeredUserModerationChecker) {
@@ -360,14 +423,96 @@ export function getConfiguredEnvAdminEmails(): string[] {
     .filter((e) => e.includes('@'));
 }
 
-export function isAdminAuthUser(user?: VerifiedAuthUser | null): boolean {
-  if (!user || !user.uid || !user.emailVerified) return false;
+export function resolveAdminAccess(user?: VerifiedAuthUser | null): ResolvedAdminAccess {
+  if (!user || !user.uid || !user.emailVerified) {
+    return {
+      role: 'USER',
+      isAdmin: false,
+      isSuperAdmin: false,
+      isPrimarySuperAdmin: false,
+      permissions: [],
+    };
+  }
   const email = user.email.trim().toLowerCase();
-  if (!email) return false;
-  if (email === BOOTSTRAP_ADMIN_EMAIL) return true;
-  if (getConfiguredEnvAdminEmails().includes(email)) return true;
-  if (registeredAdminEmailChecker && registeredAdminEmailChecker(email)) return true;
-  return false;
+  if (!email) {
+    return {
+      role: 'USER',
+      isAdmin: false,
+      isSuperAdmin: false,
+      isPrimarySuperAdmin: false,
+      permissions: [],
+    };
+  }
+  if (email === PRIMARY_SUPER_ADMIN_EMAIL) {
+    return {
+      role: 'SUPER_ADMIN',
+      isAdmin: true,
+      isSuperAdmin: true,
+      isPrimarySuperAdmin: true,
+      permissions: [...ALL_ADMIN_PERMISSIONS],
+    };
+  }
+  if (registeredAdminRoleResolver) {
+    const resolved = registeredAdminRoleResolver(email);
+    if (resolved && (resolved.role === 'SUPER_ADMIN' || resolved.role === 'ADMIN')) {
+      const perms =
+        resolved.role === 'SUPER_ADMIN'
+          ? [...ALL_ADMIN_PERMISSIONS]
+          : resolved.permissions.filter((p): p is AdminPermission =>
+              ALL_ADMIN_PERMISSIONS.includes(p)
+            );
+      return {
+        role: resolved.role,
+        isAdmin: true,
+        isSuperAdmin: resolved.role === 'SUPER_ADMIN',
+        isPrimarySuperAdmin: false,
+        permissions: perms,
+      };
+    }
+  }
+  if (getConfiguredEnvAdminEmails().includes(email)) {
+    return {
+      role: 'ADMIN',
+      isAdmin: true,
+      isSuperAdmin: false,
+      isPrimarySuperAdmin: false,
+      permissions: [...DEFAULT_SECONDARY_ADMIN_PERMISSIONS],
+    };
+  }
+  if (registeredAdminEmailChecker && registeredAdminEmailChecker(email)) {
+    return {
+      role: 'ADMIN',
+      isAdmin: true,
+      isSuperAdmin: false,
+      isPrimarySuperAdmin: false,
+      permissions: [...DEFAULT_SECONDARY_ADMIN_PERMISSIONS],
+    };
+  }
+  return {
+    role: 'USER',
+    isAdmin: false,
+    isSuperAdmin: false,
+    isPrimarySuperAdmin: false,
+    permissions: [],
+  };
+}
+
+export function isAdminAuthUser(user?: VerifiedAuthUser | null): boolean {
+  return resolveAdminAccess(user).isAdmin;
+}
+
+export function isSuperAdminAuthUser(user?: VerifiedAuthUser | null): boolean {
+  return resolveAdminAccess(user).isSuperAdmin;
+}
+
+export function hasAdminPermission(
+  user: VerifiedAuthUser | null | undefined,
+  permission: AdminPermission
+): boolean {
+  const access = resolveAdminAccess(user);
+  if (!access.isAdmin) return false;
+  if (access.isSuperAdmin) return true;
+  return access.permissions.includes(permission);
 }
 
 export function extractClientIp(req: Request): string {
@@ -419,7 +564,7 @@ export function requireFirebaseAuth(
 }
 
 /**
- * Strict Admin RBAC gate verifying an email-verified administrator account.
+ * Strict Admin RBAC gate verifying an email-verified, non-suspended administrator account.
  */
 export function requireAdminAuth(
   req: AuthedRequest,
@@ -427,14 +572,93 @@ export function requireAdminAuth(
   next: NextFunction
 ): void {
   if (!req.authUser?.uid) {
-    res.status(401).json({ error: 'Authentication required.', code: 'AUTH_REQUIRED' });
+    res.status(401).json({ error: 'Authentification requise.', code: 'AUTH_REQUIRED' });
+    return;
+  }
+  if (!req.authUser.emailVerified) {
+    res.status(403).json({
+      error: 'Vérification e-mail requise pour l’accès administrateur.',
+      code: 'EMAIL_NOT_VERIFIED',
+    });
+    return;
+  }
+  const mod = checkAccountModeration(req.authUser);
+  if (mod.blocked) {
+    res.status(403).json({ error: 'Compte suspendu.', code: 'ACCOUNT_MODERATED' });
     return;
   }
   if (!isAdminAuthUser(req.authUser)) {
-    res.status(403).json({ error: 'Administrator privileges required.', code: 'ADMIN_REQUIRED' });
+    res.status(403).json({ error: 'Privilèges administrateur requis.', code: 'ADMIN_REQUIRED' });
     return;
   }
   next();
+}
+
+/**
+ * Strict Super Admin RBAC gate verifying SUPER_ADMIN privileges.
+ */
+export function requireSuperAdminAuth(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  if (!req.authUser?.uid) {
+    res.status(401).json({ error: 'Authentification requise.', code: 'AUTH_REQUIRED' });
+    return;
+  }
+  if (!req.authUser.emailVerified) {
+    res.status(403).json({
+      error: 'Vérification e-mail requise pour l’accès Super Administrateur.',
+      code: 'EMAIL_NOT_VERIFIED',
+    });
+    return;
+  }
+  const mod = checkAccountModeration(req.authUser);
+  if (mod.blocked) {
+    res.status(403).json({ error: 'Compte suspendu.', code: 'ACCOUNT_MODERATED' });
+    return;
+  }
+  if (!isSuperAdminAuthUser(req.authUser)) {
+    res.status(403).json({
+      error: 'Privilèges Super Administrateur requis.',
+      code: 'SUPER_ADMIN_REQUIRED',
+    });
+    return;
+  }
+  next();
+}
+
+/**
+ * Granular permission middleware for secondary admins (SUPER_ADMIN always passes).
+ */
+export function requireAdminPermission(permission: AdminPermission) {
+  return (req: AuthedRequest, res: Response, next: NextFunction): void => {
+    if (!req.authUser?.uid) {
+      res.status(401).json({ error: 'Authentification requise.', code: 'AUTH_REQUIRED' });
+      return;
+    }
+    if (!req.authUser.emailVerified) {
+      res.status(403).json({
+        error: 'Vérification e-mail requise pour l’accès administrateur.',
+        code: 'EMAIL_NOT_VERIFIED',
+      });
+      return;
+    }
+    const mod = checkAccountModeration(req.authUser);
+    if (mod.blocked) {
+      res.status(403).json({ error: 'Compte suspendu.', code: 'ACCOUNT_MODERATED' });
+      return;
+    }
+    if (!hasAdminPermission(req.authUser, permission)) {
+      res.status(403).json({
+        error: `Permission administrateur manquante : ${permission}.`,
+        code: 'PERMISSION_DENIED',
+        requiredPermission: permission,
+      });
+      return;
+    }
+    next();
+  };
 }
 
 /**

@@ -2,8 +2,10 @@ import crypto from 'node:crypto';
 import express from 'express';
 import {
   type BillingPlanId,
+  type BillingSource,
   type BillingSubscriptionRecord,
   type BillingSubscriptionStatus,
+  type CustomUserQuotas,
   type PlanQuotaConfigRecord,
   countUserApplicationsInCurrentMonth,
   countUserInterviewsInCurrentMonth,
@@ -19,6 +21,12 @@ import {
   upsertBillingSubscription,
   writeAuditLog,
 } from './serverEngineDb.ts';
+import {
+  computeEffectiveSubscriptionStatus,
+  getPlatformSettings,
+  isComplimentarySource,
+  recordRealStripeTransaction,
+} from './serverSuperAdminDb.ts';
 import {
   type AuthedRequest,
   type VerifiedAuthUser,
@@ -149,6 +157,10 @@ export interface UserQuotaSnapshot {
 export interface UserEntitlements {
   effectivePlanId: BillingPlanId;
   subscriptionStatus: BillingSubscriptionStatus;
+  billingSource: BillingSource;
+  isComplimentary: boolean;
+  subscriptionStartedAt: string | null;
+  subscriptionExpiresAt: string | null;
   isAdmin: boolean;
   isStripeProductionActive: boolean;
   isStarterOrAbove: boolean;
@@ -162,6 +174,12 @@ export interface UserEntitlements {
   canUseAdvancedMatching: boolean;
   canUseAutoApply: boolean;
   canUseAdvancedTracking: boolean;
+  canUseAtsOptimization: boolean;
+  canUseCvGenerator: boolean;
+  canUseInterviewCoach: boolean;
+  canUseAiFeatures: boolean;
+  canUseSalaryAnalysis: boolean;
+  canUseAdvancedSearch: boolean;
   quotas?: UserQuotaSnapshot;
 }
 
@@ -248,12 +266,100 @@ function isSubscriptionExpired(sub: BillingSubscriptionRecord): boolean {
   return Date.now() > endMs + 24 * 60 * 60_000;
 }
 
+function mergeQuotaConfigWithOverrides(
+  base: PlanQuotaConfigRecord,
+  overrides?: CustomUserQuotas | null
+): PlanQuotaConfigRecord {
+  if (!overrides || typeof overrides !== 'object') return base;
+  return {
+    ...base,
+    monthlySearches:
+      typeof overrides.monthlySearches === 'number'
+        ? overrides.monthlySearches
+        : base.monthlySearches,
+    monthlyManualApplications:
+      typeof overrides.monthlyManualApplications === 'number'
+        ? overrides.monthlyManualApplications
+        : base.monthlyManualApplications,
+    monthlyAutoApplications:
+      typeof overrides.monthlyAutoApplications === 'number'
+        ? overrides.monthlyAutoApplications
+        : base.monthlyAutoApplications,
+    maxActiveCampaigns:
+      typeof overrides.maxActiveCampaigns === 'number'
+        ? overrides.maxActiveCampaigns
+        : base.maxActiveCampaigns,
+    maxTargetCompanies:
+      typeof overrides.maxTargetCompanies === 'number'
+        ? overrides.maxTargetCompanies
+        : base.maxTargetCompanies,
+    monthlyCvGenerations:
+      typeof overrides.monthlyCvGenerations === 'number'
+        ? overrides.monthlyCvGenerations
+        : base.monthlyCvGenerations,
+    monthlyCoverLetters:
+      typeof overrides.monthlyCoverLetters === 'number'
+        ? overrides.monthlyCoverLetters
+        : base.monthlyCoverLetters,
+    monthlyAiActions:
+      typeof overrides.monthlyAiActions === 'number'
+        ? overrides.monthlyAiActions
+        : base.monthlyAiActions,
+    monthlyInterviewSimulations:
+      typeof overrides.monthlyInterviewSimulations === 'number'
+        ? overrides.monthlyInterviewSimulations
+        : base.monthlyInterviewSimulations,
+    allowProCvTemplates:
+      typeof overrides.allowProCvTemplates === 'boolean'
+        ? overrides.allowProCvTemplates
+        : base.allowProCvTemplates,
+    allowCvBoostAdvanced:
+      typeof overrides.allowCvBoostAdvanced === 'boolean'
+        ? overrides.allowCvBoostAdvanced
+        : base.allowCvBoostAdvanced,
+    allowCandiboostAdvanced:
+      typeof overrides.allowCandiboostAdvanced === 'boolean'
+        ? overrides.allowCandiboostAdvanced
+        : base.allowCandiboostAdvanced,
+    allowAutoApply:
+      typeof overrides.allowAutoApply === 'boolean'
+        ? overrides.allowAutoApply
+        : base.allowAutoApply,
+    allowAtsOptimization:
+      typeof overrides.allowAtsOptimization === 'boolean'
+        ? overrides.allowAtsOptimization
+        : base.allowAtsOptimization,
+    allowCvGenerator:
+      typeof overrides.allowCvGenerator === 'boolean'
+        ? overrides.allowCvGenerator
+        : base.allowCvGenerator,
+    allowInterviewCoach:
+      typeof overrides.allowInterviewCoach === 'boolean'
+        ? overrides.allowInterviewCoach
+        : base.allowInterviewCoach,
+    allowAiFeatures:
+      typeof overrides.allowAiFeatures === 'boolean'
+        ? overrides.allowAiFeatures
+        : base.allowAiFeatures,
+    allowSalaryAnalysis:
+      typeof overrides.allowSalaryAnalysis === 'boolean'
+        ? overrides.allowSalaryAnalysis
+        : base.allowSalaryAnalysis,
+    allowAdvancedSearch:
+      typeof overrides.allowAdvancedSearch === 'boolean'
+        ? overrides.allowAdvancedSearch
+        : base.allowAdvancedSearch,
+  };
+}
+
 export function buildUserQuotaSnapshot(
   uid: string | null | undefined,
   effectivePlanId: BillingPlanId,
-  isAdmin: boolean
+  isAdmin: boolean,
+  customQuotas?: CustomUserQuotas | null
 ): UserQuotaSnapshot {
-  const config = getPlanQuotaConfig(effectivePlanId);
+  const baseConfig = getPlanQuotaConfig(effectivePlanId);
+  const config = isAdmin ? baseConfig : mergeQuotaConfigWithOverrides(baseConfig, customQuotas);
   const usage = uid
     ? countUserApplicationsInCurrentMonth(uid)
     : { total: 0, manual: 0, auto: 0 };
@@ -328,7 +434,8 @@ export function buildUserQuotaSnapshot(
 
 /**
  * Server-side authoritative entitlement resolver.
- * Never trusts client-supplied plan flags — evaluates SQLite Stripe subscription state + admin RBAC + admin-configured quotas.
+ * Evaluates paid Stripe subscriptions, complimentary/admin-granted subscriptions, expiry/suspension,
+ * centralized plan quotas, and per-user quota overrides.
  */
 export function getUserEntitlements(authUser?: VerifiedAuthUser | null): UserEntitlements {
   const stripeProdActive = isStripeBillingConfigured();
@@ -337,6 +444,10 @@ export function getUserEntitlements(authUser?: VerifiedAuthUser | null): UserEnt
     return {
       effectivePlanId: 'free',
       subscriptionStatus: 'free',
+      billingSource: 'free',
+      isComplimentary: false,
+      subscriptionStartedAt: null,
+      subscriptionExpiresAt: null,
       isAdmin: false,
       isStripeProductionActive: stripeProdActive,
       isStarterOrAbove: false,
@@ -350,6 +461,12 @@ export function getUserEntitlements(authUser?: VerifiedAuthUser | null): UserEnt
       canUseAdvancedMatching: false,
       canUseAutoApply: false,
       canUseAdvancedTracking: false,
+      canUseAtsOptimization: false,
+      canUseCvGenerator: false,
+      canUseInterviewCoach: false,
+      canUseAiFeatures: false,
+      canUseSalaryAnalysis: false,
+      canUseAdvancedSearch: false,
       quotas: buildUserQuotaSnapshot(null, 'free', false),
     };
   }
@@ -358,6 +475,10 @@ export function getUserEntitlements(authUser?: VerifiedAuthUser | null): UserEnt
     return {
       effectivePlanId: 'candidate_premium',
       subscriptionStatus: 'active',
+      billingSource: 'admin_granted',
+      isComplimentary: true,
+      subscriptionStartedAt: null,
+      subscriptionExpiresAt: null,
       isAdmin: true,
       isStripeProductionActive: stripeProdActive,
       isStarterOrAbove: true,
@@ -371,34 +492,73 @@ export function getUserEntitlements(authUser?: VerifiedAuthUser | null): UserEnt
       canUseAdvancedMatching: true,
       canUseAutoApply: true,
       canUseAdvancedTracking: true,
+      canUseAtsOptimization: true,
+      canUseCvGenerator: true,
+      canUseInterviewCoach: true,
+      canUseAiFeatures: true,
+      canUseSalaryAnalysis: true,
+      canUseAdvancedSearch: true,
       quotas: buildUserQuotaSnapshot(authUser.uid, 'candidate_premium', true),
     };
   }
 
   const sub = getBillingSubscription(authUser.uid);
-  const subStatus: BillingSubscriptionStatus = sub?.status || 'free';
+  const effectiveStatus = computeEffectiveSubscriptionStatus(sub);
+  const billingSource: BillingSource = sub?.billingSource || 'free';
+  const startNotYetReached = Boolean(
+    sub?.startedAt &&
+      Number.isFinite(Date.parse(sub.startedAt)) &&
+      Date.parse(sub.startedAt) > Date.now()
+  );
+
   const isActiveStatus =
-    (subStatus === 'active' || subStatus === 'trialing') && !(sub && isSubscriptionExpired(sub));
+    Boolean(sub) &&
+    !startNotYetReached &&
+    (effectiveStatus === 'active' || effectiveStatus === 'trialing') &&
+    !(sub && isSubscriptionExpired(sub));
 
   const effectivePlanId: BillingPlanId = isActiveStatus && sub ? sub.planId : 'free';
   const isPremium = effectivePlanId === 'candidate_premium';
   const isStarterPaid = effectivePlanId === 'candidate_starter';
-  const quotaSnapshot = buildUserQuotaSnapshot(authUser.uid, effectivePlanId, false);
-  const isPastDue = subStatus === 'past_due';
+  const applyCustomQuotas =
+    isActiveStatus || effectiveStatus === 'free' ? sub?.customQuotas : undefined;
+  const quotaSnapshot = buildUserQuotaSnapshot(
+    authUser.uid,
+    effectivePlanId,
+    false,
+    applyCustomQuotas
+  );
+  const isBlockedSub = effectiveStatus === 'past_due' || effectiveStatus === 'suspended';
   const isStarterOrAbove =
     isPremium ||
     isStarterPaid ||
-    (!stripeProdActive && !isPastDue && subStatus !== 'canceled');
+    (!stripeProdActive &&
+      !isBlockedSub &&
+      effectiveStatus !== 'canceled' &&
+      effectiveStatus !== 'expired' &&
+      effectivePlanId !== 'free');
 
-  // Free users can always import/edit their own CV (standard template) and submit manual
-  // applications up to their admin-configurable monthly quota (unless past_due or quota is 0).
-  const canImportAndEditCv = !isPastDue;
+  const canImportAndEditCv = !isBlockedSub && quotaSnapshot.config.allowCvGenerator;
   const canSearchAndApply =
-    isStarterOrAbove || (!isPastDue && quotaSnapshot.config.monthlyManualApplications !== 0);
+    isStarterOrAbove || (!isBlockedSub && quotaSnapshot.config.monthlyManualApplications !== 0);
+
+  const platformSettings = getPlatformSettings();
+  const canUseAutoApply =
+    (platformSettings.enableAutoApplyGlobally || false) &&
+    quotaSnapshot.config.allowAutoApply &&
+    quotaSnapshot.config.monthlyAutoApplications !== 0;
+  const canUseAiFeatures =
+    !isBlockedSub &&
+    platformSettings.enableAiFeaturesGlobally &&
+    quotaSnapshot.config.allowAiFeatures;
 
   return {
     effectivePlanId,
-    subscriptionStatus: subStatus,
+    subscriptionStatus: effectiveStatus,
+    billingSource,
+    isComplimentary: isComplimentarySource(billingSource),
+    subscriptionStartedAt: sub?.startedAt || null,
+    subscriptionExpiresAt: sub?.expiresAt || sub?.currentPeriodEnd || null,
     isAdmin: false,
     isStripeProductionActive: stripeProdActive,
     isStarterOrAbove,
@@ -406,12 +566,23 @@ export function getUserEntitlements(authUser?: VerifiedAuthUser | null): UserEnt
     canSearchAndApply,
     canImportAndEditCv,
     canUseProCvTemplates: isPremium && quotaSnapshot.config.allowProCvTemplates,
-    canGenerateCoverLetters: isPremium && quotaSnapshot.config.allowCvBoostAdvanced,
-    canOptimizeCv: isPremium && quotaSnapshot.config.allowCvBoostAdvanced,
-    canRunDeepProfileAnalysis: isPremium,
-    canUseAdvancedMatching: isPremium && quotaSnapshot.config.allowCandiboostAdvanced,
-    canUseAutoApply: isPremium && quotaSnapshot.config.allowAutoApply,
+    canGenerateCoverLetters:
+      (isPremium || quotaSnapshot.config.monthlyCoverLetters !== 0) &&
+      quotaSnapshot.config.allowCvBoostAdvanced,
+    canOptimizeCv:
+      (isPremium || quotaSnapshot.config.allowAtsOptimization) &&
+      quotaSnapshot.config.allowCvBoostAdvanced,
+    canRunDeepProfileAnalysis: isPremium && canUseAiFeatures,
+    canUseAdvancedMatching:
+      (isPremium || isStarterPaid) && quotaSnapshot.config.allowCandiboostAdvanced,
+    canUseAutoApply,
     canUseAdvancedTracking: isPremium,
+    canUseAtsOptimization: !isBlockedSub && quotaSnapshot.config.allowAtsOptimization,
+    canUseCvGenerator: !isBlockedSub && quotaSnapshot.config.allowCvGenerator,
+    canUseInterviewCoach: !isBlockedSub && quotaSnapshot.config.allowInterviewCoach,
+    canUseAiFeatures,
+    canUseSalaryAnalysis: !isBlockedSub && quotaSnapshot.config.allowSalaryAnalysis,
+    canUseAdvancedSearch: !isBlockedSub && quotaSnapshot.config.allowAdvancedSearch,
     quotas: quotaSnapshot,
   };
 }
@@ -777,13 +948,33 @@ export function createStripeWebhookHandler(): express.RequestHandler {
             Number.isFinite(periodEndUnix) && periodEndUnix > 0
               ? new Date(periodEndUnix * 1000).toISOString()
               : existing.currentPeriodEnd;
+          const effectivePlan = resolvedPlan !== 'free' ? resolvedPlan : existing.planId;
           upsertBillingSubscription({
             uid: existing.uid,
-            planId: resolvedPlan !== 'free' ? resolvedPlan : existing.planId,
+            planId: effectivePlan,
             status: 'active',
+            billingSource: 'paid_stripe',
             stripeCustomerId: customerId || existing.stripeCustomerId,
             stripeSubscriptionId: subscriptionId || existing.stripeSubscriptionId,
+            expiresAt: currentPeriodEnd,
             currentPeriodEnd,
+          });
+          // Record real Stripe payment revenue (never written by complimentary admin grants)
+          recordRealStripeTransaction({
+            uid: existing.uid,
+            email: String(obj.customer_email || existing.email || ''),
+            stripeEventId: String(event?.id || `inv_ok_${obj.id || Date.now()}`),
+            stripeInvoiceId: String(obj.id || ''),
+            stripePaymentIntentId: String(obj.payment_intent || ''),
+            stripeChargeId: String(obj.charge || ''),
+            stripeCustomerId: customerId || existing.stripeCustomerId,
+            stripeSubscriptionId: subscriptionId || existing.stripeSubscriptionId,
+            planId: effectivePlan,
+            eventType,
+            status: 'succeeded',
+            amountCents: Number(obj.amount_paid || obj.total || 0),
+            currency: String(obj.currency || 'usd'),
+            description: `Paiement facture Stripe (${getPlanDisplayName(effectivePlan)})`,
           });
           writeAuditLog({
             actorUid: existing.uid,
@@ -791,7 +982,7 @@ export function createStripeWebhookHandler(): express.RequestHandler {
             action: 'billing.invoice_payment_succeeded',
             targetType: 'billing_subscription',
             targetId: subscriptionId || existing.uid,
-            details: { planId: resolvedPlan !== 'free' ? resolvedPlan : existing.planId, currentPeriodEnd },
+            details: { planId: effectivePlan, currentPeriodEnd, amountPaid: Number(obj.amount_paid || 0) },
           });
         }
       } else if (eventType === 'invoice.payment_failed' && obj) {
@@ -805,9 +996,26 @@ export function createStripeWebhookHandler(): express.RequestHandler {
             uid: existing.uid,
             planId: existing.planId,
             status: 'past_due',
+            billingSource: 'paid_stripe',
             stripeCustomerId: customerId || existing.stripeCustomerId,
             stripeSubscriptionId: subscriptionId || existing.stripeSubscriptionId,
             currentPeriodEnd: existing.currentPeriodEnd,
+          });
+          recordRealStripeTransaction({
+            uid: existing.uid,
+            email: String(obj.customer_email || existing.email || ''),
+            stripeEventId: String(event?.id || `inv_fail_${obj.id || Date.now()}`),
+            stripeInvoiceId: String(obj.id || ''),
+            stripePaymentIntentId: String(obj.payment_intent || ''),
+            stripeChargeId: String(obj.charge || ''),
+            stripeCustomerId: customerId || existing.stripeCustomerId,
+            stripeSubscriptionId: subscriptionId || existing.stripeSubscriptionId,
+            planId: existing.planId,
+            eventType,
+            status: 'failed',
+            amountCents: Number(obj.amount_due || obj.total || 0),
+            currency: String(obj.currency || 'usd'),
+            description: `Échec de paiement Stripe (${getPlanDisplayName(existing.planId)})`,
           });
           writeAuditLog({
             actorUid: existing.uid,
@@ -827,6 +1035,34 @@ export function createStripeWebhookHandler(): express.RequestHandler {
             }).catch(() => {});
           }
         }
+      } else if (eventType === 'charge.refunded' && obj) {
+        const customerId = String(obj.customer || '').trim();
+        const existing = customerId ? getBillingSubscriptionByCustomerId(customerId) : null;
+        recordRealStripeTransaction({
+          uid: existing?.uid || '',
+          email: String(obj.billing_details?.email || obj.receipt_email || existing?.email || ''),
+          stripeEventId: String(event?.id || `chg_ref_${obj.id || Date.now()}`),
+          stripeInvoiceId: String(obj.invoice || ''),
+          stripePaymentIntentId: String(obj.payment_intent || ''),
+          stripeChargeId: String(obj.id || ''),
+          stripeCustomerId: customerId,
+          stripeSubscriptionId: existing?.stripeSubscriptionId || '',
+          planId: existing?.planId || 'free',
+          eventType,
+          status: 'refunded',
+          amountCents: Number(obj.amount || 0),
+          refundedAmountCents: Number(obj.amount_refunded || obj.amount || 0),
+          currency: String(obj.currency || 'usd'),
+          description: 'Remboursement Stripe confirmé',
+        });
+        writeAuditLog({
+          actorUid: existing?.uid || 'stripe_webhook',
+          actorRole: 'billing_webhook',
+          action: 'billing.charge_refunded',
+          targetType: 'billing_transaction',
+          targetId: String(obj.id || customerId || 'unknown'),
+          details: { amountRefunded: Number(obj.amount_refunded || 0), currency: obj.currency || 'usd' },
+        });
       }
     } catch (err) {
       console.error('[JOBFOUNDS Billing] Webhook processing error:', err);
@@ -1532,4 +1768,156 @@ export function createBillingRouter(): express.Router {
   });
 
   return router;
+}
+
+/**
+ * Synchronizes REAL historical Stripe invoices and refunded charges from the Stripe REST API
+ * into billing_transactions (idempotent via deterministic stripe_event_id).
+ * Never fabricates transactions when STRIPE_SECRET_KEY is not configured.
+ */
+export async function syncRealStripeTransactionsFromApi(limit = 50): Promise<{
+  ok: boolean;
+  configured: boolean;
+  syncedCount: number;
+  totalFetched: number;
+  error?: string;
+}> {
+  if (!getStripeSecretKey()) {
+    return {
+      ok: false,
+      configured: false,
+      syncedCount: 0,
+      totalFetched: 0,
+      error:
+        'Clé secrète Stripe (STRIPE_SECRET_KEY) non configurée sur le serveur. Impossible de synchroniser l’historique Stripe.',
+    };
+  }
+
+  const safeLimit = Math.max(1, Math.min(100, Math.round(limit)));
+  let syncedCount = 0;
+  let totalFetched = 0;
+
+  try {
+    const invRes = await callStripeApi(`/invoices?limit=${safeLimit}`, 'GET');
+    if (!invRes.ok) {
+      return {
+        ok: false,
+        configured: true,
+        syncedCount: 0,
+        totalFetched: 0,
+        error: invRes.data?.error?.message || 'Erreur API Stripe lors de la lecture des factures.',
+      };
+    }
+
+    const invoices: any[] = Array.isArray(invRes.data?.data) ? invRes.data.data : [];
+    totalFetched += invoices.length;
+
+    for (const inv of invoices) {
+      const invId = String(inv?.id || '');
+      if (!invId) continue;
+      const statusRaw = String(inv?.status || '').toLowerCase();
+      if (statusRaw !== 'paid' && statusRaw !== 'open' && statusRaw !== 'uncollectible') {
+        continue;
+      }
+
+      const customerId = typeof inv.customer === 'string' ? inv.customer : String(inv.customer?.id || '');
+      const subId =
+        typeof inv.subscription === 'string' ? inv.subscription : String(inv.subscription?.id || '');
+      const mappedSub =
+        (subId ? getBillingSubscriptionBySubscriptionId(subId) : null) ||
+        (customerId ? getBillingSubscriptionByCustomerId(customerId) : null);
+
+      const linePriceId = String(inv?.lines?.data?.[0]?.price?.id || '');
+      const planId: BillingPlanId =
+        mappedSub?.planId || resolvePlanIdFromPriceId(linePriceId) || 'free';
+      const email = String(inv.customer_email || mappedSub?.email || '').toLowerCase();
+      const amountCents =
+        statusRaw === 'paid'
+          ? Math.max(0, Number(inv.amount_paid || 0))
+          : Math.max(0, Number(inv.amount_due || 0));
+
+      // Skip zero-amount invoices (e.g., $0 trials)
+      if (amountCents === 0) continue;
+
+      const createdIso =
+        typeof inv.created === 'number' && Number.isFinite(inv.created)
+          ? new Date(inv.created * 1000).toISOString()
+          : new Date().toISOString();
+
+      recordRealStripeTransaction({
+        uid: mappedSub?.uid || '',
+        email,
+        stripeEventId: `sync_inv_${invId}`,
+        stripeInvoiceId: invId,
+        stripePaymentIntentId: typeof inv.payment_intent === 'string' ? inv.payment_intent : '',
+        stripeChargeId: typeof inv.charge === 'string' ? inv.charge : '',
+        stripeCustomerId: customerId,
+        stripeSubscriptionId: subId,
+        planId,
+        eventType: statusRaw === 'paid' ? 'invoice.payment_succeeded' : 'invoice.payment_failed',
+        status: statusRaw === 'paid' ? 'succeeded' : 'failed',
+        amountCents,
+        refundedAmountCents: 0,
+        currency: String(inv.currency || 'usd'),
+        description: `Facture Stripe ${inv.number || invId} (${getPlanDisplayName(planId)})`,
+        createdAt: createdIso,
+      });
+      syncedCount += 1;
+    }
+
+    // Also pull refunded charges so real refunds are always reflected
+    const chRes = await callStripeApi(`/charges?limit=${safeLimit}`, 'GET');
+    if (chRes.ok && Array.isArray(chRes.data?.data)) {
+      const charges: any[] = chRes.data.data;
+      totalFetched += charges.length;
+      for (const ch of charges) {
+        const refundedCents = Math.max(0, Number(ch?.amount_refunded || 0));
+        if (!ch?.id || refundedCents <= 0) continue;
+        const customerId = typeof ch.customer === 'string' ? ch.customer : '';
+        const mappedSub = customerId ? getBillingSubscriptionByCustomerId(customerId) : null;
+        const createdIso =
+          typeof ch.created === 'number' && Number.isFinite(ch.created)
+            ? new Date(ch.created * 1000).toISOString()
+            : new Date().toISOString();
+
+        recordRealStripeTransaction({
+          uid: mappedSub?.uid || '',
+          email: String(ch.billing_details?.email || ch.receipt_email || mappedSub?.email || '').toLowerCase(),
+          stripeEventId: `sync_refund_${ch.id}`,
+          stripeInvoiceId: typeof ch.invoice === 'string' ? ch.invoice : '',
+          stripePaymentIntentId: typeof ch.payment_intent === 'string' ? ch.payment_intent : '',
+          stripeChargeId: String(ch.id),
+          stripeCustomerId: customerId,
+          stripeSubscriptionId: mappedSub?.stripeSubscriptionId || '',
+          planId: mappedSub?.planId || 'free',
+          eventType: 'charge.refunded',
+          status: 'refunded',
+          amountCents: Math.max(0, Number(ch.amount || 0)),
+          refundedAmountCents: refundedCents,
+          currency: String(ch.currency || 'usd'),
+          description: `Remboursement Stripe (${ch.id})`,
+          createdAt: createdIso,
+        });
+        syncedCount += 1;
+      }
+    }
+
+    return {
+      ok: true,
+      configured: true,
+      syncedCount,
+      totalFetched,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      configured: true,
+      syncedCount,
+      totalFetched,
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Erreur réseau lors de la synchronisation avec l’API Stripe.',
+    };
+  }
 }

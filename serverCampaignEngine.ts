@@ -1421,7 +1421,9 @@ export async function runDualEngineCampaignCycle(params: {
   let failedCount = 0;
 
   const isPremiumAccount = Boolean(entitlements.isPremium || entitlements.isAdmin);
-  const canAutoApply = isPremiumAccount && campaign.status !== 'paused';
+  const canAutoApply =
+    (entitlements.isAdmin || (isPremiumAccount && entitlements.canUseAutoApply)) &&
+    campaign.status !== 'paused';
   const rawRemainingAuto = entitlements.quotas?.remainingAuto;
   const autoQuotaRemaining =
     entitlements.isAdmin || rawRemainingAuto == null || rawRemainingAuto < 0

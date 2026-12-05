@@ -92,6 +92,7 @@ import {
 import { safeExternalUrl } from '../utils/safeUrl';
 import { VerificationStatusText } from './StatusText';
 import { HostingerDeployPanel } from './HostingerDeployPanel';
+import { SuperAdminConsole } from './SuperAdminConsole';
 
 interface AdminDashboardProps {
   lang: Lang;
@@ -145,12 +146,33 @@ interface UnifiedAdminUser {
   firestoreProfile?: Record<string, any>;
 }
 
-export function AdminDashboard({
+export function AdminDashboard(props: AdminDashboardProps) {
+  const [viewMode, setViewMode] = useState<'super_admin' | 'legacy_ops'>('super_admin');
+
+  if (viewMode === 'super_admin') {
+    return (
+      <SuperAdminConsole
+        onNotify={props.onNotify}
+        onOpenLegacyOps={() => setViewMode('legacy_ops')}
+      />
+    );
+  }
+
+  return (
+    <LegacyOpsAdminDashboard
+      {...props}
+      onReturnToSuperAdmin={() => setViewMode('super_admin')}
+    />
+  );
+}
+
+function LegacyOpsAdminDashboard({
   lang,
   isAdmin,
   adminEmail,
   onNotify,
-}: AdminDashboardProps) {
+  onReturnToSuperAdmin,
+}: AdminDashboardProps & { onReturnToSuperAdmin: () => void }) {
   const [engineData, setEngineData] = useState<AdminEngineOverview | null>(null);
   const [engineLoading, setEngineLoading] = useState(false);
   const [engineError, setEngineError] = useState<string | null>(null);
@@ -1041,6 +1063,14 @@ export function AdminDashboard({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onReturnToSuperAdmin}
+            className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg inline-flex items-center gap-1.5"
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>{lang === 'fr' ? '← Super Administration' : '← Super Administration'}</span>
+          </button>
           <button
             type="button"
             disabled={busyId === 'worker_tick'}

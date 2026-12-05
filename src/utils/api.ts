@@ -2284,6 +2284,640 @@ export function adminSeedVerifiedAtsCatalog() {
   }>('POST', '/api/admin/companies/seed-verified-catalog', {});
 }
 
+// =============================================================================
+// SUPER ADMINISTRATION API (/api/super-admin/*) & EXPLICIT GPS CONSENT
+// =============================================================================
+
+export type SuperAdminRoleType = 'SUPER_ADMIN' | 'ADMIN' | 'USER';
+
+export interface SuperAdminMeResponse {
+  uid: string;
+  email: string;
+  role: SuperAdminRoleType;
+  isAdmin: boolean;
+  isSuperAdmin: boolean;
+  isPrimarySuperAdmin: boolean;
+  permissions: string[];
+  primarySuperAdminEmail: string;
+  stepUp2fa?: {
+    verified: boolean;
+    expiresAt: string | null;
+    requiredForSensitiveActions: boolean;
+    emailDeliveryConfigured: boolean;
+  };
+}
+
+export interface SuperAdminOverviewResponse {
+  generatedAt: string;
+  users: {
+    total: number;
+    new7d: number;
+    new30d: number;
+    active: number;
+    suspended: number;
+    candidates: number;
+    recruiters: number;
+    recruiterCompanies: number;
+    indexedCompanies: number;
+  };
+  subscriptions: {
+    free: number;
+    professionalActive: number;
+    premiumActive: number;
+    paidActive: number;
+    adminGrantedActive: number;
+    promotionalActive: number;
+    expired: number;
+    suspended: number;
+  };
+  payments: {
+    realGrossRevenueCents: number;
+    realRefundedCents: number;
+    realNetRevenueCents: number;
+    succeededCount: number;
+    failedCount: number;
+    refundedCount: number;
+    totalTransactionsCount: number;
+    currency: string;
+  };
+  activity: {
+    campaignsCreated: number;
+    offersViewedOrDiscovered: number;
+    applicationsTotal: number;
+    applicationsSent: number;
+    autoApplicationsSent: number;
+    cvsCreated: number;
+    aiUsageCount: number;
+    interviewSessionsCount: number;
+  };
+}
+
+export type BillingSourceType =
+  | 'free'
+  | 'paid_stripe'
+  | 'admin_granted'
+  | 'complimentary'
+  | 'manual_override'
+  | 'promotional';
+
+export interface SuperAdminCustomQuotas {
+  monthlySearches?: number;
+  monthlyManualApplications?: number;
+  monthlyAutoApplications?: number;
+  maxActiveCampaigns?: number;
+  maxTargetCompanies?: number;
+  monthlyCvGenerations?: number;
+  monthlyCoverLetters?: number;
+  monthlyAiActions?: number;
+  monthlyInterviewSimulations?: number;
+  allowProCvTemplates?: boolean;
+  allowCvBoostAdvanced?: boolean;
+  allowCandiboostAdvanced?: boolean;
+  allowAutoApply?: boolean;
+  allowAtsOptimization?: boolean;
+  allowCvGenerator?: boolean;
+  allowInterviewCoach?: boolean;
+  allowAiFeatures?: boolean;
+  allowSalaryAnalysis?: boolean;
+  allowAdvancedSearch?: boolean;
+}
+
+export interface SuperAdminUserItem {
+  uid: string;
+  email: string;
+  fullName: string;
+  provider: 'password' | 'firebase';
+  emailVerified: boolean;
+  accountRole: 'candidate' | 'recruiter';
+  platformAdminRole: SuperAdminRoleType;
+  isAdmin: boolean;
+  isSuperAdmin: boolean;
+  moderationStatus: 'approved' | 'pending' | 'rejected' | 'suspended';
+  moderationNote: string;
+  companyName: string;
+  companyWebsite: string;
+  lang: string;
+  country: string;
+  countryCode: string;
+  city: string;
+  region: string;
+  timezone: string;
+  signupIp?: string;
+  lastLoginIp?: string;
+  lastLoginAt: string;
+  gpsConsentGranted: boolean;
+  planId: 'free' | 'candidate_starter' | 'candidate_premium';
+  subscriptionStatus: string;
+  billingSource: BillingSourceType;
+  subscriptionStartedAt: string | null;
+  subscriptionExpiresAt: string | null;
+  subscriptionGrantedBy: string;
+  subscriptionGrantReason: string;
+  customQuotas: SuperAdminCustomQuotas;
+  cvsCount: number;
+  campaignsCount: number;
+  submittedAppsCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SuperAdminSubscriptionItem {
+  uid: string;
+  email: string;
+  fullName: string;
+  accountRole: string;
+  planId: 'free' | 'candidate_starter' | 'candidate_premium';
+  status: string;
+  effectiveStatus: string;
+  billingSource: BillingSourceType;
+  isComplimentary: boolean;
+  isActiveNow: boolean;
+  stripeCustomerId: string;
+  stripeSubscriptionId: string;
+  startedAt: string | null;
+  expiresAt: string | null;
+  currentPeriodEnd: string | null;
+  suspendedAt: string | null;
+  grantedBy: string;
+  grantReason: string;
+  customQuotas: SuperAdminCustomQuotas;
+  updatedAt: string;
+}
+
+export interface SuperAdminPaymentTransaction {
+  id: string;
+  uid: string;
+  email: string;
+  stripeEventId: string;
+  stripeInvoiceId: string;
+  stripePaymentIntentId: string;
+  stripeChargeId: string;
+  stripeCustomerId: string;
+  stripeSubscriptionId: string;
+  planId: string;
+  eventType: string;
+  status: 'succeeded' | 'failed' | 'refunded' | 'disputed';
+  amountCents: number;
+  refundedAmountCents: number;
+  currency: string;
+  description: string;
+  createdAt: string;
+}
+
+export interface SuperAdminPlanQuotaConfig {
+  planId: 'free' | 'candidate_starter' | 'candidate_premium';
+  monthlySearches: number;
+  monthlyManualApplications: number;
+  monthlyAutoApplications: number;
+  maxActiveCampaigns: number;
+  maxTargetCompanies: number;
+  monthlyCvGenerations: number;
+  monthlyCoverLetters: number;
+  monthlyAiActions: number;
+  monthlyInterviewSimulations: number;
+  allowProCvTemplates: boolean;
+  allowCvBoostAdvanced: boolean;
+  allowCandiboostAdvanced: boolean;
+  allowAutoApply: boolean;
+  allowAtsOptimization: boolean;
+  allowCvGenerator: boolean;
+  allowInterviewCoach: boolean;
+  allowAiFeatures: boolean;
+  allowSalaryAnalysis: boolean;
+  allowAdvancedSearch: boolean;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface SuperAdminGeoAnalyticsResponse {
+  totalTrackedUsers: number;
+  withIpGeoCount: number;
+  withConsentedGpsCount: number;
+  canViewIpAddresses: boolean;
+  disclaimer: string;
+  byCountry: Array<{
+    country: string;
+    countryCode: string;
+    count: number;
+    percent: number;
+    lat: number | null;
+    lng: number | null;
+  }>;
+  topCountries: Array<{
+    country: string;
+    countryCode: string;
+    count: number;
+    percent: number;
+  }>;
+  byCity: Array<{
+    city: string;
+    region: string;
+    country: string;
+    countryCode: string;
+    count: number;
+    lat: number | null;
+    lng: number | null;
+  }>;
+  signupsByDay: Array<{ date: string; count: number }>;
+  mapPoints: Array<{
+    id: string;
+    label: string;
+    country: string;
+    city: string;
+    lat: number;
+    lng: number;
+    count: number;
+    precision: 'ip_estimate' | 'consented_gps';
+  }>;
+  users: Array<{
+    uid: string;
+    email: string;
+    fullName: string;
+    accountRole: string;
+    signupIp?: string;
+    lastLoginIp?: string;
+    signupCountry: string;
+    signupCountryCode: string;
+    signupRegion: string;
+    signupCity: string;
+    signupTimezone: string;
+    signupGeoSource: 'ip_header' | 'ip_lookup' | 'none';
+    signupAt: string;
+    lastLoginAt: string;
+    lastLoginCountry: string;
+    lastLoginCity: string;
+    gpsLat: number | null;
+    gpsLng: number | null;
+    gpsAccuracyM: number | null;
+    gpsConsentGranted: boolean;
+    gpsConsentAt: string | null;
+  }>;
+}
+
+export interface SuperAdminRoleEntry {
+  email: string;
+  role: 'SUPER_ADMIN' | 'ADMIN';
+  permissions: string[];
+  source: 'bootstrap' | 'env' | 'database';
+  grantedBy: string;
+  note: string;
+  createdAt: string;
+  updatedAt?: string;
+  removable: boolean;
+  isPrimarySuperAdmin: boolean;
+}
+
+export interface SuperAdminPlatformSettings {
+  maintenanceMode: boolean;
+  allowNewSignups: boolean;
+  allowRecruiterSignups: boolean;
+  requireEmailVerification: boolean;
+  enableAutoApplyGlobally: boolean;
+  enableAiFeaturesGlobally: boolean;
+  requireAdminStepUp2fa: boolean;
+  defaultComplimentaryDays: number;
+  supportEmail: string;
+  announcementBanner: string;
+  updatedBy: string;
+  updatedAt: string;
+}
+
+export interface SuperAdminAuditLogEntry {
+  id: string;
+  actorUid: string;
+  actorEmail: string;
+  actorRole: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  details: Record<string, any>;
+  oldValue: Record<string, any> | null;
+  newValue: Record<string, any> | null;
+  ipAddress: string;
+  createdAt: string;
+}
+
+export function fetchSuperAdminMe() {
+  return requestJson<SuperAdminMeResponse>('GET', '/api/super-admin/me');
+}
+
+export function fetchSuperAdminOverview() {
+  return requestJson<SuperAdminOverviewResponse>('GET', '/api/super-admin/overview');
+}
+
+export function fetchSuperAdminUsers(params?: {
+  q?: string;
+  email?: string;
+  name?: string;
+  country?: string;
+  city?: string;
+  accountRole?: string;
+  moderationStatus?: string;
+  planId?: string;
+}) {
+  const qs = new URLSearchParams();
+  if (params) {
+    Object.entries(params).forEach(([k, v]) => {
+      if (v && v !== 'all') qs.set(k, v);
+    });
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return requestJson<{ count: number; users: SuperAdminUserItem[] }>(
+    'GET',
+    `/api/super-admin/users${suffix}`
+  );
+}
+
+export function fetchSuperAdminUserDossier(uid: string) {
+  return requestJson<any>('GET', `/api/super-admin/users/${encodeURIComponent(uid)}`);
+}
+
+export function patchSuperAdminUser(
+  uid: string,
+  payload: {
+    fullName?: string;
+    accountRole?: 'candidate' | 'recruiter';
+    companyName?: string;
+    companyWebsite?: string;
+    lang?: string;
+    moderationStatus?: 'approved' | 'pending' | 'rejected' | 'suspended';
+    moderationNote?: string;
+  }
+) {
+  return requestJson<{ ok: boolean; dossier: any }>(
+    'PATCH',
+    `/api/super-admin/users/${encodeURIComponent(uid)}`,
+    payload
+  );
+}
+
+export function fetchSuperAdminSubscriptions(params?: {
+  q?: string;
+  planId?: string;
+  status?: string;
+  source?: string;
+}) {
+  const qs = new URLSearchParams();
+  if (params) {
+    Object.entries(params).forEach(([k, v]) => {
+      if (v && v !== 'all') qs.set(k, v);
+    });
+  }
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return requestJson<{ count: number; subscriptions: SuperAdminSubscriptionItem[] }>(
+    'GET',
+    `/api/super-admin/subscriptions${suffix}`
+  );
+}
+
+export function superAdminGrantSubscription(payload: {
+  uid?: string;
+  email?: string;
+  planId: 'free' | 'candidate_starter' | 'candidate_premium';
+  billingSource: 'admin_granted' | 'complimentary' | 'manual_override' | 'promotional';
+  startedAt?: string;
+  expiresAt?: string;
+  durationDays?: number;
+  reason: string;
+  customQuotas?: SuperAdminCustomQuotas;
+}) {
+  return requestJson<{ ok: boolean; subscription: SuperAdminSubscriptionItem }>(
+    'POST',
+    '/api/super-admin/subscriptions/grant',
+    payload
+  );
+}
+
+export function superAdminModifySubscription(
+  uid: string,
+  payload: {
+    operation:
+      | 'change_plan'
+      | 'extend'
+      | 'reduce'
+      | 'suspend'
+      | 'reactivate'
+      | 'revoke'
+      | 'update_quotas';
+    planId?: 'free' | 'candidate_starter' | 'candidate_premium';
+    billingSource?: BillingSourceType;
+    deltaDays?: number;
+    startedAt?: string;
+    expiresAt?: string | null;
+    customQuotas?: SuperAdminCustomQuotas;
+    reason: string;
+  }
+) {
+  return requestJson<{ ok: boolean; subscription: SuperAdminSubscriptionItem }>(
+    'PATCH',
+    `/api/super-admin/subscriptions/${encodeURIComponent(uid)}`,
+    payload
+  );
+}
+
+export function fetchSuperAdminPayments(params?: { status?: string; q?: string; limit?: number }) {
+  const qs = new URLSearchParams();
+  if (params?.status && params.status !== 'all') qs.set('status', params.status);
+  if (params?.q) qs.set('q', params.q);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return requestJson<{
+    stats: SuperAdminOverviewResponse['payments'];
+    transactions: SuperAdminPaymentTransaction[];
+    note: string;
+  }>('GET', `/api/super-admin/payments${suffix}`);
+}
+
+export function syncSuperAdminStripePayments(limit = 50) {
+  return requestJson<{
+    ok: boolean;
+    configured: boolean;
+    syncedCount: number;
+    totalFetched: number;
+    stats: SuperAdminOverviewResponse['payments'];
+    transactions: SuperAdminPaymentTransaction[];
+  }>('POST', '/api/super-admin/payments/sync-stripe', { limit });
+}
+
+export function fetchSuperAdminSecurityStatus() {
+  return requestJson<{
+    stepUpVerified: boolean;
+    expiresAt: string | null;
+    emailDeliveryConfigured: boolean;
+    requireStepUpForSensitiveActions: boolean;
+    adminEmail: string;
+  }>('GET', '/api/super-admin/security/status');
+}
+
+export function sendSuperAdmin2faCode() {
+  return requestJson<{
+    ok: boolean;
+    sent: boolean;
+    expiresAt: string;
+    maskedEmail: string;
+  }>('POST', '/api/super-admin/security/send-code', {});
+}
+
+export function verifySuperAdmin2faCode(code: string) {
+  return requestJson<{
+    ok: boolean;
+    stepUpVerified: boolean;
+    expiresAt: string;
+    stepUpToken: string;
+  }>('POST', '/api/super-admin/security/verify-code', { code });
+}
+
+export function revokeSuperAdmin2faSession() {
+  return requestJson<{ ok: boolean; stepUpVerified: boolean }>(
+    'POST',
+    '/api/super-admin/security/revoke',
+    {}
+  );
+}
+
+export function fetchSuperAdminQuotas() {
+  return requestJson<{ plans: SuperAdminPlanQuotaConfig[] }>('GET', '/api/super-admin/quotas');
+}
+
+export function saveSuperAdminQuotaPlan(
+  planId: 'free' | 'candidate_starter' | 'candidate_premium',
+  payload: Partial<SuperAdminPlanQuotaConfig>
+) {
+  return requestJson<{ ok: boolean; plan: SuperAdminPlanQuotaConfig; plans: SuperAdminPlanQuotaConfig[] }>(
+    'PUT',
+    `/api/super-admin/quotas/${encodeURIComponent(planId)}`,
+    payload
+  );
+}
+
+export function fetchSuperAdminGeo(periodDays = 30) {
+  return requestJson<SuperAdminGeoAnalyticsResponse>(
+    'GET',
+    `/api/super-admin/geo?periodDays=${periodDays}`
+  );
+}
+
+export function fetchSuperAdminRoles() {
+  return requestJson<{
+    admins: SuperAdminRoleEntry[];
+    availablePermissions: string[];
+    primarySuperAdminEmail: string;
+  }>('GET', '/api/super-admin/admins');
+}
+
+export function superAdminAddAdminRole(payload: {
+  email: string;
+  role: 'SUPER_ADMIN' | 'ADMIN';
+  permissions: string[];
+  note?: string;
+}) {
+  return requestJson<{ ok: boolean; admin: SuperAdminRoleEntry; admins: SuperAdminRoleEntry[] }>(
+    'POST',
+    '/api/super-admin/admins',
+    payload
+  );
+}
+
+export function superAdminUpdateAdminRole(
+  email: string,
+  payload: { role: 'SUPER_ADMIN' | 'ADMIN'; permissions: string[]; note?: string }
+) {
+  return requestJson<{ ok: boolean; admin: SuperAdminRoleEntry; admins: SuperAdminRoleEntry[] }>(
+    'PATCH',
+    `/api/super-admin/admins/${encodeURIComponent(email)}`,
+    payload
+  );
+}
+
+export function superAdminDeleteAdminRole(email: string) {
+  return requestJson<{ ok: boolean; admins: SuperAdminRoleEntry[] }>(
+    'DELETE',
+    `/api/super-admin/admins/${encodeURIComponent(email)}`
+  );
+}
+
+export function fetchSuperAdminSettings() {
+  return requestJson<{ settings: SuperAdminPlatformSettings }>('GET', '/api/super-admin/settings');
+}
+
+export function saveSuperAdminSettings(payload: Partial<SuperAdminPlatformSettings>) {
+  return requestJson<{ ok: boolean; settings: SuperAdminPlatformSettings }>(
+    'PUT',
+    '/api/super-admin/settings',
+    payload
+  );
+}
+
+export function fetchSuperAdminAuditLogs(params?: {
+  action?: string;
+  actorEmail?: string;
+  targetType?: string;
+  limit?: number;
+}) {
+  const qs = new URLSearchParams();
+  if (params?.action) qs.set('action', params.action);
+  if (params?.actorEmail) qs.set('actorEmail', params.actorEmail);
+  if (params?.targetType && params.targetType !== 'all') qs.set('targetType', params.targetType);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return requestJson<{ count: number; logs: SuperAdminAuditLogEntry[] }>(
+    'GET',
+    `/api/super-admin/audit-logs${suffix}`
+  );
+}
+
+export function fetchSuperAdminCampaigns(limit = 100) {
+  return requestJson<{
+    count: number;
+    campaigns: Array<{
+      id: string;
+      userId: string;
+      userEmail: string;
+      userName: string;
+      name: string;
+      status: string;
+      autoApplyEnabled: boolean;
+      lastRunAt: string | null;
+      createdAt: string;
+      updatedAt: string;
+      stats: Record<string, any>;
+    }>;
+  }>('GET', `/api/super-admin/campaigns?limit=${limit}`);
+}
+
+export function fetchSuperAdminApplications(limit = 120) {
+  return requestJson<{ count: number; applications: any[] }>(
+    'GET',
+    `/api/super-admin/applications?limit=${limit}`
+  );
+}
+
+export function fetchUserGeoConsentApi() {
+  return requestJson<{
+    gpsConsentGranted: boolean;
+    gpsConsentAt: string | null;
+    gpsLat: number | null;
+    gpsLng: number | null;
+    gpsAccuracyM: number | null;
+  }>('GET', '/api/auth/geo-consent');
+}
+
+export function saveUserGeoConsentApi(payload: {
+  consentGranted: boolean;
+  lat?: number | null;
+  lng?: number | null;
+  accuracyM?: number | null;
+}) {
+  return requestJson<{
+    ok: boolean;
+    gpsConsentGranted: boolean;
+    gpsConsentAt: string | null;
+    gpsLat: number | null;
+    gpsLng: number | null;
+    gpsAccuracyM: number | null;
+  }>('POST', '/api/auth/geo-consent', payload);
+}
+
 
 
 

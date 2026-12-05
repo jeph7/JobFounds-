@@ -21,8 +21,10 @@ import {
   clampStr,
   createRateLimiter,
   extractDomainFromUrl,
+  isAdminAuthUser,
   isSafePublicHttpUrl,
   registerAdminEmailChecker,
+  registerAdminRoleResolver,
   registerAppTokenVerifier,
   registerUserModerationChecker,
   requireFirebaseAuth,
@@ -50,6 +52,7 @@ import {
   closeEngineDb,
   enqueueBackgroundJob,
   getAccountModerationStatus,
+  getAdminRoleByEmail,
   getAutoApplySettings,
   getDailyAiUsageSummary,
   getEngineDb,
@@ -71,6 +74,8 @@ import {
 } from './serverEngineDb.ts';
 import { getResendConfigStatus } from './serverWorkerEngine.ts';
 import { createIntelligenceRouter } from './serverIntelligenceRoutes.ts';
+import { createSuperAdminRouter } from './serverSuperAdminRoutes.ts';
+import { getPlatformSettings } from './serverSuperAdminDb.ts';
 import { seedVerifiedAtsCatalog } from './serverVerifiedAtsCatalog.ts';
 import {
   getWorkerMode,
@@ -322,11 +327,57 @@ export function createJobfoundsExpressApp(options: {
     startBackgroundWorkerLoop();
   }
 
-  // Register JOBFOUNDS email/password session token verifier, dynamic admin checker, universal moderation checker & mount /api/auth/* + /api/admin/* endpoints
+  // Register JOBFOUNDS email/password session token verifier, dynamic admin & RBAC role checker, universal moderation checker & mount /api/auth/* + /api/admin/* + /api/super-admin/* endpoints
   registerAppTokenVerifier(verifyAppSessionToken);
   registerAdminEmailChecker(isEmailInAdminRoles);
+  registerAdminRoleResolver(getAdminRoleByEmail);
   registerUserModerationChecker(getAccountModerationStatus);
   app.use('/api', createAuthRouter());
+
+  // Public platform status (announcement banner + maintenance state — always accessible)
+  app.get('/api/platform/public-status', (_req, res) => {
+    const s = getPlatformSettings();
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      maintenanceMode: s.maintenanceMode,
+      announcementBanner: s.announcementBanner,
+      allowNewSignups: s.allowNewSignups,
+      allowRecruiterSignups: s.allowRecruiterSignups,
+      enableAutoApplyGlobally: s.enableAutoApplyGlobally,
+      enableAiFeaturesGlobally: s.enableAiFeaturesGlobally,
+    });
+  });
+
+  // Mount Super Admin central governance API (/api/super-admin/* — always accessible to admins even during maintenance)
+  app.use('/api/super-admin', createSuperAdminRouter());
+
+  // Enforce global maintenance mode on all non-admin API routes
+  app.use('/api', (req: AuthedRequest, res, next) => {
+    const p = req.path || '';
+    if (
+      p === '/health' ||
+      p === '/platform/public-status' ||
+      p.startsWith('/auth/') ||
+      p.startsWith('/super-admin') ||
+      p.startsWith('/billing/webhook') ||
+      p === '/billing/status' ||
+      p.startsWith('/track/')
+    ) {
+      next();
+      return;
+    }
+    const settings = getPlatformSettings();
+    if (settings.maintenanceMode && !isAdminAuthUser(req.authUser)) {
+      res.status(503).json({
+        error:
+          settings.announcementBanner ||
+          'La plateforme JOBFOUNDS est actuellement en maintenance. Veuillez réessayer dans quelques instants.',
+        code: 'MAINTENANCE_MODE',
+      });
+      return;
+    }
+    next();
+  });
 
   // Mount Stripe billing endpoints (/api/billing/status, /checkout, /portal)
   app.use('/api/billing', createBillingRouter());
@@ -353,9 +404,58 @@ export function createJobfoundsExpressApp(options: {
     res.type('application/xml; charset=utf-8').send(xml);
   });
 
-  // AI Quota, Source Governance & Cost Usage Middleware
+  // AI Quota, Feature Flag, Source Governance & Cost Usage Middleware
+  function requireFeatureToggle(
+    flag:
+      | 'canUseAtsOptimization'
+      | 'canUseCvGenerator'
+      | 'canUseInterviewCoach'
+      | 'canUseAiFeatures'
+      | 'canUseSalaryAnalysis'
+      | 'canUseAdvancedSearch',
+    featureLabel: string
+  ) {
+    return (req: AuthedRequest, res: express.Response, next: express.NextFunction) => {
+      if (!req.authUser?.uid) {
+        next();
+        return;
+      }
+      const entitlements = getUserEntitlements(req.authUser);
+      if (entitlements.isAdmin || entitlements[flag]) {
+        next();
+        return;
+      }
+      res.status(403).json({
+        error: `La fonctionnalité « ${featureLabel} » n’est pas activée sur votre forfait actuel (${entitlements.effectivePlanId}).`,
+        code: 'FEATURE_DISABLED',
+        feature: flag,
+        currentPlan: entitlements.effectivePlanId,
+      });
+    };
+  }
+
   function guardAiRoute(endpointName: string, usesSearch: boolean) {
     return (req: AuthedRequest, res: express.Response, next: express.NextFunction) => {
+      const settings = getPlatformSettings();
+      if (!settings.enableAiFeaturesGlobally && !isAdminAuthUser(req.authUser)) {
+        res.status(503).json({
+          error: 'Les fonctionnalités IA sont temporairement désactivées par l’administration.',
+          code: 'AI_GLOBALLY_DISABLED',
+        });
+        return;
+      }
+      if (req.authUser?.uid) {
+        const entitlements = getUserEntitlements(req.authUser);
+        if (!entitlements.isAdmin && !entitlements.canUseAiFeatures) {
+          res.status(403).json({
+            error: 'Les fonctionnalités IA ne sont pas activées sur votre forfait actuel.',
+            code: 'FEATURE_DISABLED',
+            feature: 'canUseAiFeatures',
+            currentPlan: entitlements.effectivePlanId,
+          });
+          return;
+        }
+      }
       if (usesSearch && !isSourceEnabled('gemini_google_search')) {
         res.status(503).json({
           error: 'La source de recherche web est temporairement en pause ou a atteint sa limite horaire.',
@@ -669,18 +769,61 @@ Return ONLY a valid JSON object in ${outputLang}:
   app.use(
     '/api/cv/offer-match',
     requireFirebaseAuth,
+    requireFeatureToggle('canUseAtsOptimization', 'Optimisation ATS'),
     aiLimiter,
     guardAiRoute('/api/cv/offer-match', false)
   );
-  app.use('/api/jobs/search', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/jobs/search', true));
-  app.use('/api/opportunities/discover', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/opportunities/discover', true));
-  app.use('/api/jobs/verify', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/jobs/verify', true));
+  app.use(
+    '/api/jobs/search',
+    requireFirebaseAuth,
+    requireFeatureToggle('canUseAdvancedSearch', 'Recherche avancée'),
+    aiLimiter,
+    guardAiRoute('/api/jobs/search', true)
+  );
+  app.use(
+    '/api/opportunities/discover',
+    requireFirebaseAuth,
+    requireFeatureToggle('canUseAdvancedSearch', 'Recherche avancée'),
+    aiLimiter,
+    guardAiRoute('/api/opportunities/discover', true)
+  );
+  app.use(
+    '/api/jobs/verify',
+    requireFirebaseAuth,
+    requireFeatureToggle('canUseAdvancedSearch', 'Recherche avancée'),
+    aiLimiter,
+    guardAiRoute('/api/jobs/verify', true)
+  );
   app.use('/api/cv/optimize', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/cv/optimize', false));
-  app.use('/api/ats/analyze', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/ats/analyze', false));
+  app.use(
+    '/api/ats/analyze',
+    requireFirebaseAuth,
+    requireFeatureToggle('canUseAtsOptimization', 'Optimisation ATS'),
+    aiLimiter,
+    guardAiRoute('/api/ats/analyze', false)
+  );
   app.use('/api/match/evaluate', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/match/evaluate', false));
-  app.use('/api/recruiters/find', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/recruiters/find', true));
-  app.use('/api/interview/simulate', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/interview/simulate', false));
-  app.use('/api/watchlist/check', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/watchlist/check', true));
+  app.use(
+    '/api/recruiters/find',
+    requireFirebaseAuth,
+    requireFeatureToggle('canUseAdvancedSearch', 'Recherche avancée'),
+    aiLimiter,
+    guardAiRoute('/api/recruiters/find', true)
+  );
+  app.use(
+    '/api/interview/simulate',
+    requireFirebaseAuth,
+    requireFeatureToggle('canUseInterviewCoach', 'Coach d’entretien'),
+    aiLimiter,
+    guardAiRoute('/api/interview/simulate', false)
+  );
+  app.use(
+    '/api/watchlist/check',
+    requireFirebaseAuth,
+    requireFeatureToggle('canUseAdvancedSearch', 'Recherche avancée'),
+    aiLimiter,
+    guardAiRoute('/api/watchlist/check', true)
+  );
   app.use('/api/career/assist', requireFirebaseAuth, aiLimiter, guardAiRoute('/api/career/assist', true));
 
   // MODULE 1 — GLOBAL JOB SEARCH (with live Google Search grounding)
@@ -1143,14 +1286,14 @@ Return ONLY a valid JSON object:
         });
         return;
       }
-      if ((action === 'optimize' || action === 'tailor') && !entitlements.canOptimizeCv) {
+      if ((action === 'optimize' || action === 'tailor') && (!entitlements.canOptimizeCv || !entitlements.canUseAtsOptimization)) {
         res.status(403).json({
           error:
-            'L’optimisation et l’adaptation avancée du CV selon les exigences recruteurs sont réservées au Plan Premium (29,99 $ / mois).',
-          code: 'PREMIUM_REQUIRED',
+            'L’optimisation ATS et l’adaptation avancée du CV ne sont pas activées sur votre forfait actuel.',
+          code: 'FEATURE_DISABLED',
           requiredPlan: 'candidate_premium',
           currentPlan: entitlements.effectivePlanId,
-          feature: action,
+          feature: 'canUseAtsOptimization',
         });
         return;
       }
@@ -1742,6 +1885,32 @@ ${questionCount >= 5 ? 'This was the final question. Mark isComplete = true, lea
     try {
       const uid = req.authUser!.uid;
       const entitlements = getUserEntitlements(req.authUser);
+      const settings = getPlatformSettings();
+      if (!settings.enableAiFeaturesGlobally && !entitlements.isAdmin) {
+        res.status(503).json({
+          error: 'Les fonctionnalités IA sont temporairement désactivées par l’administration.',
+          code: 'AI_GLOBALLY_DISABLED',
+        });
+        return;
+      }
+      if (!entitlements.isAdmin && !entitlements.canUseInterviewCoach) {
+        res.status(403).json({
+          error: 'Le coach d’entretien n’est pas activé sur votre forfait actuel.',
+          code: 'FEATURE_DISABLED',
+          feature: 'canUseInterviewCoach',
+          currentPlan: entitlements.effectivePlanId,
+        });
+        return;
+      }
+      if (!entitlements.isAdmin && !entitlements.canUseAiFeatures) {
+        res.status(403).json({
+          error: 'Les fonctionnalités IA ne sont pas activées sur votre forfait actuel.',
+          code: 'FEATURE_DISABLED',
+          feature: 'canUseAiFeatures',
+          currentPlan: entitlements.effectivePlanId,
+        });
+        return;
+      }
       const q = entitlements.quotas;
       if (
         !entitlements.isAdmin &&
@@ -2062,6 +2231,24 @@ Return ONLY a valid JSON object in ${outputLang}:
         });
         return;
       }
+      if (mode === 'interview' && !entitlements.isAdmin && !entitlements.canUseInterviewCoach) {
+        res.status(403).json({
+          error: 'Le coach d’entretien n’est pas activé sur votre forfait actuel.',
+          code: 'FEATURE_DISABLED',
+          feature: 'canUseInterviewCoach',
+          currentPlan: entitlements.effectivePlanId,
+        });
+        return;
+      }
+      if (mode === 'salary_visa' && !entitlements.isAdmin && !entitlements.canUseSalaryAnalysis) {
+        res.status(403).json({
+          error: 'Les analyses salariales ne sont pas activées sur votre forfait actuel.',
+          code: 'FEATURE_DISABLED',
+          feature: 'canUseSalaryAnalysis',
+          currentPlan: entitlements.effectivePlanId,
+        });
+        return;
+      }
       const ai = getAiClient();
       const outputLang = getOutputLanguage(lang);
 
@@ -2250,9 +2437,17 @@ Return ONLY a valid JSON object in ${outputLang}:
     requirePremiumPlan('configuration des candidatures automatiques'),
     (req: AuthedRequest, res) => {
       const body = req.body ?? {};
+      const settings = getPlatformSettings();
       const consentGranted =
         typeof body.consentGranted === 'boolean' ? body.consentGranted : undefined;
       const enabled = typeof body.enabled === 'boolean' ? body.enabled : undefined;
+      if (enabled === true && !settings.enableAutoApplyGlobally && !isAdminAuthUser(req.authUser)) {
+        res.status(503).json({
+          error: 'Les candidatures automatiques sont temporairement désactivées globalement par l’administration.',
+          code: 'AUTO_APPLY_GLOBALLY_DISABLED',
+        });
+        return;
+      }
       if (enabled === true && consentGranted === false) {
         res.status(400).json({
           error: 'Votre consentement explicite est obligatoire pour activer les candidatures automatiques.',
@@ -2283,6 +2478,14 @@ Return ONLY a valid JSON object in ${outputLang}:
     aiLimiter,
     async (req: AuthedRequest, res) => {
       try {
+        const settings = getPlatformSettings();
+        if (!settings.enableAutoApplyGlobally && !isAdminAuthUser(req.authUser)) {
+          res.status(503).json({
+            error: 'Les candidatures automatiques sont temporairement désactivées globalement par l’administration.',
+            code: 'AUTO_APPLY_GLOBALLY_DISABLED',
+          });
+          return;
+        }
         const result = await runCandidateAutoApplyBatch({
           authUser: req.authUser!,
           profileOverride:

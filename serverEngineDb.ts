@@ -5,7 +5,12 @@ import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'url';
 import {
+  ALL_ADMIN_PERMISSIONS,
   BOOTSTRAP_ADMIN_EMAIL,
+  DEFAULT_SECONDARY_ADMIN_PERMISSIONS,
+  PRIMARY_SUPER_ADMIN_EMAIL,
+  type AdminPermission,
+  type PlatformAdminRole,
   clampStr,
   extractDomainFromUrl,
   getConfiguredEnvAdminEmails,
@@ -294,6 +299,8 @@ export interface AuditLogRecord {
   targetType: string;
   targetId: string;
   details: Record<string, any>;
+  oldValue: Record<string, any> | null;
+  newValue: Record<string, any> | null;
   ipAddress: string;
   createdAt: string;
 }
@@ -1019,6 +1026,79 @@ export function getEngineDb(): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS idx_campaign_activity_user_created ON campaign_activity_logs(user_id, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_campaign_activity_campaign ON campaign_activity_logs(campaign_id, created_at DESC);
+    CREATE TABLE IF NOT EXISTS billing_transactions (
+      id TEXT PRIMARY KEY,
+      uid TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      stripe_event_id TEXT UNIQUE,
+      stripe_invoice_id TEXT NOT NULL DEFAULT '',
+      stripe_payment_intent_id TEXT NOT NULL DEFAULT '',
+      stripe_charge_id TEXT NOT NULL DEFAULT '',
+      stripe_customer_id TEXT NOT NULL DEFAULT '',
+      stripe_subscription_id TEXT NOT NULL DEFAULT '',
+      plan_id TEXT NOT NULL DEFAULT 'free',
+      event_type TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'succeeded',
+      amount_cents INTEGER NOT NULL DEFAULT 0,
+      refunded_amount_cents INTEGER NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL DEFAULT 'usd',
+      description TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_billing_tx_uid ON billing_transactions(uid, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_billing_tx_status ON billing_transactions(status, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS user_geo_profiles (
+      uid TEXT PRIMARY KEY,
+      email TEXT NOT NULL DEFAULT '',
+      signup_ip TEXT NOT NULL DEFAULT '',
+      signup_country TEXT NOT NULL DEFAULT '',
+      signup_country_code TEXT NOT NULL DEFAULT '',
+      signup_region TEXT NOT NULL DEFAULT '',
+      signup_city TEXT NOT NULL DEFAULT '',
+      signup_timezone TEXT NOT NULL DEFAULT '',
+      signup_lat REAL,
+      signup_lng REAL,
+      signup_geo_source TEXT NOT NULL DEFAULT 'none',
+      signup_at TEXT NOT NULL DEFAULT '',
+      last_login_at TEXT NOT NULL DEFAULT '',
+      last_login_ip TEXT NOT NULL DEFAULT '',
+      last_login_country TEXT NOT NULL DEFAULT '',
+      last_login_country_code TEXT NOT NULL DEFAULT '',
+      last_login_region TEXT NOT NULL DEFAULT '',
+      last_login_city TEXT NOT NULL DEFAULT '',
+      last_login_timezone TEXT NOT NULL DEFAULT '',
+      gps_lat REAL,
+      gps_lng REAL,
+      gps_accuracy_m REAL,
+      gps_consent_granted INTEGER NOT NULL DEFAULT 0,
+      gps_consent_at TEXT,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_geo_country ON user_geo_profiles(signup_country_code, signup_country);
+    CREATE INDEX IF NOT EXISTS idx_user_geo_city ON user_geo_profiles(signup_city);
+    CREATE INDEX IF NOT EXISTS idx_user_geo_email ON user_geo_profiles(email);
+
+    CREATE TABLE IF NOT EXISTS platform_settings (
+      key TEXT PRIMARY KEY,
+      value_json TEXT NOT NULL DEFAULT '{}',
+      updated_by TEXT NOT NULL DEFAULT 'system',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_stepup_codes (
+      id TEXT PRIMARY KEY,
+      uid TEXT NOT NULL,
+      email TEXT NOT NULL,
+      code_hash TEXT NOT NULL,
+      code_salt TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 5,
+      consumed_at TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_admin_stepup_uid ON admin_stepup_codes(uid, created_at DESC);
   `);
 
   // Safe additive migration for expanded plan_quota_configs columns
@@ -1038,6 +1118,83 @@ export function getEngineDb(): DatabaseSync {
   ensureQuotaCol('monthly_cv_generations', 'INTEGER NOT NULL DEFAULT 5');
   ensureQuotaCol('monthly_cover_letters', 'INTEGER NOT NULL DEFAULT 5');
   ensureQuotaCol('monthly_ai_actions', 'INTEGER NOT NULL DEFAULT 20');
+  ensureQuotaCol('allow_ats_optimization', 'INTEGER NOT NULL DEFAULT 1');
+  ensureQuotaCol('allow_cv_generator', 'INTEGER NOT NULL DEFAULT 1');
+  ensureQuotaCol('allow_interview_coach', 'INTEGER NOT NULL DEFAULT 1');
+  ensureQuotaCol('allow_ai_features', 'INTEGER NOT NULL DEFAULT 1');
+  ensureQuotaCol('allow_salary_analysis', 'INTEGER NOT NULL DEFAULT 0');
+  ensureQuotaCol('allow_advanced_search', 'INTEGER NOT NULL DEFAULT 0');
+
+  // Safe additive migration for admin_roles RBAC (role + granular permissions)
+  const adminRoleCols = new Set(
+    (db.prepare('PRAGMA table_info(admin_roles)').all() as Array<{ name: string }>).map(
+      (c) => c.name
+    )
+  );
+  if (!adminRoleCols.has('role')) {
+    db.exec("ALTER TABLE admin_roles ADD COLUMN role TEXT NOT NULL DEFAULT 'ADMIN'");
+  }
+  if (!adminRoleCols.has('permissions_json')) {
+    db.exec("ALTER TABLE admin_roles ADD COLUMN permissions_json TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!adminRoleCols.has('updated_at')) {
+    db.exec("ALTER TABLE admin_roles ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''");
+  }
+  // Ensure primary SUPER_ADMIN (guerrierjeph0@gmail.com) is always persisted in DB with full privileges
+  const nowIsoSeed = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO admin_roles (email, granted_by, note, role, permissions_json, created_at, updated_at)
+     VALUES (?, 'system', 'Super Administrateur principal JOBFOUNDS', 'SUPER_ADMIN', ?, ?, ?)
+     ON CONFLICT(email) DO UPDATE SET
+       role = 'SUPER_ADMIN',
+       permissions_json = excluded.permissions_json,
+       updated_at = excluded.updated_at`
+  ).run(
+    PRIMARY_SUPER_ADMIN_EMAIL,
+    JSON.stringify(ALL_ADMIN_PERMISSIONS),
+    nowIsoSeed,
+    nowIsoSeed
+  );
+
+  // Safe additive migration for billing_subscriptions (complimentary grants, expiry, custom quotas)
+  const billingCols = new Set(
+    (db.prepare('PRAGMA table_info(billing_subscriptions)').all() as Array<{ name: string }>).map(
+      (c) => c.name
+    )
+  );
+  const ensureBillingCol = (name: string, ddl: string) => {
+    if (!billingCols.has(name)) {
+      db.exec(`ALTER TABLE billing_subscriptions ADD COLUMN ${name} ${ddl}`);
+    }
+  };
+  ensureBillingCol('billing_source', "TEXT NOT NULL DEFAULT 'free'");
+  ensureBillingCol('started_at', 'TEXT');
+  ensureBillingCol('expires_at', 'TEXT');
+  ensureBillingCol('suspended_at', 'TEXT');
+  ensureBillingCol('granted_by', "TEXT NOT NULL DEFAULT ''");
+  ensureBillingCol('grant_reason', "TEXT NOT NULL DEFAULT ''");
+  ensureBillingCol('custom_quotas_json', "TEXT NOT NULL DEFAULT '{}'");
+  // Backfill real Stripe subscriptions so they are cleanly labeled paid_stripe
+  db.exec(`
+    UPDATE billing_subscriptions
+    SET billing_source = 'paid_stripe'
+    WHERE billing_source = 'free'
+      AND (stripe_subscription_id != '' OR stripe_customer_id != '')
+      AND plan_id != 'free'
+  `);
+
+  // Safe additive migration for audit_logs (old/new values)
+  const auditCols = new Set(
+    (db.prepare('PRAGMA table_info(audit_logs)').all() as Array<{ name: string }>).map(
+      (c) => c.name
+    )
+  );
+  if (!auditCols.has('old_value_json')) {
+    db.exec("ALTER TABLE audit_logs ADD COLUMN old_value_json TEXT NOT NULL DEFAULT ''");
+  }
+  if (!auditCols.has('new_value_json')) {
+    db.exec("ALTER TABLE audit_logs ADD COLUMN new_value_json TEXT NOT NULL DEFAULT ''");
+  }
 
   // Safe additive migration for campaigns & campaign_opportunities structured profile columns
   const campCols = new Set(
@@ -1388,12 +1545,25 @@ export function writeAuditLog(params: {
   targetType: string;
   targetId?: string;
   details?: Record<string, any>;
+  oldValue?: Record<string, any> | null;
+  newValue?: Record<string, any> | null;
   ipAddress?: string;
 }): void {
   const db = getEngineDb();
+  const oldJson =
+    params.oldValue && typeof params.oldValue === 'object'
+      ? JSON.stringify(params.oldValue).slice(0, 4000)
+      : '';
+  const newJson =
+    params.newValue && typeof params.newValue === 'object'
+      ? JSON.stringify(params.newValue).slice(0, 4000)
+      : '';
   db.prepare(`
-    INSERT INTO audit_logs (id, actor_uid, actor_email, actor_role, action, target_type, target_id, details_json, ip_address, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO audit_logs (
+      id, actor_uid, actor_email, actor_role, action, target_type, target_id,
+      details_json, old_value_json, new_value_json, ip_address, created_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
     clampStr(params.actorUid || 'system', 128),
@@ -1403,6 +1573,8 @@ export function writeAuditLog(params: {
     clampStr(params.targetType, 60),
     clampStr(params.targetId || '', 128),
     JSON.stringify(params.details || {}).slice(0, 4000),
+    oldJson,
+    newJson,
     clampStr(params.ipAddress || '', 80),
     new Date().toISOString()
   );
@@ -1412,7 +1584,7 @@ export function listAuditLogs(limit = 50): AuditLogRecord[] {
   const db = getEngineDb();
   const rows = db
     .prepare('SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT ?')
-    .all(Math.min(200, Math.max(1, limit))) as any[];
+    .all(Math.min(250, Math.max(1, limit))) as any[];
   return rows.map((r) => ({
     id: r.id,
     actorUid: r.actor_uid,
@@ -1422,6 +1594,8 @@ export function listAuditLogs(limit = 50): AuditLogRecord[] {
     targetType: r.target_type,
     targetId: r.target_id,
     details: safeJsonParse(r.details_json, {}),
+    oldValue: r.old_value_json ? safeJsonParse(r.old_value_json, null) : null,
+    newValue: r.new_value_json ? safeJsonParse(r.new_value_json, null) : null,
     ipAddress: r.ip_address,
     createdAt: r.created_at,
   }));
@@ -3498,11 +3672,15 @@ export function deleteUserWorkspaceData(uid: string): void {
 
 export interface AdminRoleRecord {
   email: string;
+  role: 'SUPER_ADMIN' | 'ADMIN';
+  permissions: AdminPermission[];
   source: 'bootstrap' | 'env' | 'database';
   grantedBy: string;
   note: string;
   createdAt: string;
+  updatedAt?: string;
   removable: boolean;
+  isPrimarySuperAdmin: boolean;
 }
 
 export interface AdminPlatformUserSummary {
@@ -3558,65 +3736,121 @@ export interface AdminSubmissionView {
   createdAt: string;
 }
 
-export function isEmailInAdminRoles(email: string): boolean {
+export function getAdminRoleByEmail(
+  email: string
+): { role: PlatformAdminRole; permissions: AdminPermission[] } | null {
   const normalized = email.trim().toLowerCase();
-  if (!normalized) return false;
+  if (!normalized) return null;
+  if (normalized === PRIMARY_SUPER_ADMIN_EMAIL) {
+    return { role: 'SUPER_ADMIN', permissions: [...ALL_ADMIN_PERMISSIONS] };
+  }
   try {
     const db = getEngineDb();
     const roleRow = db
-      .prepare('SELECT email FROM admin_roles WHERE email = ? LIMIT 1')
-      .get(normalized) as { email?: string } | undefined;
-    if (roleRow?.email) return true;
+      .prepare('SELECT email, role, permissions_json FROM admin_roles WHERE email = ? LIMIT 1')
+      .get(normalized) as { email?: string; role?: string; permissions_json?: string } | undefined;
+    if (roleRow?.email) {
+      const role: PlatformAdminRole =
+        String(roleRow.role || '').toUpperCase() === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN';
+      if (role === 'SUPER_ADMIN') {
+        return { role: 'SUPER_ADMIN', permissions: [...ALL_ADMIN_PERMISSIONS] };
+      }
+      const parsed = safeJsonParse<string[]>(roleRow.permissions_json, []);
+      const valid = Array.isArray(parsed)
+        ? parsed.filter((p): p is AdminPermission =>
+            (ALL_ADMIN_PERMISSIONS as string[]).includes(p)
+          )
+        : [];
+      return {
+        role: 'ADMIN',
+        permissions: valid.length > 0 ? valid : [...DEFAULT_SECONDARY_ADMIN_PERMISSIONS],
+      };
+    }
 
     const userRow = db
       .prepare('SELECT is_admin FROM auth_users WHERE email = ? LIMIT 1')
       .get(normalized) as { is_admin?: number } | undefined;
-    return Boolean(userRow?.is_admin);
+    if (userRow?.is_admin) {
+      return { role: 'ADMIN', permissions: [...DEFAULT_SECONDARY_ADMIN_PERMISSIONS] };
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function isEmailInAdminRoles(email: string): boolean {
+  return getAdminRoleByEmail(email) !== null;
 }
 
 export function listAdminRoleRecords(): AdminRoleRecord[] {
   const db = getEngineDb();
   const map = new Map<string, AdminRoleRecord>();
 
-  map.set(BOOTSTRAP_ADMIN_EMAIL, {
-    email: BOOTSTRAP_ADMIN_EMAIL,
+  map.set(PRIMARY_SUPER_ADMIN_EMAIL, {
+    email: PRIMARY_SUPER_ADMIN_EMAIL,
+    role: 'SUPER_ADMIN',
+    permissions: [...ALL_ADMIN_PERMISSIONS],
     source: 'bootstrap',
     grantedBy: 'system',
-    note: 'Propriétaire principal JOBFOUNDS',
+    note: 'Super Administrateur principal JOBFOUNDS (non révocable)',
     createdAt: '',
     removable: false,
+    isPrimarySuperAdmin: true,
   });
 
   for (const envEmail of getConfiguredEnvAdminEmails()) {
     if (!map.has(envEmail)) {
       map.set(envEmail, {
         email: envEmail,
+        role: 'ADMIN',
+        permissions: [...DEFAULT_SECONDARY_ADMIN_PERMISSIONS],
         source: 'env',
         grantedBy: 'ADMIN_EMAILS',
         note: 'Configuré via variable d’environnement',
         createdAt: '',
         removable: false,
+        isPrimarySuperAdmin: false,
       });
     }
   }
 
   const rows = db
-    .prepare('SELECT email, granted_by, note, created_at FROM admin_roles ORDER BY created_at DESC')
+    .prepare(
+      'SELECT email, role, permissions_json, granted_by, note, created_at, updated_at FROM admin_roles ORDER BY created_at DESC'
+    )
     .all() as Array<Record<string, any>>;
 
   for (const row of rows) {
     const email = String(row.email || '').trim().toLowerCase();
-    if (!email || map.has(email)) continue;
+    if (!email) continue;
+    if (email === PRIMARY_SUPER_ADMIN_EMAIL) {
+      const existing = map.get(email)!;
+      existing.createdAt = String(row.created_at || '');
+      existing.updatedAt = String(row.updated_at || '');
+      continue;
+    }
+    if (map.has(email)) continue;
+    const role: 'SUPER_ADMIN' | 'ADMIN' =
+      String(row.role || '').toUpperCase() === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'ADMIN';
+    const rawPerms = safeJsonParse<string[]>(row.permissions_json, []);
+    const perms =
+      role === 'SUPER_ADMIN'
+        ? [...ALL_ADMIN_PERMISSIONS]
+        : rawPerms.filter((p): p is AdminPermission =>
+            (ALL_ADMIN_PERMISSIONS as string[]).includes(p)
+          );
     map.set(email, {
       email,
+      role,
+      permissions: perms.length > 0 ? perms : [...DEFAULT_SECONDARY_ADMIN_PERMISSIONS],
       source: 'database',
       grantedBy: String(row.granted_by || ''),
       note: String(row.note || ''),
       createdAt: String(row.created_at || ''),
-      removable: email !== BOOTSTRAP_ADMIN_EMAIL,
+      updatedAt: String(row.updated_at || ''),
+      removable: email !== PRIMARY_SUPER_ADMIN_EMAIL,
+      isPrimarySuperAdmin: false,
     });
   }
 
@@ -3626,21 +3860,39 @@ export function listAdminRoleRecords(): AdminRoleRecord[] {
 export function grantAdminRoleByEmail(
   email: string,
   grantedBy: string,
-  note = ''
+  note = '',
+  options?: { role?: 'SUPER_ADMIN' | 'ADMIN'; permissions?: AdminPermission[] }
 ): AdminRoleRecord {
   const db = getEngineDb();
   const normalized = email.trim().toLowerCase();
   const now = new Date().toISOString();
   const safeNote = clampStr(note, 240);
   const safeBy = clampStr(grantedBy, 200);
+  const isPrimary = normalized === PRIMARY_SUPER_ADMIN_EMAIL;
+  const role: 'SUPER_ADMIN' | 'ADMIN' = isPrimary
+    ? 'SUPER_ADMIN'
+    : options?.role === 'SUPER_ADMIN'
+      ? 'SUPER_ADMIN'
+      : 'ADMIN';
+  const sanitizedPerms =
+    role === 'SUPER_ADMIN'
+      ? [...ALL_ADMIN_PERMISSIONS]
+      : Array.isArray(options?.permissions) && options!.permissions.length > 0
+        ? options!.permissions.filter((p): p is AdminPermission =>
+            (ALL_ADMIN_PERMISSIONS as string[]).includes(p)
+          )
+        : [...DEFAULT_SECONDARY_ADMIN_PERMISSIONS];
 
   db.prepare(
-    `INSERT INTO admin_roles (email, granted_by, note, created_at)
-     VALUES (?, ?, ?, ?)
+    `INSERT INTO admin_roles (email, role, permissions_json, granted_by, note, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(email) DO UPDATE SET
+       role = excluded.role,
+       permissions_json = excluded.permissions_json,
        granted_by = excluded.granted_by,
-       note = excluded.note`
-  ).run(normalized, safeBy, safeNote, now);
+       note = excluded.note,
+       updated_at = excluded.updated_at`
+  ).run(normalized, role, JSON.stringify(sanitizedPerms), safeBy, safeNote, now, now);
 
   // If a password account already exists with this email, mark it admin & verified immediately
   db.prepare(
@@ -3655,20 +3907,24 @@ export function grantAdminRoleByEmail(
 
   return {
     email: normalized,
-    source: normalized === BOOTSTRAP_ADMIN_EMAIL ? 'bootstrap' : 'database',
+    role,
+    permissions: sanitizedPerms,
+    source: isPrimary ? 'bootstrap' : 'database',
     grantedBy: safeBy,
     note: safeNote,
     createdAt: now,
-    removable: normalized !== BOOTSTRAP_ADMIN_EMAIL,
+    updatedAt: now,
+    removable: !isPrimary,
+    isPrimarySuperAdmin: isPrimary,
   };
 }
 
 export function revokeAdminRoleByEmail(email: string): { ok: boolean; reason?: string } {
   const normalized = email.trim().toLowerCase();
-  if (normalized === BOOTSTRAP_ADMIN_EMAIL) {
+  if (normalized === PRIMARY_SUPER_ADMIN_EMAIL) {
     return {
       ok: false,
-      reason: 'Impossible de retirer les droits du compte propriétaire principal.',
+      reason: 'Impossible de retirer les droits du Super Administrateur principal.',
     };
   }
   const db = getEngineDb();
@@ -4631,24 +4887,80 @@ export type BillingSubscriptionStatus =
   | 'trialing'
   | 'past_due'
   | 'canceled'
-  | 'incomplete';
+  | 'incomplete'
+  | 'suspended'
+  | 'expired';
+
+export type BillingSource =
+  | 'free'
+  | 'paid_stripe'
+  | 'admin_granted'
+  | 'complimentary'
+  | 'manual_override'
+  | 'promotional';
+
+export interface CustomUserQuotas {
+  monthlySearches?: number;
+  monthlyManualApplications?: number;
+  monthlyAutoApplications?: number;
+  maxActiveCampaigns?: number;
+  maxTargetCompanies?: number;
+  monthlyCvGenerations?: number;
+  monthlyCoverLetters?: number;
+  monthlyAiActions?: number;
+  monthlyInterviewSimulations?: number;
+  allowProCvTemplates?: boolean;
+  allowCvBoostAdvanced?: boolean;
+  allowCandiboostAdvanced?: boolean;
+  allowAutoApply?: boolean;
+  allowAtsOptimization?: boolean;
+  allowCvGenerator?: boolean;
+  allowInterviewCoach?: boolean;
+  allowAiFeatures?: boolean;
+  allowSalaryAnalysis?: boolean;
+  allowAdvancedSearch?: boolean;
+}
 
 export interface BillingSubscriptionRecord {
   uid: string;
   email: string;
   planId: BillingPlanId;
   status: BillingSubscriptionStatus;
+  billingSource: BillingSource;
   stripeCustomerId: string;
   stripeSubscriptionId: string;
+  startedAt: string | null;
+  expiresAt: string | null;
   currentPeriodEnd: string | null;
+  suspendedAt: string | null;
+  grantedBy: string;
+  grantReason: string;
+  customQuotas: CustomUserQuotas;
   updatedAt: string;
 }
 
 export function normalizeBillingPlanId(raw: unknown): BillingPlanId {
   const s = String(raw || 'free').trim().toLowerCase();
-  if (s === 'candidate_starter') return 'candidate_starter';
-  if (s === 'candidate_premium' || s === 'candidate_pro') return 'candidate_premium';
+  if (s === 'candidate_starter' || s === 'starter' || s === 'professional') return 'candidate_starter';
+  if (s === 'candidate_premium' || s === 'candidate_pro' || s === 'premium' || s === 'pro') {
+    return 'candidate_premium';
+  }
   return 'free';
+}
+
+export function normalizeBillingSource(raw: unknown, fallback: BillingSource = 'free'): BillingSource {
+  const s = String(raw || '').trim().toLowerCase();
+  if (
+    s === 'free' ||
+    s === 'paid_stripe' ||
+    s === 'admin_granted' ||
+    s === 'complimentary' ||
+    s === 'manual_override' ||
+    s === 'promotional'
+  ) {
+    return s;
+  }
+  return fallback;
 }
 
 function mapBillingRow(row: Record<string, any>): BillingSubscriptionRecord {
@@ -4659,18 +4971,37 @@ function mapBillingRow(row: Record<string, any>): BillingSubscriptionRecord {
     statusRaw === 'trialing' ||
     statusRaw === 'past_due' ||
     statusRaw === 'canceled' ||
-    statusRaw === 'incomplete'
+    statusRaw === 'incomplete' ||
+    statusRaw === 'suspended' ||
+    statusRaw === 'expired'
       ? statusRaw
       : 'free';
+
+  const hasStripeSub = Boolean(String(row.stripe_subscription_id || '').trim());
+  const defaultSource: BillingSource =
+    planId === 'free' ? 'free' : hasStripeSub ? 'paid_stripe' : 'admin_granted';
+  const billingSource = normalizeBillingSource(row.billing_source, defaultSource);
+  const expiresAt = row.expires_at
+    ? String(row.expires_at)
+    : row.current_period_end
+      ? String(row.current_period_end)
+      : null;
 
   return {
     uid: String(row.uid || ''),
     email: String(row.email || ''),
     planId,
     status,
+    billingSource,
     stripeCustomerId: String(row.stripe_customer_id || ''),
     stripeSubscriptionId: String(row.stripe_subscription_id || ''),
-    currentPeriodEnd: row.current_period_end ? String(row.current_period_end) : null,
+    startedAt: row.started_at ? String(row.started_at) : null,
+    expiresAt,
+    currentPeriodEnd: row.current_period_end ? String(row.current_period_end) : expiresAt,
+    suspendedAt: row.suspended_at ? String(row.suspended_at) : null,
+    grantedBy: String(row.granted_by || ''),
+    grantReason: String(row.grant_reason || ''),
+    customQuotas: safeJsonParse<CustomUserQuotas>(row.custom_quotas_json, {}),
     updatedAt: String(row.updated_at || ''),
   };
 }
@@ -4714,9 +5045,16 @@ export function upsertBillingSubscription(input: {
   email?: string;
   planId: BillingPlanId;
   status: BillingSubscriptionStatus;
+  billingSource?: BillingSource;
   stripeCustomerId?: string;
   stripeSubscriptionId?: string;
+  startedAt?: string | null;
+  expiresAt?: string | null;
   currentPeriodEnd?: string | null;
+  suspendedAt?: string | null;
+  grantedBy?: string;
+  grantReason?: string;
+  customQuotas?: CustomUserQuotas;
 }): BillingSubscriptionRecord {
   const db = getEngineDb();
   const cleanUid = clampStr(input.uid, 128);
@@ -4733,33 +5071,85 @@ export function upsertBillingSubscription(input: {
     input.stripeSubscriptionId ?? existing?.stripeSubscriptionId ?? '',
     128
   );
+  const inferredSource: BillingSource =
+    input.billingSource ??
+    (input.stripeSubscriptionId || (stripeSubscriptionId && normalizedPlan !== 'free')
+      ? 'paid_stripe'
+      : normalizedPlan === 'free'
+        ? 'free'
+        : existing?.billingSource ?? 'paid_stripe');
+  const startedAt =
+    input.startedAt !== undefined
+      ? input.startedAt
+        ? clampStr(input.startedAt, 40)
+        : null
+      : existing?.startedAt ?? now;
   const currentPeriodEnd =
     input.currentPeriodEnd !== undefined
       ? input.currentPeriodEnd
         ? clampStr(input.currentPeriodEnd, 40)
         : null
-      : existing?.currentPeriodEnd ?? null;
+      : input.expiresAt !== undefined
+        ? input.expiresAt
+          ? clampStr(input.expiresAt, 40)
+          : null
+        : existing?.currentPeriodEnd ?? null;
+  const expiresAt =
+    input.expiresAt !== undefined
+      ? input.expiresAt
+        ? clampStr(input.expiresAt, 40)
+        : null
+      : currentPeriodEnd;
+  const suspendedAt =
+    input.suspendedAt !== undefined
+      ? input.suspendedAt
+        ? clampStr(input.suspendedAt, 40)
+        : null
+      : input.status === 'suspended'
+        ? existing?.suspendedAt || now
+        : null;
+  const grantedBy = clampStr(input.grantedBy ?? existing?.grantedBy ?? '', 200);
+  const grantReason = clampStr(input.grantReason ?? existing?.grantReason ?? '', 400);
+  const customQuotas =
+    input.customQuotas !== undefined ? input.customQuotas : existing?.customQuotas ?? {};
 
   db.prepare(
     `INSERT INTO billing_subscriptions (
-      uid, email, plan_id, status, stripe_customer_id, stripe_subscription_id, current_period_end, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      uid, email, plan_id, status, billing_source,
+      stripe_customer_id, stripe_subscription_id,
+      started_at, expires_at, current_period_end, suspended_at,
+      granted_by, grant_reason, custom_quotas_json, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(uid) DO UPDATE SET
       email = excluded.email,
       plan_id = excluded.plan_id,
       status = excluded.status,
+      billing_source = excluded.billing_source,
       stripe_customer_id = excluded.stripe_customer_id,
       stripe_subscription_id = excluded.stripe_subscription_id,
+      started_at = excluded.started_at,
+      expires_at = excluded.expires_at,
       current_period_end = excluded.current_period_end,
+      suspended_at = excluded.suspended_at,
+      granted_by = excluded.granted_by,
+      grant_reason = excluded.grant_reason,
+      custom_quotas_json = excluded.custom_quotas_json,
       updated_at = excluded.updated_at`
   ).run(
     cleanUid,
     email,
     normalizedPlan,
     input.status,
+    inferredSource,
     stripeCustomerId,
     stripeSubscriptionId,
+    startedAt,
+    expiresAt,
     currentPeriodEnd,
+    suspendedAt,
+    grantedBy,
+    grantReason,
+    JSON.stringify(customQuotas || {}),
     now
   );
 
@@ -5398,6 +5788,12 @@ export interface PlanQuotaConfigRecord {
   allowCvBoostAdvanced: boolean;
   allowCandiboostAdvanced: boolean;
   allowAutoApply: boolean;
+  allowAtsOptimization: boolean;
+  allowCvGenerator: boolean;
+  allowInterviewCoach: boolean;
+  allowAiFeatures: boolean;
+  allowSalaryAnalysis: boolean;
+  allowAdvancedSearch: boolean;
   updatedBy: string;
   updatedAt: string;
 }
@@ -5418,6 +5814,12 @@ const DEFAULT_PLAN_QUOTAS: Record<QuotaPlanId, Omit<PlanQuotaConfigRecord, 'upda
     allowCvBoostAdvanced: false,
     allowCandiboostAdvanced: false,
     allowAutoApply: false,
+    allowAtsOptimization: true,
+    allowCvGenerator: true,
+    allowInterviewCoach: true,
+    allowAiFeatures: true,
+    allowSalaryAnalysis: false,
+    allowAdvancedSearch: false,
   },
   candidate_starter: {
     planId: 'candidate_starter',
@@ -5434,6 +5836,12 @@ const DEFAULT_PLAN_QUOTAS: Record<QuotaPlanId, Omit<PlanQuotaConfigRecord, 'upda
     allowCvBoostAdvanced: false,
     allowCandiboostAdvanced: true,
     allowAutoApply: false,
+    allowAtsOptimization: true,
+    allowCvGenerator: true,
+    allowInterviewCoach: true,
+    allowAiFeatures: true,
+    allowSalaryAnalysis: true,
+    allowAdvancedSearch: true,
   },
   candidate_premium: {
     planId: 'candidate_premium',
@@ -5450,6 +5858,12 @@ const DEFAULT_PLAN_QUOTAS: Record<QuotaPlanId, Omit<PlanQuotaConfigRecord, 'upda
     allowCvBoostAdvanced: true,
     allowCandiboostAdvanced: true,
     allowAutoApply: true,
+    allowAtsOptimization: true,
+    allowCvGenerator: true,
+    allowInterviewCoach: true,
+    allowAiFeatures: true,
+    allowSalaryAnalysis: true,
+    allowAdvancedSearch: true,
   },
 };
 
@@ -5491,6 +5905,30 @@ function mapPlanQuotaRow(row: any, fallbackPlanId: QuotaPlanId): PlanQuotaConfig
     allowCvBoostAdvanced: Boolean(row.allow_cv_boost_advanced),
     allowCandiboostAdvanced: Boolean(row.allow_candiboost_advanced),
     allowAutoApply: Boolean(row.allow_auto_apply),
+    allowAtsOptimization:
+      row.allow_ats_optimization !== undefined && row.allow_ats_optimization !== null
+        ? Boolean(row.allow_ats_optimization)
+        : def.allowAtsOptimization,
+    allowCvGenerator:
+      row.allow_cv_generator !== undefined && row.allow_cv_generator !== null
+        ? Boolean(row.allow_cv_generator)
+        : def.allowCvGenerator,
+    allowInterviewCoach:
+      row.allow_interview_coach !== undefined && row.allow_interview_coach !== null
+        ? Boolean(row.allow_interview_coach)
+        : def.allowInterviewCoach,
+    allowAiFeatures:
+      row.allow_ai_features !== undefined && row.allow_ai_features !== null
+        ? Boolean(row.allow_ai_features)
+        : def.allowAiFeatures,
+    allowSalaryAnalysis:
+      row.allow_salary_analysis !== undefined && row.allow_salary_analysis !== null
+        ? Boolean(row.allow_salary_analysis)
+        : def.allowSalaryAnalysis,
+    allowAdvancedSearch:
+      row.allow_advanced_search !== undefined && row.allow_advanced_search !== null
+        ? Boolean(row.allow_advanced_search)
+        : def.allowAdvancedSearch,
     updatedBy: String(row.updated_by || 'system'),
     updatedAt: String(row.updated_at || ''),
   };
@@ -5559,6 +5997,28 @@ export function updatePlanQuotaConfig(
         : current.allowCandiboostAdvanced,
     allowAutoApply:
       typeof patch.allowAutoApply === 'boolean' ? patch.allowAutoApply : current.allowAutoApply,
+    allowAtsOptimization:
+      typeof patch.allowAtsOptimization === 'boolean'
+        ? patch.allowAtsOptimization
+        : current.allowAtsOptimization,
+    allowCvGenerator:
+      typeof patch.allowCvGenerator === 'boolean'
+        ? patch.allowCvGenerator
+        : current.allowCvGenerator,
+    allowInterviewCoach:
+      typeof patch.allowInterviewCoach === 'boolean'
+        ? patch.allowInterviewCoach
+        : current.allowInterviewCoach,
+    allowAiFeatures:
+      typeof patch.allowAiFeatures === 'boolean' ? patch.allowAiFeatures : current.allowAiFeatures,
+    allowSalaryAnalysis:
+      typeof patch.allowSalaryAnalysis === 'boolean'
+        ? patch.allowSalaryAnalysis
+        : current.allowSalaryAnalysis,
+    allowAdvancedSearch:
+      typeof patch.allowAdvancedSearch === 'boolean'
+        ? patch.allowAdvancedSearch
+        : current.allowAdvancedSearch,
     updatedBy: clampStr(updatedBy || 'admin', 160),
     updatedAt: new Date().toISOString(),
   };
@@ -5570,8 +6030,10 @@ export function updatePlanQuotaConfig(
       max_active_campaigns, max_target_companies, monthly_cv_generations,
       monthly_cover_letters, monthly_ai_actions, monthly_interview_simulations,
       allow_pro_cv_templates, allow_cv_boost_advanced, allow_candiboost_advanced,
-      allow_auto_apply, updated_by, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      allow_auto_apply, allow_ats_optimization, allow_cv_generator,
+      allow_interview_coach, allow_ai_features, allow_salary_analysis, allow_advanced_search,
+      updated_by, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(plan_id) DO UPDATE SET
       monthly_searches = excluded.monthly_searches,
       monthly_manual_applications = excluded.monthly_manual_applications,
@@ -5586,6 +6048,12 @@ export function updatePlanQuotaConfig(
       allow_cv_boost_advanced = excluded.allow_cv_boost_advanced,
       allow_candiboost_advanced = excluded.allow_candiboost_advanced,
       allow_auto_apply = excluded.allow_auto_apply,
+      allow_ats_optimization = excluded.allow_ats_optimization,
+      allow_cv_generator = excluded.allow_cv_generator,
+      allow_interview_coach = excluded.allow_interview_coach,
+      allow_ai_features = excluded.allow_ai_features,
+      allow_salary_analysis = excluded.allow_salary_analysis,
+      allow_advanced_search = excluded.allow_advanced_search,
       updated_by = excluded.updated_by,
       updated_at = excluded.updated_at`
   ).run(
@@ -5603,6 +6071,12 @@ export function updatePlanQuotaConfig(
     next.allowCvBoostAdvanced ? 1 : 0,
     next.allowCandiboostAdvanced ? 1 : 0,
     next.allowAutoApply ? 1 : 0,
+    next.allowAtsOptimization ? 1 : 0,
+    next.allowCvGenerator ? 1 : 0,
+    next.allowInterviewCoach ? 1 : 0,
+    next.allowAiFeatures ? 1 : 0,
+    next.allowSalaryAnalysis ? 1 : 0,
+    next.allowAdvancedSearch ? 1 : 0,
     next.updatedBy,
     next.updatedAt
   );
