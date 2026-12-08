@@ -7,8 +7,8 @@ import {
 } from './serverEngineDb.ts';
 import { clampStr } from './serverSecurity.ts';
 
-const MODEL = 'gemini-3.5-flash';
-const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const MODEL = 'gemini-4-hydrogen';
+const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 
 export type AssistantStepId =
   | 'profession'

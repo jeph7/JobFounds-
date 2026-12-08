@@ -294,9 +294,37 @@ function estimateYearsFromExperiences(cv: CvDocument): number | null {
 }
 
 /**
- * Intelligently merges extracted facts from an imported CV into CandidateProfile
- * without overwriting fields already entered by the user, and returns which keys were detected in the CV
- * so the onboarding wizard NEVER asks redundantly for already-known data.
+ * Checks whether a CV document contains real, substantive candidate information
+ * (excluding empty placeholders or legacy "CV sans titre" blank drafts).
+ */
+export function hasSubstantiveRegisteredCv(cv: CvDocument | null | undefined): boolean {
+  if (!cv) return false;
+  const hasIdentity = Boolean(cv.fullName?.trim() || cv.headline?.trim());
+  const hasBody = Boolean(
+    (Array.isArray(cv.experiences) && cv.experiences.some((e) => e?.role?.trim() || e?.company?.trim())) ||
+      (Array.isArray(cv.education) && cv.education.some((e) => e?.degree?.trim() || e?.institution?.trim())) ||
+      (Array.isArray(cv.skills) && cv.skills.some((s) => Boolean(s?.trim()))) ||
+      (cv.summary && cv.summary.trim().length >= 15)
+  );
+  return hasIdentity && hasBody;
+}
+
+export function hasAnyRegisteredCv(cvs: CvDocument[] | null | undefined): boolean {
+  return Array.isArray(cvs) && cvs.some((cv) => hasSubstantiveRegisteredCv(cv));
+}
+
+function deriveExperienceLevelFromYears(years: number): string {
+  if (years <= 1) return 'Débutant / Junior (0–1 an)';
+  if (years <= 3) return 'Junior (2–3 ans)';
+  if (years <= 6) return 'Confirmé (4–6 ans)';
+  if (years <= 10) return 'Senior (7–10 ans)';
+  return 'Expert / Direction (10+ ans)';
+}
+
+/**
+ * Automatically updates ALL corresponding fields of CandidateProfile from an imported CV
+ * (identity, contacts, location, headline, roles, bio, experience, education, skills,
+ * languages, certifications, and projects) while preserving search preferences not present on a CV.
  */
 export function extractProfileFieldsFromCv(
   cv: CvDocument,
@@ -308,90 +336,173 @@ export function extractProfileFieldsFromCv(
   const detected: string[] = [];
   const next: CandidateProfile = { ...currentProfile };
 
-  if (cv.fullName?.trim() && !next.fullName?.trim()) {
+  if (cv.fullName?.trim()) {
     next.fullName = cv.fullName.trim();
+    detected.push('fullName');
+  }
+
+  if (cv.phone?.trim()) {
+    next.phone = cv.phone.trim();
+    detected.push('phone');
+  }
+
+  if (cv.linkedin?.trim()) {
+    next.linkedin = cv.linkedin.trim();
+    detected.push('linkedin');
+  }
+
+  if (cv.location?.trim()) {
+    const loc = cv.location.trim();
+    const parts = loc
+      .split(/(?:[,/|·]|\s+[-–—]\s+)/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (parts.length >= 2) {
+      next.city = parts[0];
+      next.originCountry = parts[parts.length - 1];
+    } else {
+      next.city = loc;
+      next.originCountry = loc;
+    }
+    detected.push('location');
+  }
+
+  if (cv.summary?.trim()) {
+    next.bio = cv.summary.trim();
+    detected.push('bio');
   }
 
   const latestExpRole = cv.experiences?.[0]?.role?.trim() || '';
   const detectedCurrentTitle = latestExpRole || cv.headline?.trim() || '';
   if (detectedCurrentTitle) {
+    next.currentTitle = detectedCurrentTitle;
     detected.push('currentTitle');
-    if (!next.currentTitle?.trim()) next.currentTitle = detectedCurrentTitle;
   }
 
-  if (cv.headline?.trim()) {
+  const primaryTarget = cv.headline?.trim() || latestExpRole || '';
+  if (primaryTarget) {
+    next.targetRole = primaryTarget;
     detected.push('targetRole');
-    if (!next.targetRole?.trim()) next.targetRole = cv.headline.trim();
+  }
+
+  const derivedRoles = Array.from(
+    new Set(
+      [
+        cv.headline?.trim() || '',
+        ...(Array.isArray(cv.experiences) ? cv.experiences.map((e) => e?.role?.trim() || '') : []),
+      ].filter(Boolean)
+    )
+  ).slice(0, 6);
+  if (derivedRoles.length > 0) {
+    next.targetRoles = derivedRoles;
+    detected.push('targetRoles');
   }
 
   const estYears = estimateYearsFromExperiences(cv);
   if (estYears !== null) {
+    next.yearsExperience = estYears;
+    next.experienceLevel = deriveExperienceLevelFromYears(estYears);
     detected.push('yearsExperience');
-    if (!next.yearsExperience || next.yearsExperience === 0) {
-      next.yearsExperience = estYears;
-    }
   }
 
   if (Array.isArray(cv.experiences) && cv.experiences.length > 0) {
     const expSummary = cv.experiences
-      .map((e) => `${e.role} — ${e.company} (${e.period})`)
+      .map((e) => [e.role, e.company ? `— ${e.company}` : '', e.period ? `(${e.period})` : ''].filter(Boolean).join(' '))
       .filter(Boolean)
       .join('\n');
     if (expSummary) {
+      next.previousExperiencesSummary = expSummary;
       detected.push('previousExperiencesSummary');
-      if (!next.previousExperiencesSummary?.trim()) {
-        next.previousExperiencesSummary = expSummary;
-      }
     }
     const respSummary = cv.experiences
       .flatMap((e) => e.highlights || [])
+      .map((h) => h.trim())
       .filter(Boolean)
-      .slice(0, 6)
+      .slice(0, 8)
       .join(' • ');
     if (respSummary) {
+      next.responsibilities = respSummary;
       detected.push('responsibilities');
-      if (!next.responsibilities?.trim()) {
-        next.responsibilities = respSummary;
-      }
     }
   }
 
-  if (Array.isArray(cv.skills) && cv.skills.length > 0) {
+  const combinedSkills = Array.from(
+    new Set(
+      [
+        ...(Array.isArray(cv.skills) ? cv.skills : []),
+        ...(Array.isArray(cv.softSkills) ? cv.softSkills : []),
+      ]
+        .map((s) => String(s || '').trim())
+        .filter(Boolean)
+    )
+  );
+  if (combinedSkills.length > 0) {
+    next.skills = combinedSkills;
     detected.push('skills');
-    next.skills = Array.from(new Set([...(next.skills || []), ...cv.skills.filter(Boolean)]));
   }
 
   if (Array.isArray(cv.education) && cv.education.length > 0) {
     const topDeg = cv.education[0]?.degree?.trim() || '';
     if (topDeg) {
+      next.highestDegree = topDeg;
+      next.educationLevel = topDeg;
       detected.push('highestDegree');
-      if (!next.highestDegree?.trim()) next.highestDegree = topDeg;
-      if (!next.educationLevel?.trim()) next.educationLevel = topDeg;
     }
-    const insts = cv.education.map((e) => e.institution?.trim()).filter(Boolean);
+    const insts = Array.from(
+      new Set(cv.education.map((e) => e?.institution?.trim() || '').filter(Boolean))
+    );
     if (insts.length > 0) {
+      next.institutions = insts;
       detected.push('institutions');
-      next.institutions = Array.from(new Set([...(next.institutions || []), ...insts]));
     }
   }
 
   if (Array.isArray(cv.languages) && cv.languages.length > 0) {
-    detected.push('languages');
-    next.languages = Array.from(new Set([...(next.languages || []), ...cv.languages.filter(Boolean)]));
-    if (!next.languageProficiencies || next.languageProficiencies.length === 0) {
-      next.languageProficiencies = cv.languages.map((raw) => {
+    const cleanLangs = Array.from(new Set(cv.languages.map((l) => String(l || '').trim()).filter(Boolean)));
+    if (cleanLangs.length > 0) {
+      const profs = cleanLangs.map((raw) => {
         const m = raw.match(/^([^(–-]+?)(?:\s*[(–-]\s*([^)]+)\)?)?$/);
         return {
           language: (m?.[1] || raw).trim(),
           level: (m?.[2] || 'Professionnel').trim(),
         };
       });
+      next.languages = Array.from(new Set(profs.map((p) => p.language).filter(Boolean)));
+      next.languageProficiencies = profs;
+      detected.push('languages');
     }
   }
 
-  if (cv.location?.trim() && !next.originCountry?.trim()) {
-    next.originCountry = cv.location.trim();
+  if (Array.isArray(cv.certifications) && cv.certifications.length > 0) {
+    const certs = Array.from(
+      new Set(
+        cv.certifications
+          .map((c: any) => {
+            if (typeof c === 'string') return c.trim();
+            return [c?.name?.trim(), c?.issuer?.trim() ? `(${c.issuer.trim()})` : '']
+              .filter(Boolean)
+              .join(' ');
+          })
+          .filter(Boolean)
+      )
+    );
+    if (certs.length > 0) {
+      next.certifications = certs;
+      detected.push('certifications');
+    }
+  }
+
+  const projectLines = Array.isArray(cv.projects)
+    ? cv.projects
+        .map((p) => [p?.name?.trim(), p?.description?.trim()].filter(Boolean).join(' : '))
+        .filter(Boolean)
+    : [];
+  const extraTraining = [...projectLines, cv.otherInfo?.trim() || ''].filter(Boolean).join('\n');
+  if (extraTraining) {
+    next.complementaryTraining = extraTraining;
+    detected.push('complementaryTraining');
   }
 
   return { mergedProfile: next, detectedFromCvKeys: detected };
 }
+

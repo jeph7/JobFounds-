@@ -53,7 +53,7 @@ import {
   sanitizeHttpUrl,
 } from './serverSecurity.ts';
 
-const MODEL = 'gemini-3.5-flash';
+const MODEL = 'gemini-4-hydrogen';
 
 export interface DiscoveredCampaignCandidate {
   engineSource: CampaignEngineSource;
@@ -449,33 +449,132 @@ export function scoreOpportunityForCampaign(
   };
 }
 
+export function hasSubstantiveServerCv(cv: any): boolean {
+  if (!cv || typeof cv !== 'object') return false;
+  const fullName = typeof cv.fullName === 'string' ? cv.fullName.trim() : '';
+  const headline = typeof cv.headline === 'string' ? cv.headline.trim() : '';
+  const summary = typeof cv.summary === 'string' ? cv.summary.trim() : '';
+  const experiences = Array.isArray(cv.experiences)
+    ? cv.experiences.filter(
+        (e: any) =>
+          e &&
+          ((typeof e.role === 'string' && e.role.trim().length > 0) ||
+            (typeof e.company === 'string' && e.company.trim().length > 0))
+      )
+    : [];
+  const education = Array.isArray(cv.education)
+    ? cv.education.filter(
+        (e: any) =>
+          e &&
+          ((typeof e.degree === 'string' && e.degree.trim().length > 0) ||
+            (typeof e.institution === 'string' && e.institution.trim().length > 0) ||
+            (typeof e.school === 'string' && e.school.trim().length > 0))
+      )
+    : [];
+  const skills = Array.isArray(cv.skills)
+    ? cv.skills.filter((s: any) => typeof s === 'string' && s.trim().length > 0)
+    : [];
+  const softSkills = Array.isArray(cv.softSkills)
+    ? cv.softSkills.filter((s: any) => typeof s === 'string' && s.trim().length > 0)
+    : [];
+
+  const hasIdentity = Boolean(fullName || headline);
+  const hasContent =
+    experiences.length > 0 ||
+    education.length > 0 ||
+    skills.length > 0 ||
+    softSkills.length > 0 ||
+    summary.length >= 15;
+
+  return hasIdentity && hasContent;
+}
+
+export function findRegisteredUserCv(cvs: any[], preferredCvId?: string): any | null {
+  if (!Array.isArray(cvs) || cvs.length === 0) return null;
+  const substantive = cvs.filter((c) => hasSubstantiveServerCv(c));
+  if (substantive.length === 0) return null;
+  if (preferredCvId) {
+    const exact = substantive.find((c) => c?.id === preferredCvId);
+    if (exact) return exact;
+  }
+  return substantive[0] || null;
+}
+
 export function analyzeCampaignSearchProfile(
   campaign: Partial<CampaignRecord>,
-  profile?: Record<string, any>
+  profile?: Record<string, any>,
+  registeredCv?: Record<string, any> | null
 ): CampaignSearchProfile {
   const ROLE_EQUIVALENTS: Array<[RegExp, string[]]> = [
+    // Healthcare & Medical
+    [/infirmier|infirmiere|nurse|soignant/i, ['Registered Nurse', 'Clinical Nurse', 'Nurse Practitioner', 'Medical Assistant']],
+    [/medecin|docteur|physician|doctor/i, ['Physician', 'Medical Doctor', 'Clinician', 'Primary Care Provider']],
+    [/pharmacien|pharmacist|pharma/i, ['Pharmacist', 'Clinical Pharmacist', 'Pharmacy Specialist']],
+    [/biologiste|laboratoire|laboratory/i, ['Laboratory Scientist', 'Biologist', 'Lab Technician', 'Clinical Analyst']],
+    [/sante\s+publique|public\s+health/i, ['Public Health Specialist', 'Health Program Officer', 'Epidemiologist']],
+    // Agriculture, Agronomy & Environment
+    [/agronom|ingenieur\s+agronome|agricult|agricole/i, ['Agronomist', 'Agricultural Engineer', 'Agriculture Specialist', 'Field Operations Officer']],
+    [/agroalimentaire|food\s+science|qualite\s+alimentaire/i, ['Food Scientist', 'Quality Assurance Specialist', 'Food Production Engineer']],
+    [/environnement|ecologue|forestier/i, ['Environmental Engineer', 'Sustainability Specialist', 'Environmental Scientist']],
+    // Civil Engineering, Construction & Architecture
+    [/ingenieur\s+civil|genie\s+civil|civil\s+engineer/i, ['Civil Engineer', 'Structural Engineer', 'Construction Engineer', 'Site Engineer']],
+    [/conducteur\s+de\s+travaux|chef\s+de\s+chantier|btp|construction/i, ['Construction Project Manager', 'Site Supervisor', 'Civil Works Inspector']],
+    [/architecte|urbaniste/i, ['Architect', 'Urban Planner', 'Project Architect']],
+    [/geometre|topographe/i, ['Land Surveyor', 'Geomatics Engineer', 'Civil Inspector']],
+    // Education, Teaching & Research
+    [/professeur|enseignant|instituteur|teacher|educateur/i, ['Teacher', 'Educator', 'Instructor', 'Professor', 'Faculty']],
+    [/formateur|pedagog|directeur\s+ecole/i, ['Trainer', 'Instructional Designer', 'School Principal', 'Education Coordinator']],
+    [/chercheur|researcher/i, ['Researcher', 'Research Analyst', 'Policy Researcher']],
+    // NGO, Humanitarian & International Organizations
+    [/ong|ngo|humanitaire|organisation|developpement\s+international/i, ['Program Officer', 'Program Coordinator', 'Field Coordinator', 'NGO Project Manager']],
+    [/suivi\s+et\s+evaluation|m&e|monitoring/i, ['Monitoring and Evaluation Officer', 'Impact Analyst', 'Program Analyst']],
+    // Legal, Finance, HR, Logistics, Hospitality & Industry
+    [/juriste|avocat|droit|legal|counsel/i, ['Legal Counsel', 'Attorney', 'Compliance Officer', 'Legal Advisor']],
+    [/cuisinier|chef\s+de\s+cuisine|culinary/i, ['Chef', 'Head Chef', 'Culinary Manager', 'Food Service Manager']],
+    [/hotel|receptionniste|hospitality/i, ['Hotel Manager', 'Front Desk Manager', 'Hospitality Operations']],
+    [/mecanique|electrique|electrotechnique|maintenance/i, ['Mechanical Engineer', 'Electrical Engineer', 'Maintenance Technician', 'Facilities Engineer']],
+    [/energie|energy|renouvelable/i, ['Energy Engineer', 'Renewable Energy Specialist', 'Project Engineer']],
+    [/comptable|financier|financial\s+analyst|finance/i, ['Financial Analyst', 'Accountant', 'Finance Manager', 'Controller']],
+    [/ressources\s+humaines|\brh\b|recruteur|hr\s+manager/i, ['HR Manager', 'Talent Acquisition Specialist', 'People Operations']],
+    [/logistique|supply\s+chain/i, ['Supply Chain Manager', 'Logistics Coordinator', 'Operations Manager']],
+    [/commercial|business\s+developer|account\s+executive|sales/i, ['Account Executive', 'Business Development Manager', 'Sales Manager']],
+    [/marketing|growth|communication/i, ['Marketing Manager', 'Communications Specialist', 'Digital Marketing Specialist']],
+    [/chef\s+de\s+projet|project\s+manager/i, ['Project Manager', 'Program Manager', 'Operations Coordinator']],
+    [/administratif|assistant\s+de\s+direction|secretaire/i, ['Administrative Coordinator', 'Operations Assistant', 'Office Manager']],
+    // Technology & Data
     [/developpeur\s+full\s*stack|full\s*stack\s+developer/i, ['Full Stack Developer', 'Software Engineer', 'Développeur Full Stack']],
-    [/developpeur\s+front\s*end|frontend|front-end/i, ['Frontend Engineer', 'Frontend Developer', 'React Developer']],
-    [/developpeur\s+back\s*end|backend|back-end/i, ['Backend Engineer', 'Backend Developer', 'Node.js Developer']],
+    [/developpeur\s+front\s*end|frontend|front-end/i, ['Frontend Engineer', 'Frontend Developer']],
+    [/developpeur\s+back\s*end|backend|back-end/i, ['Backend Engineer', 'Backend Developer']],
     [/ingenieur\s+logiciel|software\s+engineer/i, ['Software Engineer', 'Software Developer', 'Ingénieur Logiciel']],
     [/data\s+scientist|scientifique\s+de\s+donnees/i, ['Data Scientist', 'Machine Learning Engineer', 'Applied Scientist']],
     [/data\s+analyst|analyste\s+de\s+donnees/i, ['Data Analyst', 'Business Intelligence Analyst', 'Analytics Engineer']],
     [/data\s+engineer|ingenieur\s+data/i, ['Data Engineer', 'Analytics Engineer', 'Data Platform Engineer']],
     [/devops|sre|site\s+reliability/i, ['DevOps Engineer', 'Site Reliability Engineer', 'Cloud Infrastructure Engineer']],
     [/cyber|securite\s+informatique|security\s+engineer/i, ['Security Engineer', 'Cybersecurity Analyst', 'Cloud Security Engineer']],
-    [/chef\s+de\s+projet|project\s+manager/i, ['Project Manager', 'Technical Project Manager', 'Delivery Manager']],
     [/product\s+manager|chef\s+de\s+produit/i, ['Product Manager', 'Product Owner', 'Senior Product Manager']],
     [/ux|ui|product\s+designer|designer/i, ['Product Designer', 'UX/UI Designer', 'Senior Product Designer']],
-    [/marketing|growth/i, ['Marketing Manager', 'Digital Marketing Specialist', 'Growth Marketer']],
-    [/commercial|business\s+developer|account\s+executive|sales/i, ['Account Executive', 'Business Development Manager', 'Sales Manager']],
-    [/comptable|financier|financial\s+analyst|finance/i, ['Financial Analyst', 'Accountant', 'Finance Manager']],
-    [/ressources\s+humaines|rh|recruteur|hr\s+manager/i, ['HR Manager', 'Talent Acquisition Specialist', 'People Operations']],
-    [/infirmier|nurse|soignant|medecin/i, ['Registered Nurse', 'Clinical Nurse', 'Healthcare Specialist']],
-    [/logistique|supply\s+chain/i, ['Supply Chain Manager', 'Logistics Coordinator', 'Operations Manager']],
   ];
 
+  const cvRoles: string[] = [];
+  if (registeredCv && typeof registeredCv === 'object') {
+    if (typeof registeredCv.headline === 'string' && registeredCv.headline.trim()) {
+      cvRoles.push(registeredCv.headline.trim());
+    }
+    if (Array.isArray(registeredCv.experiences)) {
+      for (const exp of registeredCv.experiences.slice(0, 4)) {
+        if (exp && typeof exp.role === 'string' && exp.role.trim()) {
+          cvRoles.push(exp.role.trim());
+        }
+      }
+    }
+  }
+
   const primaryRoles = Array.from(
-    new Set([...(campaign.jobTitles || []), ...(campaign.professions || [])].map((r) => clampStr(r, 100)).filter(Boolean))
+    new Set(
+      [...(campaign.jobTitles || []), ...(campaign.professions || []), ...cvRoles]
+        .map((r) => clampStr(r, 100))
+        .filter(Boolean)
+    )
   ).slice(0, 12);
 
   const expandedSet = new Set<string>(primaryRoles);
@@ -490,22 +589,51 @@ export function analyzeCampaignSearchProfile(
     }
   }
 
+  const cvSkills = registeredCv && typeof registeredCv === 'object'
+    ? [
+        ...(Array.isArray(registeredCv.skills) ? registeredCv.skills : []),
+        ...(Array.isArray(registeredCv.softSkills) ? registeredCv.softSkills : []),
+      ]
+    : [];
+
   const coreSkills = Array.from(
     new Set(
       [
         ...(campaign.skills || []),
         ...(Array.isArray(profile?.skills) ? profile.skills : []),
+        ...cvSkills,
       ]
         .map((s) => clampStr(String(s || ''), 60))
         .filter(Boolean)
     )
   ).slice(0, 20);
 
+  const cvDegrees =
+    registeredCv && Array.isArray(registeredCv.education)
+      ? registeredCv.education
+          .map((e: any) => (e && typeof e.degree === 'string' ? e.degree.trim() : ''))
+          .filter(Boolean)
+      : [];
+  const cvCertifications =
+    registeredCv && Array.isArray(registeredCv.certifications)
+      ? registeredCv.certifications
+          .map((c: any) =>
+            typeof c === 'string'
+              ? c.trim()
+              : typeof c?.name === 'string'
+                ? c.name.trim()
+                : ''
+          )
+          .filter(Boolean)
+      : [];
+
   const qualificationKeywords = Array.from(
     new Set(
       [
         campaign.educationLevel || '',
         ...(campaign.certifications || []),
+        ...cvDegrees,
+        ...cvCertifications,
         campaign.experienceLevel || '',
       ]
         .map((q) => clampStr(q, 80))
@@ -1042,9 +1170,34 @@ async function runEngineBHiddenDiscovery(params: {
   // B2. Live refresh of up to 2 targeted / sector-matched monitored companies with official career URLs
   if (isSourceEnabled('hidden_career_crawler')) {
     const targetCompKeys = new Set(params.campaign.targetCompanies.map(normalizeCanonicalName).filter(Boolean));
-    const sectorWords = params.campaign.sectors
-      .flatMap((s) => stripAccents(s).split(/[^a-z0-9]+/))
-      .filter((w) => w.length >= 3);
+    const sectorSynonymMap: Record<string, string[]> = {
+      sante: ['health', 'medical', 'biotech', 'care'],
+      medical: ['health', 'medical', 'biotech'],
+      agriculture: ['agriculture', 'food', 'agro'],
+      agroalimentaire: ['agriculture', 'food'],
+      civil: ['civil', 'construction', 'engineering'],
+      btp: ['civil', 'construction', 'engineering'],
+      education: ['education', 'teaching', 'edtech'],
+      enseignement: ['education', 'teaching', 'edtech'],
+      ong: ['ngo', 'humanitarian', 'international', 'nonprofit'],
+      organisations: ['ngo', 'humanitarian', 'international'],
+      hotellerie: ['hospitality', 'services', 'travel'],
+      restauration: ['hospitality', 'services', 'food'],
+      droit: ['legal', 'ngo', 'consulting'],
+      juridique: ['legal', 'consulting'],
+      industrie: ['manufacturing', 'engineering', 'civil'],
+      energie: ['energy', 'environment', 'cleantech'],
+      environnement: ['energy', 'environment', 'agriculture'],
+      informatique: ['technology', 'saas', 'cloud', 'cybersecurity', 'artificial'],
+    };
+    const sectorWords = Array.from(
+      new Set(
+        params.campaign.sectors
+          .flatMap((s) => stripAccents(s).split(/[^a-z0-9]+/))
+          .filter((w) => w.length >= 3)
+          .flatMap((w) => [w, ...(sectorSynonymMap[w] || [])])
+      )
+    );
 
     const maxLiveProbes = activeCareerJobs.length < 150 ? 10 : 4;
     const candidatesToProbe = companies
@@ -1139,13 +1292,14 @@ async function runEngineBHiddenDiscovery(params: {
       const startedAt = Date.now();
       const rolesStr =
         [...params.campaign.jobTitles, ...params.campaign.professions].slice(0, 4).join(', ') ||
-        'Software Engineer, Product Manager, Data Analyst';
+        params.campaign.sectors.slice(0, 3).join(', ') ||
+        'Project Manager, Operations Coordinator, Specialist';
       const countriesStr = params.campaign.countries.slice(0, 4).join(', ') || 'International / Remote';
       const sectorsStr = params.campaign.sectors.slice(0, 4).join(', ') || 'All sectors';
       const excludedStr = params.campaign.excludedCompanies.slice(0, 10).join(', ') || 'None';
 
       const prompt = `You are the JOBFOUNDS Hidden Job Discovery Engine.
-Use Google Search to find 5 to 8 REAL, CURRENTLY OPEN job postings published directly on official company career pages or public ATS boards (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Recruitee, Workable, or company /careers pages) that are NOT generic spam aggregators.
+Use Google Search to find 5 to 8 REAL, CURRENTLY OPEN job postings published directly on official employer career pages, institutional portals (hospitals, universities, NGOs, engineering firms, agricultural groups, public agencies), or public ATS boards (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Recruitee, Workable) that are NOT generic spam aggregators.
 Target Roles: ${rolesStr}
 Target Countries/Locations: ${countriesStr}
 Target Sectors: ${sectorsStr}
@@ -1318,6 +1472,14 @@ export async function runDualEngineCampaignCycle(params: {
     );
   }
 
+  const workspace = getUserWorkspaceData(params.authUser.uid);
+  const profile = workspace?.profile || {};
+  const userCvs = Array.isArray(workspace?.cvs) ? workspace.cvs : [];
+  const selectedCv = findRegisteredUserCv(userCvs, campaign.cvVersionId);
+  if (!selectedCv) {
+    throw new Error('CV_REQUIRED');
+  }
+
   const run = createCampaignRun({
     campaignId: campaign.id,
     userId: params.authUser.uid,
@@ -1325,13 +1487,19 @@ export async function runDualEngineCampaignCycle(params: {
   });
 
   const isExcluded = buildExcludedCompanyMatcher(params.authUser.uid, campaign.excludedCompanies);
-  const workspace = getUserWorkspaceData(params.authUser.uid);
-  const profile = workspace?.profile || {};
 
-  // Silent background profile analysis (never exposed as chatbot)
-  const analyzedProfile = analyzeCampaignSearchProfile(campaign, profile);
+  // Silent background profile analysis enriched with the candidate's registered CV
+  const analyzedProfile = analyzeCampaignSearchProfile(campaign, profile, selectedCv);
   const campaignWithProfile: CampaignRecord = {
     ...campaign,
+    jobTitles:
+      campaign.jobTitles && campaign.jobTitles.length > 0
+        ? campaign.jobTitles
+        : analyzedProfile.primaryRoles,
+    skills:
+      campaign.skills && campaign.skills.length > 0
+        ? campaign.skills
+        : analyzedProfile.coreSkills,
     searchProfile: analyzedProfile,
   };
 
@@ -1345,11 +1513,6 @@ export async function runDualEngineCampaignCycle(params: {
     metadata: { runId: run.id, trigger },
   });
 
-  const userCvs = Array.isArray(workspace?.cvs) ? workspace.cvs : [];
-  const selectedCv =
-    (campaign.cvVersionId ? userCvs.find((c: any) => c?.id === campaign.cvVersionId) : null) ||
-    userCvs[0] ||
-    null;
   const candidateName = clampStr(
     selectedCv?.fullName || profile.fullName || params.authUser.email || 'Candidat JOBFOUNDS',
     120

@@ -14,7 +14,18 @@ import {
   recordSourceCall,
 } from './serverEngineDb.ts';
 import { verifyCorporateDomainMx } from './serverWorkerEngine.ts';
+import { getDeployVaultEnvValue } from './serverDeployEngine.ts';
 import { clampStr, isSafePublicHttpUrl, sanitizeHttpUrl } from './serverSecurity.ts';
+
+function readAppEnv(key: string): string {
+  const direct = (process.env[key] || '').trim();
+  if (direct) return direct;
+  try {
+    return (getDeployVaultEnvValue(key) || '').trim();
+  } catch {
+    return '';
+  }
+}
 
 function isPlausibleFromEmail(value: string): boolean {
   if (!value) return false;
@@ -24,9 +35,9 @@ function isPlausibleFromEmail(value: string): boolean {
 }
 
 export function getResendFromEmail(): string {
-  const primary = process.env.RESEND_FROM_EMAIL?.trim() || '';
+  const primary = readAppEnv('RESEND_FROM_EMAIL');
   if (isPlausibleFromEmail(primary)) return primary;
-  const fallback = process.env.NOTIFICATION_FROM_EMAIL?.trim() || '';
+  const fallback = readAppEnv('NOTIFICATION_FROM_EMAIL');
   if (isPlausibleFromEmail(fallback)) return fallback;
   return '';
 }
@@ -44,7 +55,7 @@ export interface ResendDomainDiagnostics {
 }
 
 export async function verifyResendDomainStatus(): Promise<ResendDomainDiagnostics> {
-  const apiKey = process.env.RESEND_API_KEY?.trim() || '';
+  const apiKey = readAppEnv('RESEND_API_KEY');
   const fromEmail = getResendFromEmail();
   const angleMatch = fromEmail.match(/<([^>]+)>/);
   const cleanAddr = (angleMatch ? angleMatch[1] : fromEmail).trim().toLowerCase();
@@ -664,7 +675,7 @@ export async function submitRealApplication(
       };
     }
 
-    const apiKey = process.env.RESEND_API_KEY?.trim();
+    const apiKey = readAppEnv('RESEND_API_KEY');
     const fromEmail = getResendFromEmail();
     if (!apiKey || !fromEmail) {
       const failedSub = createApplicationSubmission({

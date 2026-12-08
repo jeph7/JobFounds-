@@ -3,7 +3,7 @@ import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { clampStr, verifyFirebaseIdToken } from './serverSecurity.ts';
 
-const LIVE_VOICE_MODEL = 'gemini-3.8-live';
+const LIVE_VOICE_MODEL = 'gemini-4-live';
 const ALLOWED_VOICES = new Set(['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir']);
 const MAX_SESSION_MS = 10 * 60_000; // 10 minutes max per live coaching session
 const MAX_CONCURRENT_SESSIONS = 16;
@@ -158,7 +158,14 @@ export function attachLiveVoiceBridge(
             ? String(payload.voiceName)
             : 'Zephyr';
 
-          const ai = getAiClient();
+          const liveApiKey = (process.env.GEMINI_API_KEY || '').trim();
+          const ai = liveApiKey
+            ? new GoogleGenAI({
+                apiKey: liveApiKey,
+                apiVersion: 'v1beta',
+                httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+              })
+            : getAiClient();
           const session = await ai.live.connect({
             model: LIVE_VOICE_MODEL,
             config: {

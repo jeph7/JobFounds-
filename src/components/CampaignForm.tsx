@@ -169,23 +169,23 @@ const LANGUAGE_CHOICES = [
   'Mandarin',
 ];
 
-const SECTOR_CHOICES = [
-  'Technology & SaaS',
-  'FinTech & Banking',
-  'Artificial Intelligence & Data',
-  'Cloud & DevOps',
-  'Cybersecurity',
-  'E-Commerce & Retail',
-  'Healthcare & Biotech',
-  'Consulting & Professional Services',
-  'Logistics & Supply Chain',
-  'Energy & CleanTech',
-  'Manufacturing & Engineering',
-  'Education & EdTech',
-  'Media & Creative Tech',
-  'Hospitality & Travel',
-  'Telecommunications',
-  'Humanitarian & NGO',
+const SECTOR_CHOICES: Array<{ value: string; labelFr: string; labelEn: string }> = [
+  { value: 'Healthcare & Medical', labelFr: 'Santé & Médical', labelEn: 'Healthcare & Medical' },
+  { value: 'Agriculture & Food', labelFr: 'Agriculture & Agroalimentaire', labelEn: 'Agriculture & Food' },
+  { value: 'Civil Engineering & Construction', labelFr: 'Génie civil & BTP', labelEn: 'Civil Engineering & Construction' },
+  { value: 'Education & Teaching', labelFr: 'Éducation & Enseignement', labelEn: 'Education & Teaching' },
+  { value: 'NGO & International Organizations', labelFr: 'ONG & Organisations', labelEn: 'NGO & Organizations' },
+  { value: 'Finance & Accounting', labelFr: 'Finance & Comptabilité', labelEn: 'Finance & Accounting' },
+  { value: 'Legal & Law', labelFr: 'Droit & Juridique', labelEn: 'Legal & Law' },
+  { value: 'Logistics & Supply Chain', labelFr: 'Logistique & Transport', labelEn: 'Logistics & Supply Chain' },
+  { value: 'Hospitality & Services', labelFr: 'Hôtellerie & Restauration', labelEn: 'Hospitality & Services' },
+  { value: 'Manufacturing & Engineering', labelFr: 'Industrie & Ingénierie', labelEn: 'Manufacturing & Engineering' },
+  { value: 'Sales & Retail', labelFr: 'Commerce & Vente', labelEn: 'Sales & Retail' },
+  { value: 'Energy & Environment', labelFr: 'Énergie & Environnement', labelEn: 'Energy & Environment' },
+  { value: 'Public Administration', labelFr: 'Administration & Public', labelEn: 'Public Administration' },
+  { value: 'Human Resources', labelFr: 'Ressources humaines', labelEn: 'Human Resources' },
+  { value: 'Media & Communication', labelFr: 'Communication & Médias', labelEn: 'Media & Communication' },
+  { value: 'Technology & IT', labelFr: 'Informatique & Tech', labelEn: 'Technology & IT' },
 ];
 
 const CURRENCY_OPTIONS = ['EUR', 'USD', 'CAD', 'GBP', 'CHF'];
@@ -209,6 +209,7 @@ interface FormState {
   languages: string[];
   customLanguageDraft: string;
   sectors: string[];
+  customSectorDraft: string;
   countries: string[];
   countryDraft: string;
   cities: string[];
@@ -255,6 +256,7 @@ type ScalarFieldKey =
   | 'educationLevel'
   | 'certificationDraft'
   | 'customLanguageDraft'
+  | 'customSectorDraft'
   | 'countryDraft'
   | 'cityDraft'
   | 'mobility'
@@ -413,6 +415,7 @@ function createInitialFormState(
     sectors: editingCampaign
       ? dedupeStrings(editingCampaign.sectors || [])
       : dedupeStrings(profile.targetSectors || []),
+    customSectorDraft: '',
     countries: editingCampaign
       ? dedupeStrings(editingCampaign.countries || [])
       : dedupeStrings(profile.preferredCountries || []),
@@ -639,6 +642,7 @@ export function CampaignForm({
         ...splitTokens(state.certificationDraft),
       ]),
       languages: dedupeStrings([...state.languages, ...splitTokens(state.customLanguageDraft)]),
+      sectors: dedupeStrings([...state.sectors, ...splitTokens(state.customSectorDraft)]),
       countries: dedupeStrings([...state.countries, ...splitTokens(state.countryDraft)]),
       cities: dedupeStrings([...state.cities, ...splitTokens(state.cityDraft)]),
       targetCompanies: dedupeStrings([
@@ -686,6 +690,14 @@ export function CampaignForm({
           field: 'languages',
           raw: state.customLanguageDraft,
           draftField: 'customLanguageDraft',
+        });
+      }
+      if (state.customSectorDraft.trim()) {
+        dispatch({
+          type: 'ADD_LIST_ITEMS',
+          field: 'sectors',
+          raw: state.customSectorDraft,
+          draftField: 'customSectorDraft',
         });
       }
     } else if (stepIdx === 2) {
@@ -889,7 +901,7 @@ export function CampaignForm({
       availability: state.availability,
       workAuthorization: state.workAuthorization,
       visaSponsorshipRequired: state.visaSponsorshipRequired,
-      sectors: state.sectors,
+      sectors: effectiveLists.sectors,
       targetCompanies: effectiveLists.targetCompanies,
       excludedCompanies: effectiveLists.excludedCompanies,
       cvVersionId: selectedCv?.id || state.cvVersionId || '',
@@ -929,7 +941,7 @@ export function CampaignForm({
       availability: state.availability || profile.availability,
       workAuthorization: state.workAuthorization,
       visaSponsorshipRequired: state.visaSponsorshipRequired,
-      targetSectors: state.sectors.length > 0 ? state.sectors : profile.targetSectors,
+      targetSectors: effectiveLists.sectors.length > 0 ? effectiveLists.sectors : profile.targetSectors,
       onboardingCompletedAt: profile.onboardingCompletedAt || new Date().toISOString(),
     };
 
@@ -1063,7 +1075,7 @@ export function CampaignForm({
                     type="text"
                     value={state.name}
                     onChange={(e) => dispatch({ type: 'SET_FIELD', field: 'name', value: e.target.value })}
-                    placeholder={isFr ? 'Ex. Développeur Full-Stack — France / Télétravail' : 'e.g. Full-Stack Engineer — Remote'}
+                    placeholder={isFr ? 'Ex. Recherche poste — Canada / France' : 'e.g. Target Role — Canada / Europe'}
                     className={`${inputBase} ${state.errors.name ? 'border-rose-400' : 'border-jf-border'}`}
                   />
                   {state.errors.name && <p className="text-[11px] text-rose-600">{state.errors.name}</p>}
@@ -1119,8 +1131,8 @@ export function CampaignForm({
                     }}
                     placeholder={
                       isFr
-                        ? 'Ex. Développeur Full-Stack, Ingénieur Frontend React… (Entrée pour ajouter)'
-                        : 'e.g. Full-Stack Engineer, React Developer… (Press Enter to add)'
+                        ? 'Saisir un ou plusieurs postes… (Entrée pour ajouter)'
+                        : 'Enter one or more job titles… (Press Enter to add)'
                     }
                     className={`flex-1 ${inputBase} ${state.errors.targetRoles ? 'border-rose-400' : 'border-jf-border'}`}
                   />
@@ -1218,7 +1230,7 @@ export function CampaignForm({
                     onChange={(e) =>
                       dispatch({ type: 'SET_FIELD', field: 'professionsText', value: e.target.value })
                     }
-                    placeholder={isFr ? 'Ex. Ingénierie logicielle, Finance…' : 'e.g. Software Engineering, Finance…'}
+                    placeholder={isFr ? 'Votre métier ou spécialité…' : 'Your profession or specialty…'}
                     className={`${inputBase} border-jf-border`}
                   />
                 </label>
@@ -1253,8 +1265,8 @@ export function CampaignForm({
                     }}
                     placeholder={
                       isFr
-                        ? 'Ex. TypeScript, React, Node.js, SQL, Gestion de projet… (séparées par virgules)'
-                        : 'e.g. TypeScript, React, Node.js, SQL, Project Management…'
+                        ? 'Saisir vos compétences clés… (séparées par virgules)'
+                        : 'Enter your key skills… (comma-separated)'
                     }
                     className={`flex-1 ${inputBase} ${state.errors.skills ? 'border-rose-400' : 'border-jf-border'}`}
                   />
@@ -1340,7 +1352,7 @@ export function CampaignForm({
                           });
                         }
                       }}
-                      placeholder={isFr ? 'Ex. AWS, PMP, TOEIC…' : 'e.g. AWS, PMP, CISSP…'}
+                      placeholder={isFr ? 'Ajouter une certification ou licence…' : 'Add a certification or license…'}
                       className={`flex-1 ${inputBase} border-jf-border`}
                     />
                     <button
@@ -1470,13 +1482,15 @@ export function CampaignForm({
                 </span>
                 <div className="flex flex-wrap gap-1.5">
                   {SECTOR_CHOICES.map((sector) => {
-                    const active = state.sectors.includes(sector);
+                    const active = state.sectors.some(
+                      (s) => s.toLowerCase() === sector.value.toLowerCase()
+                    );
                     return (
                       <button
-                        key={sector}
+                        key={sector.value}
                         type="button"
                         onClick={() =>
-                          dispatch({ type: 'TOGGLE_LIST_ITEM', field: 'sectors', value: sector })
+                          dispatch({ type: 'TOGGLE_LIST_ITEM', field: 'sectors', value: sector.value })
                         }
                         className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
                           active
@@ -1484,10 +1498,62 @@ export function CampaignForm({
                             : 'bg-white text-slate-600 border-jf-border hover:border-jf-blue hover:bg-jf-soft/40'
                         }`}
                       >
-                        {sector}
+                        {isFr ? sector.labelFr : sector.labelEn}
                       </button>
                     );
                   })}
+                  {state.sectors
+                    .filter((s) => !SECTOR_CHOICES.some((c) => c.value.toLowerCase() === s.toLowerCase()))
+                    .map((custom) => (
+                      <button
+                        key={custom}
+                        type="button"
+                        onClick={() =>
+                          dispatch({ type: 'REMOVE_LIST_ITEM', field: 'sectors', value: custom })
+                        }
+                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-jf-blue text-white border border-jf-blue cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <span>{custom}</span>
+                        <X className="w-3 h-3" />
+                      </button>
+                    ))}
+                </div>
+                <div className="flex gap-2 max-w-sm">
+                  <input
+                    type="text"
+                    value={state.customSectorDraft}
+                    onChange={(e) =>
+                      dispatch({ type: 'SET_FIELD', field: 'customSectorDraft', value: e.target.value })
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ',') {
+                        e.preventDefault();
+                        dispatch({
+                          type: 'ADD_LIST_ITEMS',
+                          field: 'sectors',
+                          raw: state.customSectorDraft,
+                          draftField: 'customSectorDraft',
+                        });
+                      }
+                    }}
+                    placeholder={isFr ? 'Ajouter un autre secteur…' : 'Add another sector…'}
+                    className="flex-1 px-3 py-2 text-xs border border-jf-border rounded-xl bg-white focus:outline-none focus:border-jf-blue"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      dispatch({
+                        type: 'ADD_LIST_ITEMS',
+                        field: 'sectors',
+                        raw: state.customSectorDraft,
+                        draftField: 'customSectorDraft',
+                      })
+                    }
+                    className="px-3 py-2 text-xs font-semibold text-jf-navy bg-jf-ice border border-jf-border hover:bg-jf-soft rounded-xl inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{isFr ? 'Ajouter' : 'Add'}</span>
+                  </button>
                 </div>
               </div>
             </div>

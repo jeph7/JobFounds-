@@ -4,14 +4,10 @@ import {
   ArrowDownUp,
   ArrowLeft,
   Check,
-  CheckCircle2,
   ChevronDown,
-  Copy,
   CopyPlus,
-  Crown,
   Download,
   FileCheck2,
-  FilePlus2,
   FileText,
   FileUp,
   LayoutGrid,
@@ -21,11 +17,8 @@ import {
   Plus,
   Search,
   ShieldCheck,
-  Sparkles,
-  Target,
   Trash2,
   UploadCloud,
-  Wand2,
 } from 'lucide-react';
 import {
   CvApplicationStatus,
@@ -42,22 +35,20 @@ import {
 import {
   BillingEntitlements,
   CvExtractionReportClient,
-  CvOfferMatchResult,
-  analyzeCvOfferMatch,
   importCvFile,
-  optimizeCv,
 } from '../utils/api';
 import { exportCvAsPdf, exportCvAsWord } from '../utils/exportCv';
 import {
   CV_ACCENT_PALETTE,
   CV_FONT_OPTIONS,
   CV_LAYOUT_OPTIONS,
+  CV_TEMPLATES,
   CvTemplateDefinition,
   resolveCvTemplate,
 } from '../data/cvTemplates';
+import { hasSubstantiveRegisteredCv } from '../utils/profileCompleteness';
 import { CvDocumentRenderer } from './CvDocumentRenderer';
 import { CvTemplateGallery } from './CvTemplateGallery';
-import { CvGuidedWizard } from './CvGuidedWizard';
 
 interface CvBuilderProps {
   lang: Lang;
@@ -71,9 +62,9 @@ interface CvBuilderProps {
   onCvImported?: (cv: CvDocument) => void;
 }
 
-type CvWorkspaceView = 'library' | 'editor' | 'templates' | 'import' | 'guided' | 'optimize';
+type CvWorkspaceView = 'library' | 'editor' | 'templates' | 'import';
 
-const ACCEPTED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.txt'];
+const ACCEPTED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.txt', '.png', '.jpg', '.jpeg', '.webp'];
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
 
 const CV_STATUS_META: Array<{
@@ -88,17 +79,6 @@ const CV_STATUS_META: Array<{
   { id: 'offer', labelFr: 'Offre', labelEn: 'Offer', dotClass: 'bg-[#16A34A]' },
   { id: 'rejected', labelFr: 'Refusée', labelEn: 'Rejected', dotClass: 'bg-[#E11D48]' },
 ];
-
-function isCvGenerated(cv: CvDocument): boolean {
-  return Boolean(
-    cv.fullName?.trim() ||
-      cv.headline?.trim() ||
-      cv.summary?.trim() ||
-      (cv.experiences && cv.experiences.length > 0) ||
-      (cv.education && cv.education.length > 0) ||
-      (cv.skills && cv.skills.length > 0)
-  );
-}
 
 function formatCvCardDate(iso?: string): string {
   if (!iso) return '';
@@ -118,17 +98,20 @@ export function CvBuilder({
   activeVersionId,
   onSelectVersion,
   onUpdateVersions,
-  targetJobPrefill,
   entitlements,
   onUpgradePlan,
   onCvImported,
 }: CvBuilderProps) {
   const isFr = lang === 'fr';
-  const currentCv = versions.find((v) => v.id === activeVersionId) ?? versions[0];
-  const canOptimize = entitlements ? entitlements.canOptimizeCv : false;
-  const canCreateCoverLetter = entitlements ? entitlements.canGenerateCoverLetters : false;
+  const realVersions = useMemo(
+    () => versions.filter((v) => hasSubstantiveRegisteredCv(v)),
+    [versions]
+  );
+  const hasRealCv = realVersions.length > 0;
+  const currentCv = realVersions.find((v) => v.id === activeVersionId) ?? realVersions[0] ?? null;
+  const canUseProTemplates = entitlements ? entitlements.canUseProCvTemplates : false;
 
-  const [view, setView] = useState<CvWorkspaceView>(() => (targetJobPrefill ? 'optimize' : 'library'));
+  const [view, setView] = useState<CvWorkspaceView>(() => (hasRealCv ? 'editor' : 'import'));
   const [statusFilter, setStatusFilter] = useState<'all' | CvApplicationStatus>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOrder, setSortOrder] = useState<'newest' | 'oldest'>('newest');
@@ -138,28 +121,19 @@ export function CvBuilder({
   const [uploading, setUploading] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
   const [extractionReport, setExtractionReport] = useState<CvExtractionReportClient | null>(null);
-
-  const [targetJobText, setTargetJobText] = useState('');
-  const [offerMatch, setOfferMatch] = useState<CvOfferMatchResult | null>(null);
-  const [aiLoading, setAiLoading] = useState<string | null>(null);
-  const [aiError, setAiError] = useState<string | null>(null);
-  const [changeLog, setChangeLog] = useState<string[]>([]);
-  const [honestGaps, setHonestGaps] = useState<string[]>([]);
-  const [coverLetter, setCoverLetter] = useState<{ subject: string; letter: string } | null>(null);
-  const [copiedCover, setCopiedCover] = useState(false);
   const [exportingWord, setExportingWord] = useState(false);
   const [styleBarOpen, setStyleBarOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Enforce mandatory import gate: if no real CV is registered, lock to import view
   useEffect(() => {
-    if (targetJobPrefill) {
-      setTargetJobText(
-        `${targetJobPrefill.title} — ${targetJobPrefill.company} (${targetJobPrefill.city}, ${targetJobPrefill.country})\nSkills: ${targetJobPrefill.skills.join(', ')}\n${targetJobPrefill.description}`
-      );
-      setView('optimize');
+    if (!hasRealCv && view !== 'import') {
+      setView('import');
+    } else if (hasRealCv && currentCv && activeVersionId !== currentCv.id) {
+      onSelectVersion(currentCv.id);
     }
-  }, [targetJobPrefill]);
+  }, [hasRealCv, view, currentCv, activeVersionId, onSelectVersion]);
 
   useEffect(() => {
     if (!openStatusMenuId) return;
@@ -170,23 +144,23 @@ export function CvBuilder({
 
   const statusCounts = useMemo(() => {
     const counts: Record<'all' | CvApplicationStatus, number> = {
-      all: versions.length,
+      all: realVersions.length,
       draft: 0,
       sent: 0,
       interview: 0,
       offer: 0,
       rejected: 0,
     };
-    for (const v of versions) {
+    for (const v of realVersions) {
       const st: CvApplicationStatus = v.applicationStatus || 'draft';
       counts[st] = (counts[st] || 0) + 1;
     }
     return counts;
-  }, [versions]);
+  }, [realVersions]);
 
   const filteredVersions = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const list = versions.filter((v) => {
+    const list = realVersions.filter((v) => {
       const st: CvApplicationStatus = v.applicationStatus || 'draft';
       if (statusFilter !== 'all' && st !== statusFilter) return false;
       if (!q) return true;
@@ -210,18 +184,38 @@ export function CvBuilder({
       }
       return sortOrder === 'newest' ? b.id.localeCompare(a.id) : a.id.localeCompare(b.id);
     });
-  }, [versions, statusFilter, searchQuery, sortOrder]);
+  }, [realVersions, statusFilter, searchQuery, sortOrder]);
 
-  const fallbackCv: CvDocument = currentCv ?? {
-    id: `cv_${Date.now()}`,
-    versionName: isFr ? 'CV sans titre' : 'Untitled CV',
-    createdAt: new Date().toISOString().slice(0, 10),
-    updatedAt: new Date().toISOString().slice(0, 10),
+  // Suggest best-fit templates for the imported CV (always includes top standard designs + tailored industry pick)
+  const recommendedTemplates = useMemo(() => {
+    const hay = `${currentCv?.headline || ''} ${(currentCv?.skills || []).join(' ')} ${(currentCv?.experiences || []).map((e) => e.role).join(' ')}`.toLowerCase();
+    const pickedIds: string[] = ['modern', 'classic', 'minimalist'];
+    if (/direct|ceo|cfo|head|vp|manager|finance|comptab|audit|banq/.test(hay)) {
+      pickedIds.push('executive');
+    } else if (/ingenieur|engineer|civil|mecan|electr|dev|tech|data|cloud|agronom/.test(hay)) {
+      pickedIds.push('engineer');
+    } else if (/marketing|vente|sales|comm|design|crea|hotel/.test(hay)) {
+      pickedIds.push('marketing');
+    } else if (/prof|enseign|recherch|academ|medecin|infirmier|sante|ong|ngo|internat/.test(hay)) {
+      pickedIds.push('international');
+    } else {
+      pickedIds.push('executive');
+    }
+    return pickedIds
+      .map((id) => CV_TEMPLATES.find((t) => t.id === id))
+      .filter((t): t is CvTemplateDefinition => Boolean(t));
+  }, [currentCv]);
+
+  const activeCv: CvDocument = currentCv ?? {
+    id: '',
+    versionName: '',
+    createdAt: '',
+    updatedAt: '',
     applicationStatus: 'draft',
-    template: 'classic',
+    template: 'modern',
     accentColor: '#102B52',
     fontFamily: 'sans',
-    layout: 'single',
+    layout: 'sidebar',
     fullName: '',
     headline: '',
     email: '',
@@ -239,24 +233,21 @@ export function CvBuilder({
     otherInfo: '',
   };
 
-  const activeCv = currentCv ?? fallbackCv;
   const activeTemplateDef = resolveCvTemplate(activeCv.template);
 
   const patchCurrentCv = (patch: Partial<CvDocument>) => {
+    if (!currentCv) return;
     const updated: CvDocument = {
-      ...activeCv,
+      ...currentCv,
       ...patch,
       updatedAt: new Date().toISOString().slice(0, 10),
     };
-    const exists = versions.some((v) => v.id === activeCv.id);
-    onUpdateVersions(
-      exists ? versions.map((v) => (v.id === activeCv.id ? updated : v)) : [updated, ...versions]
-    );
+    onUpdateVersions(realVersions.map((v) => (v.id === currentCv.id ? updated : v)));
   };
 
   const handleUpdateCvStatus = (id: string, nextStatus: CvApplicationStatus) => {
     onUpdateVersions(
-      versions.map((v) =>
+      realVersions.map((v) =>
         v.id === id
           ? {
               ...v,
@@ -269,65 +260,43 @@ export function CvBuilder({
     setOpenStatusMenuId(null);
   };
 
-  const handleDuplicateVersion = (sourceCv: CvDocument = activeCv) => {
+  const handleDuplicateVersion = (sourceCv: CvDocument) => {
     const today = new Date().toISOString().slice(0, 10);
+    const baseName =
+      sourceCv.versionName?.trim() ||
+      sourceCv.headline?.trim() ||
+      sourceCv.fullName?.trim() ||
+      'CV';
     const copy: CvDocument = {
       ...sourceCv,
       id: `cv_${Date.now()}`,
-      versionName: `${sourceCv.versionName || (isFr ? 'CV sans titre' : 'Untitled CV')} (${isFr ? 'Copie' : 'Copy'})`,
+      versionName: `${baseName} (${isFr ? 'Copie' : 'Copy'})`,
       createdAt: today,
       updatedAt: today,
       applicationStatus: 'draft',
     };
-    onUpdateVersions([copy, ...versions]);
+    onUpdateVersions([copy, ...realVersions]);
     onSelectVersion(copy.id);
   };
 
-  const handleCreateBlankVersion = (targetView: CvWorkspaceView = 'editor') => {
-    const today = new Date().toISOString().slice(0, 10);
-    const blank: CvDocument = {
-      id: `cv_${Date.now()}`,
-      versionName: isFr ? 'CV sans titre' : 'Untitled CV',
-      createdAt: today,
-      updatedAt: today,
-      applicationStatus: 'draft',
-      template: 'modern',
-      accentColor: '#102B52',
-      fontFamily: 'sans',
-      layout: 'sidebar',
-      fullName: '',
-      headline: '',
-      email: '',
-      phone: '',
-      location: '',
-      linkedin: '',
-      summary: '',
-      experiences: [],
-      education: [],
-      skills: [],
-      softSkills: [],
-      languages: [],
-      certifications: [],
-      projects: [],
-      otherInfo: '',
-    };
-    onUpdateVersions([blank, ...versions]);
-    onSelectVersion(blank.id);
-    setView(targetView);
-  };
-
   const handleDeleteVersion = (id: string) => {
-    const remaining = versions.filter((v) => v.id !== id);
+    const remaining = realVersions.filter((v) => v.id !== id);
     onUpdateVersions(remaining);
     if (activeVersionId === id) {
       onSelectVersion(remaining[0]?.id ?? '');
     }
     if (remaining.length === 0) {
-      setView('library');
+      setExtractionReport(null);
+      setView('import');
     }
   };
 
   const handleApplyTemplate = (tpl: CvTemplateDefinition) => {
+    if (!currentCv) return;
+    if (tpl.categoryGroup !== 'general' && !canUseProTemplates) {
+      onUpgradePlan?.();
+      return;
+    }
     // Strictly preserve ALL user data when changing template
     patchCurrentCv({
       template: tpl.id,
@@ -344,16 +313,22 @@ export function CvBuilder({
     report?: CvExtractionReportClient
   ) => {
     const today = new Date().toISOString().slice(0, 10);
+    const resolvedTitle =
+      parsed.headline?.trim() ||
+      parsed.fullName?.trim() ||
+      label.trim() ||
+      `CV (${today})`;
+    const defaultTpl = currentCv ? resolveCvTemplate(currentCv.template) : resolveCvTemplate('modern');
     const newCv: CvDocument = {
       id: `cv_${Date.now()}`,
-      versionName: label,
+      versionName: resolvedTitle,
       createdAt: today,
       updatedAt: today,
       applicationStatus: 'draft',
-      template: activeCv.template || 'classic',
-      accentColor: activeCv.accentColor || activeTemplateDef.defaultAccent,
-      fontFamily: activeCv.fontFamily || activeTemplateDef.defaultFont,
-      layout: activeCv.layout || activeTemplateDef.defaultLayout,
+      template: defaultTpl.id,
+      accentColor: currentCv?.accentColor || defaultTpl.defaultAccent,
+      fontFamily: currentCv?.fontFamily || defaultTpl.defaultFont,
+      layout: currentCv?.layout || defaultTpl.defaultLayout,
       fullName: parsed.fullName || '',
       headline: parsed.headline || '',
       email: parsed.email || '',
@@ -370,7 +345,7 @@ export function CvBuilder({
       projects: Array.isArray(parsed.projects) ? parsed.projects : [],
       otherInfo: typeof parsed.otherInfo === 'string' ? parsed.otherInfo : '',
     };
-    onUpdateVersions([newCv, ...versions]);
+    onUpdateVersions([newCv, ...realVersions]);
     onSelectVersion(newCv.id);
     if (report) setExtractionReport(report);
     if (onCvImported) onCvImported(newCv);
@@ -386,8 +361,8 @@ export function CvBuilder({
     if (!validExt) {
       setImportError(
         isFr
-          ? `Format non pris en charge (« ${file.name} »). Importez un fichier PDF, DOC, DOCX ou TXT.`
-          : `Unsupported format ("${file.name}"). Upload a PDF, DOC, DOCX, or TXT file.`
+          ? `Format non pris en charge (« ${file.name} »). Importez un fichier PDF, DOC, DOCX, TXT ou image (JPG, PNG, WEBP).`
+          : `Unsupported format ("${file.name}"). Upload a PDF, DOC, DOCX, TXT, or image (JPG, PNG, WEBP) file.`
       );
       return;
     }
@@ -489,91 +464,11 @@ export function CvBuilder({
     }
   };
 
-  const handleRunOfferComparison = async () => {
-    setAiError(null);
-    if (!targetJobText.trim()) {
-      setAiError(
-        isFr
-          ? 'Collez la description complète de l’offre d’emploi pour analyser la compatibilité ATS.'
-          : 'Paste the full job offer description to analyze ATS compatibility.'
-      );
-      return;
-    }
-    setAiLoading('offer_match');
-    try {
-      const res = await analyzeCvOfferMatch({
-        cvData: activeCv,
-        offerText: targetJobText,
-        lang,
-      });
-      setOfferMatch(res);
-    } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'Erreur lors de la comparaison ATS.');
-    } finally {
-      setAiLoading(null);
-    }
-  };
-
-  const handleAiOptimize = async (action: 'correct' | 'optimize' | 'tailor' | 'cover_letter') => {
-    setAiError(null);
-    if ((action === 'optimize' || action === 'tailor') && !canOptimize) {
-      setAiError(
-        isFr
-          ? 'L’optimisation IA avancée est réservée au Plan Premium (29,99 $ / mois).'
-          : 'Advanced AI optimization requires the Premium Plan ($29.99/mo).'
-      );
-      return;
-    }
-    if (action === 'cover_letter' && !canCreateCoverLetter) {
-      setAiError(
-        isFr
-          ? 'La génération automatique de lettres de motivation est réservée au Plan Premium (29,99 $ / mois).'
-          : 'Automated cover letter generation requires the Premium Plan ($29.99/mo).'
-      );
-      return;
-    }
-    if ((action === 'tailor' || action === 'cover_letter') && !targetJobText.trim()) {
-      setAiError(
-        isFr
-          ? 'Indiquez d’abord l’offre d’emploi ciblée ci-dessous.'
-          : 'Please enter the target job offer below first.'
-      );
-      return;
-    }
-
-    setAiLoading(action);
-    try {
-      const res = await optimizeCv({
-        action,
-        cvData: activeCv,
-        targetJob: targetJobText,
-        lang,
-      });
-
-      if (action === 'cover_letter') {
-        setCoverLetter({ subject: res.subject || '', letter: res.letter || '' });
-        setHonestGaps(Array.isArray(res.honestGapNotes) ? res.honestGapNotes : []);
-      } else {
-        patchCurrentCv({
-          headline: res.headline || activeCv.headline,
-          summary: res.summary || activeCv.summary,
-          experiences: Array.isArray(res.experiences) && res.experiences.length > 0 ? res.experiences : activeCv.experiences,
-          skills: Array.isArray(res.skills) && res.skills.length > 0 ? res.skills : activeCv.skills,
-        });
-        setChangeLog(Array.isArray(res.changeLog) ? res.changeLog : []);
-        setHonestGaps(Array.isArray(res.honestGapNotes) ? res.honestGapNotes : []);
-      }
-    } catch (err) {
-      setAiError(err instanceof Error ? err.message : 'Erreur service IA.');
-    } finally {
-      setAiLoading(null);
-    }
-  };
-
   const handleExportWord = async () => {
+    if (!currentCv) return;
     setExportingWord(true);
     try {
-      await exportCvAsWord(activeCv, lang);
+      await exportCvAsWord(currentCv, lang);
     } finally {
       setExportingWord(false);
     }
@@ -606,11 +501,151 @@ export function CvBuilder({
 
   const navItems: Array<{ id: CvWorkspaceView; labelFr: string; labelEn: string; icon: React.ReactNode }> = [
     { id: 'editor', labelFr: 'Éditeur & Aperçu', labelEn: 'Editor & Preview', icon: <FileText className="h-4 w-4" /> },
-    { id: 'import', labelFr: 'Importer un CV', labelEn: 'Import CV', icon: <FileUp className="h-4 w-4" /> },
-    { id: 'guided', labelFr: 'Créer de zéro (IA)', labelEn: 'Build Guided (AI)', icon: <Wand2 className="h-4 w-4" /> },
     { id: 'templates', labelFr: 'Modèles (13)', labelEn: 'Templates (13)', icon: <LayoutGrid className="h-4 w-4" /> },
-    { id: 'optimize', labelFr: 'ATS & Adaptation offre', labelEn: 'ATS & Job Tailor', icon: <Target className="h-4 w-4" /> },
+    { id: 'import', labelFr: 'Importer un CV', labelEn: 'Import CV', icon: <FileUp className="h-4 w-4" /> },
   ];
+
+  // MANDATORY IMPORT GATE: Nothing can be edited or styled until a real CV is imported
+  const renderImportPanel = (isFirstImport: boolean) => (
+    <div className="space-y-5">
+      {isFirstImport && (
+        <div className="space-y-1.5">
+          <h1 className="font-display text-2xl sm:text-[30px] font-bold tracking-tight text-jf-navy">
+            {isFr ? 'Importez votre CV pour commencer' : 'Import your CV to get started'}
+          </h1>
+          <p className="text-sm text-[#556E91] max-w-2xl">
+            {isFr
+              ? 'Déposez votre CV existant (PDF, DOC, DOCX ou TXT). JOBFOUNDS enregistre automatiquement vos informations dans votre profil et vous propose les meilleurs modèles pour le mettre en valeur.'
+              : 'Upload your existing CV (PDF, DOC, DOCX, or TXT). JOBFOUNDS automatically saves your details into your profile and suggests the best templates to elevate it.'}
+          </p>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+        <div className="rounded-2xl border border-[#D5E4F2] bg-white p-6 space-y-4">
+          <div>
+            <h3 className="text-base font-bold text-[#06132F]">
+              {isFr ? 'Importer un fichier CV' : 'Import a CV file'}
+            </h3>
+            <p className="mt-1 text-xs text-[#556E91]">
+              {isFr
+                ? 'Formats pris en charge : PDF · DOC · DOCX · TXT (max 10 Mo). Toutes vos informations seront extraites et enregistrées dans votre profil.'
+                : 'Supported formats: PDF · DOC · DOCX · TXT (max 10 MB). All your details will be extracted and saved to your profile.'}
+            </p>
+          </div>
+
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragActive(false);
+              const file = e.dataTransfer.files?.[0];
+              if (file) handleFileUpload(file);
+            }}
+            onClick={() => !uploading && fileInputRef.current?.click()}
+            className={`cursor-pointer rounded-2xl border-2 border-dashed p-8 text-center transition-colors ${
+              dragActive
+                ? 'border-[#287BC7] bg-[#F0F7FF]'
+                : 'border-[#B8D0E8] bg-[#F8FBFE] hover:border-[#287BC7]'
+            }`}
+          >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".pdf,.doc,.docx,.txt,.png,.jpg,.jpeg,.webp,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,image/png,image/jpeg,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleFileUpload(f);
+                e.target.value = '';
+              }}
+            />
+            {uploading ? (
+              <div className="flex flex-col items-center gap-2 py-2">
+                <Loader2 className="h-8 w-8 animate-spin text-[#287BC7]" />
+                <p className="text-sm font-semibold text-[#06132F]">
+                  {isFr ? 'Extraction de votre CV et mise à jour de votre profil…' : 'Extracting your CV and updating your profile…'}
+                </p>
+              </div>
+            ) : (
+              <div className="flex flex-col items-center gap-2">
+                <UploadCloud className="h-9 w-9 text-[#287BC7]" />
+                <p className="text-sm font-bold text-[#06132F]">
+                  {isFr ? 'Glissez-déposez votre CV ici ou cliquez pour choisir un fichier' : 'Drag & drop your CV here or click to browse'}
+                </p>
+                <p className="text-xs text-[#556E91]">
+                  PDF · DOCX · DOC · TXT · JPG · PNG · {isFr ? 'jusqu’à 10 Mo' : 'up to 10 MB'}
+                </p>
+              </div>
+            )}
+          </div>
+
+          {importError && (
+            <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold">{isFr ? 'Importation impossible' : 'Import failed'}</div>
+                <p className="mt-0.5">{importError}</p>
+              </div>
+            </div>
+          )}
+
+          <div className="border-t border-[#E6EEF6] pt-3 text-xs text-[#556E91]">
+            <span className="font-semibold text-[#06132F]">
+              {isFr ? 'Enregistré automatiquement dans votre profil : ' : 'Automatically saved to your profile: '}
+            </span>
+            {isFr
+              ? 'identité · coordonnées · titre · expériences · formations · compétences · langues · certifications'
+              : 'identity · contact info · headline · experience · education · skills · languages · certifications'}
+          </div>
+        </div>
+
+        {/* Paste text alternative */}
+        <div className="rounded-2xl border border-[#D5E4F2] bg-white p-6 space-y-4">
+          <div>
+            <h3 className="text-base font-bold text-[#06132F]">
+              {isFr ? 'Ou collez le contenu de votre CV' : 'Or paste your CV text'}
+            </h3>
+            <p className="mt-1 text-xs text-[#556E91]">
+              {isFr
+                ? 'Utile si votre CV est dans un document protégé ou sur votre profil professionnel.'
+                : 'Useful if your resume comes from a protected file or professional profile.'}
+            </p>
+          </div>
+
+          <textarea
+            rows={10}
+            value={importRawText}
+            onChange={(e) => setImportRawText(e.target.value)}
+            placeholder={
+              isFr
+                ? 'Collez ici le contenu intégral de votre CV…'
+                : 'Paste your full resume content here…'
+            }
+            className="w-full rounded-xl border border-[#D5E4F2] p-3 text-xs text-[#06132F] focus:border-[#287BC7] focus:outline-none"
+          />
+
+          <button
+            type="button"
+            disabled={uploading || importRawText.trim().length < 25}
+            onClick={handleImportPastedText}
+            className="inline-flex items-center gap-2 rounded-xl bg-[#06132F] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#102B52] disabled:opacity-50 whitespace-nowrap cursor-pointer"
+          >
+            {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <FileUp className="h-4 w-4" />}
+            {isFr ? 'Importer et ouvrir dans l’éditeur' : 'Import & open in editor'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (!hasRealCv) {
+    return renderImportPanel(true);
+  }
 
   if (view === 'library') {
     return (
@@ -618,23 +653,18 @@ export function CvBuilder({
         {/* Header */}
         <header className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
-            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-jf-blue">
-              CVBOOST
-            </p>
             <h1 className="font-display text-2xl sm:text-[32px] font-bold tracking-tight text-jf-navy">
-              {isFr ? 'Mes CV générés' : 'My Generated CVs'}
+              {isFr ? 'Mes CV importés' : 'My Imported CVs'}
             </h1>
           </div>
 
           <button
             type="button"
-            onClick={() => handleCreateBlankVersion('editor')}
-            className="inline-flex items-center justify-center gap-2.5 self-start sm:self-auto px-5 py-3 rounded-2xl gop-grad-btn text-white text-sm font-semibold cursor-pointer whitespace-nowrap"
+            onClick={() => setView('import')}
+            className="inline-flex items-center justify-center gap-2 self-start sm:self-auto px-5 py-3 rounded-2xl gop-grad-btn text-white text-sm font-semibold cursor-pointer whitespace-nowrap"
           >
-            <span className="w-5 h-5 rounded-full bg-white/20 text-white inline-flex items-center justify-center">
-              <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
-            </span>
-            <span>{isFr ? 'Créer un CV' : 'Create a CV'}</span>
+            <FileUp className="w-4 h-4" />
+            <span>{isFr ? 'Importer un CV' : 'Import CV'}</span>
           </button>
         </header>
 
@@ -725,14 +755,8 @@ export function CvBuilder({
           </p>
           <button
             type="button"
-            onClick={() => {
-              if (!currentCv) {
-                handleCreateBlankVersion('import');
-              } else {
-                setView('import');
-              }
-            }}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-jf-blue cursor-pointer"
+            onClick={() => setView('import')}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-jf-blue cursor-pointer whitespace-nowrap"
           >
             <FileUp className="w-3.5 h-3.5" />
             <span>{isFr ? 'Importer un fichier CV (PDF, DOCX)' : 'Import a CV file (PDF, DOCX)'}</span>
@@ -743,27 +767,25 @@ export function CvBuilder({
         {filteredVersions.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-jf-sky bg-white/70 px-6 py-14 text-center space-y-4">
             <p className="text-sm text-slate-500">
-              {versions.length === 0
-                ? isFr
-                  ? 'Aucun CV enregistré pour le moment.'
-                  : 'No CVs saved yet.'
-                : isFr
-                  ? 'Aucun CV ne correspond à ce filtre.'
-                  : 'No CV matches this filter.'}
+              {isFr
+                ? 'Aucun CV ne correspond à ce filtre.'
+                : 'No CV matches this filter.'}
             </p>
             <div className="flex flex-wrap items-center justify-center gap-2.5">
               <button
                 type="button"
-                onClick={() => handleCreateBlankVersion('editor')}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl gop-grad-btn text-white text-xs font-semibold cursor-pointer"
+                onClick={() => {
+                  setStatusFilter('all');
+                  setSearchQuery('');
+                }}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-jf-border text-jf-navy hover:bg-jf-soft/60 text-xs font-semibold cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{isFr ? 'Créer un CV' : 'Create a CV'}</span>
+                <span>{isFr ? 'Réinitialiser le filtre' : 'Reset filter'}</span>
               </button>
               <button
                 type="button"
-                onClick={() => handleCreateBlankVersion('import')}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white border border-jf-border text-jf-navy hover:bg-jf-soft/60 text-xs font-semibold cursor-pointer"
+                onClick={() => setView('import')}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl gop-grad-btn text-white text-xs font-semibold cursor-pointer"
               >
                 <FileUp className="w-3.5 h-3.5" />
                 <span>{isFr ? 'Importer un CV' : 'Import CV'}</span>
@@ -773,14 +795,14 @@ export function CvBuilder({
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
             {filteredVersions.map((cv) => {
-              const generated = isCvGenerated(cv);
               const cvStatus: CvApplicationStatus = cv.applicationStatus || 'draft';
               const statusMeta =
                 CV_STATUS_META.find((s) => s.id === cvStatus) ?? CV_STATUS_META[0];
               const cardTitle =
                 cv.versionName?.trim() ||
                 cv.headline?.trim() ||
-                (isFr ? 'CV sans titre' : 'Untitled CV');
+                cv.fullName?.trim() ||
+                'CV';
               const cardDate = formatCvCardDate(cv.updatedAt || cv.createdAt);
 
               return (
@@ -789,83 +811,53 @@ export function CvBuilder({
                   className="group rounded-2xl bg-white border border-jf-border shadow-[0_2px_8px_rgba(11,18,32,0.03)] hover:shadow-[0_12px_28px_-14px_rgba(37,99,235,0.22)] hover:border-jf-sky transition-all flex flex-col"
                 >
                   {/* Visual Preview Area */}
-                  {generated ? (
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => {
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      onSelectVersion(cv.id);
+                      setView('editor');
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
                         onSelectVersion(cv.id);
                         setView('editor');
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          onSelectVersion(cv.id);
-                          setView('editor');
-                        }
-                      }}
-                      className="relative h-56 overflow-hidden rounded-t-2xl bg-jf-ice border-b border-jf-border cursor-pointer"
-                    >
-                      <div className="pointer-events-none origin-top-left scale-[0.42] w-[238%] select-none">
-                        <CvDocumentRenderer cv={cv} lang={lang} miniature />
-                      </div>
-                      <div className="absolute inset-0 bg-gradient-to-t from-jf-navy/35 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
-                        <span className="px-3.5 py-2 rounded-xl bg-white/95 text-jf-navy text-xs font-semibold shadow-sm">
-                          {isFr ? 'Ouvrir l’éditeur' : 'Open editor'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDuplicateVersion(cv);
-                          }}
-                          title={isFr ? 'Dupliquer' : 'Duplicate'}
-                          className="p-2 rounded-xl bg-white/95 text-jf-dark hover:text-jf-blue shadow-sm cursor-pointer"
-                        >
-                          <CopyPlus className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteVersion(cv.id);
-                          }}
-                          title={isFr ? 'Supprimer' : 'Delete'}
-                          className="p-2 rounded-xl bg-white/95 text-rose-600 hover:bg-rose-50 shadow-sm cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      }
+                    }}
+                    className="relative h-56 overflow-hidden rounded-t-2xl bg-jf-ice border-b border-jf-border cursor-pointer"
+                  >
+                    <div className="pointer-events-none origin-top-left scale-[0.42] w-[238%] select-none">
+                      <CvDocumentRenderer cv={cv} lang={lang} miniature />
                     </div>
-                  ) : (
-                    <div className="relative h-56 rounded-t-2xl bg-slate-200/70 border-b border-jf-border flex flex-col items-center justify-center gap-3 px-4">
-                      <FilePlus2 className="w-7 h-7 text-slate-500/80" />
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onSelectVersion(cv.id);
-                            setView('guided');
-                          }}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-jf-soft text-jf-navy hover:text-jf-blue text-xs font-semibold shadow-xs transition-colors cursor-pointer"
-                        >
-                          <Sparkles className="w-3.5 h-3.5 text-jf-blue" />
-                          <span>{isFr ? 'Générer' : 'Generate'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteVersion(cv.id)}
-                          title={isFr ? 'Supprimer ce brouillon' : 'Delete draft'}
-                          className="p-2 rounded-xl bg-white hover:bg-rose-50 text-slate-500 hover:text-rose-600 shadow-xs transition-colors cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      <span className="text-xs font-medium text-slate-600">
-                        {isFr ? 'CV à générer' : 'CV to generate'}
+                    <div className="absolute inset-0 bg-gradient-to-t from-jf-navy/35 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
+                      <span className="px-3.5 py-2 rounded-xl bg-white/95 text-jf-navy text-xs font-semibold shadow-sm">
+                        {isFr ? 'Ouvrir l’éditeur' : 'Open editor'}
                       </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDuplicateVersion(cv);
+                        }}
+                        title={isFr ? 'Dupliquer' : 'Duplicate'}
+                        className="p-2 rounded-xl bg-white/95 text-jf-dark hover:text-jf-blue shadow-sm cursor-pointer"
+                      >
+                        <CopyPlus className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteVersion(cv.id);
+                        }}
+                        title={isFr ? 'Supprimer' : 'Delete'}
+                        className="p-2 rounded-xl bg-white/95 text-rose-600 hover:bg-rose-50 shadow-sm cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                  )}
+                  </div>
 
                   {/* Card Footer */}
                   <div className="px-4 py-3.5 space-y-3 flex-1 flex flex-col justify-between">
@@ -873,7 +865,7 @@ export function CvBuilder({
                       type="button"
                       onClick={() => {
                         onSelectVersion(cv.id);
-                        setView(generated ? 'editor' : 'guided');
+                        setView('editor');
                       }}
                       className="text-left text-sm font-bold text-jf-navy hover:text-jf-blue transition-colors truncate cursor-pointer"
                     >
@@ -940,26 +932,26 @@ export function CvBuilder({
   return (
     <div className="space-y-5">
       {/* Top Executive Header & Primary Action Bar */}
-      <div className="rounded-2xl border border-jf-border bg-white p-5 shadow-xs">
+      <div className="rounded-2xl border border-jf-border bg-white p-5">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <div className="space-y-1.5">
-            <button
-              type="button"
-              onClick={() => setView('library')}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-jf-blue cursor-pointer"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>{isFr ? 'Retour à Mes CV générés' : 'Back to My Generated CVs'}</span>
-            </button>
-            <div className="flex items-center gap-2">
-              <h2 className="text-xl font-bold text-jf-navy">
-                {currentCv.versionName || (isFr ? 'CV sans titre' : 'Untitled CV')}
-              </h2>
-            </div>
+          <div className="space-y-1">
+            {realVersions.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setView('library')}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-jf-blue cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>{isFr ? 'Mes CV importés' : 'My Imported CVs'}</span>
+              </button>
+            )}
+            <h2 className="text-xl font-bold text-jf-navy">
+              {currentCv.versionName || currentCv.headline || currentCv.fullName || 'CV'}
+            </h2>
             <p className="text-xs text-slate-600">
               {isFr
-                ? 'Importez votre CV réel (PDF, DOC, DOCX, TXT), choisissez parmi 13 modèles professionnels, adaptez sans invention et exportez en PDF ou Word.'
-                : 'Import your real CV (PDF, DOC, DOCX, TXT), choose from 13 executive templates, tailor truthfully, and export to PDF or DOCX.'}
+                ? 'Modifiez votre CV importé, choisissez un modèle professionnel et exportez en PDF ou DOCX.'
+                : 'Edit your imported CV, choose a professional template, and export to PDF or DOCX.'}
             </p>
           </div>
 
@@ -992,9 +984,9 @@ export function CvBuilder({
                 key={tab.id}
                 type="button"
                 onClick={() => setView(tab.id)}
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   view === tab.id
-                    ? 'bg-jf-blue text-white shadow-xs'
+                    ? 'bg-jf-blue text-white'
                     : 'bg-jf-ice border border-jf-border text-jf-navy hover:bg-jf-soft'
                 }`}
               >
@@ -1004,20 +996,22 @@ export function CvBuilder({
             ))}
           </div>
 
-          {/* Multi-version management */}
+          {/* Multi-version management (only imported real CVs) */}
           <div className="flex flex-wrap items-center gap-2">
-            <select
-              value={currentCv.id}
-              onChange={(e) => onSelectVersion(e.target.value)}
-              aria-label={isFr ? 'Version de CV' : 'CV Version'}
-              className="rounded-xl border border-jf-border bg-jf-ice px-3 py-1.5 text-xs font-semibold text-jf-navy max-w-[210px]"
-            >
-              {versions.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.versionName || v.fullName || 'CV'}
-                </option>
-              ))}
-            </select>
+            {realVersions.length > 1 && (
+              <select
+                value={currentCv.id}
+                onChange={(e) => onSelectVersion(e.target.value)}
+                aria-label={isFr ? 'Version de CV' : 'CV Version'}
+                className="rounded-xl border border-jf-border bg-jf-ice px-3 py-1.5 text-xs font-semibold text-jf-navy max-w-[210px]"
+              >
+                {realVersions.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.versionName || v.headline || v.fullName || 'CV'}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
               onClick={() => handleDuplicateVersion(currentCv)}
@@ -1029,23 +1023,12 @@ export function CvBuilder({
             </button>
             <button
               type="button"
-              onClick={() => handleCreateBlankVersion('editor')}
-              title={isFr ? 'Nouvelle version vierge' : 'New blank version'}
-              className="inline-flex items-center gap-1 rounded-xl gop-grad-btn px-2.5 py-1.5 text-xs font-semibold text-white whitespace-nowrap cursor-pointer"
+              onClick={() => handleDeleteVersion(currentCv.id)}
+              title={isFr ? 'Supprimer cette version' : 'Delete version'}
+              className="rounded-xl border border-rose-200 bg-white p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
             >
-              <Plus className="h-3.5 w-3.5" />
-              {isFr ? 'Nouveau' : 'New'}
+              <Trash2 className="h-3.5 w-3.5" />
             </button>
-            {versions.length > 0 && (
-              <button
-                type="button"
-                onClick={() => handleDeleteVersion(currentCv.id)}
-                title={isFr ? 'Supprimer cette version' : 'Delete version'}
-                className="rounded-xl border border-rose-200 bg-white p-1.5 text-rose-600 hover:bg-rose-50 cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
-            )}
           </div>
         </div>
       </div>
@@ -1081,414 +1064,26 @@ export function CvBuilder({
         </div>
       )}
 
-      {/* VIEW 1: IMPORT EXISTING CV (OPTION A) */}
-      {view === 'import' && (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <div className="rounded-2xl border border-[#D5E4F2] bg-white p-6 space-y-4">
-            <div>
-              <h3 className="text-base font-bold text-[#06132F]">
-                {isFr ? 'Option A — Importer un CV depuis votre appareil' : 'Option A — Import a CV from your device'}
-              </h3>
-              <p className="mt-1 text-xs text-[#556E91]">
-                {isFr
-                  ? 'Formats réellement pris en charge : PDF, DOC, DOCX, TXT (max 10 Mo). Validation stricte de l’intégrité du fichier et extraction complète vers l’éditeur.'
-                  : 'Truly supported formats: PDF, DOC, DOCX, TXT (max 10 MB). Strict file integrity validation and full structured extraction into the editor.'}
-              </p>
-            </div>
+      {/* VIEW 1: IMPORT ANOTHER CV */}
+      {view === 'import' && renderImportPanel(false)}
 
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragActive(true);
-              }}
-              onDragLeave={() => setDragActive(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragActive(false);
-                const file = e.dataTransfer.files?.[0];
-                if (file) handleFileUpload(file);
-              }}
-              onClick={() => !uploading && fileInputRef.current?.click()}
-              className={`cursor-pointer rounded-2xl border-2 border-dashed p-8 text-center transition-colors ${
-                dragActive
-                  ? 'border-[#287BC7] bg-[#F0F7FF]'
-                  : 'border-[#B8D0E8] bg-[#F8FBFE] hover:border-[#287BC7]'
-              }`}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.doc,.docx,.txt,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) handleFileUpload(f);
-                  e.target.value = '';
-                }}
-              />
-              {uploading ? (
-                <div className="flex flex-col items-center gap-2 py-2">
-                  <Loader2 className="h-8 w-8 animate-spin text-[#287BC7]" />
-                  <p className="text-sm font-semibold text-[#06132F]">
-                    {isFr ? 'Réception, vérification et extraction réelle du CV en cours…' : 'Receiving, validating, and extracting your CV…'}
-                  </p>
-                </div>
-              ) : (
-                <div className="flex flex-col items-center gap-2">
-                  <UploadCloud className="h-9 w-9 text-[#287BC7]" />
-                  <p className="text-sm font-bold text-[#06132F]">
-                    {isFr ? 'Glissez-déposez votre CV ici ou cliquez pour choisir un fichier' : 'Drag & drop your CV here or click to browse'}
-                  </p>
-                  <p className="text-xs text-[#556E91]">
-                    PDF · DOCX · DOC · TXT — {isFr ? 'jusqu’à 10 Mo' : 'up to 10 MB'}
-                  </p>
-                </div>
-              )}
-            </div>
-
-            {importError && (
-              <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs text-rose-800">
-                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
-                <div>
-                  <div className="font-bold">{isFr ? 'Importation impossible' : 'Import failed'}</div>
-                  <p className="mt-0.5">{importError}</p>
-                </div>
-              </div>
-            )}
-
-            <div className="rounded-xl bg-[#F5F9FD] p-3.5 text-xs text-[#35537A] space-y-1">
-              <div className="font-semibold text-[#06132F]">
-                {isFr ? 'Informations extraites automatiquement :' : 'Automatically extracted fields:'}
-              </div>
-              <p>
-                {isFr
-                  ? 'Identité, coordonnées, résumé professionnel, expériences, formations & diplômes, compétences techniques, savoir-être, langues, certifications, projets et informations complémentaires.'
-                  : 'Identity, contacts, summary, experiences, education & degrees, technical skills, soft skills, languages, certifications, projects, and additional details.'}
-              </p>
-            </div>
-          </div>
-
-          {/* Paste text alternative */}
-          <div className="rounded-2xl border border-[#D5E4F2] bg-white p-6 space-y-4">
-            <div>
-              <h3 className="text-base font-bold text-[#06132F]">
-                {isFr ? 'Ou collez le texte brut de votre CV' : 'Or paste raw resume text'}
-              </h3>
-              <p className="mt-1 text-xs text-[#556E91]">
-                {isFr
-                  ? 'Pratique si votre CV provient d’un document protégé ou d’un profil LinkedIn.'
-                  : 'Useful if your resume comes from a protected file or LinkedIn profile.'}
-              </p>
-            </div>
-
-            <textarea
-              rows={10}
-              value={importRawText}
-              onChange={(e) => setImportRawText(e.target.value)}
-              placeholder={
-                isFr
-                  ? 'Collez ici le contenu intégral de votre CV…'
-                  : 'Paste your full resume content here…'
-              }
-              className="w-full rounded-xl border border-[#D5E4F2] p-3 text-xs text-[#06132F] focus:border-[#287BC7] focus:outline-none"
-            />
-
-            <button
-              type="button"
-              disabled={uploading || importRawText.trim().length < 25}
-              onClick={handleImportPastedText}
-              className="inline-flex items-center gap-2 rounded-xl bg-[#06132F] px-5 py-2.5 text-xs font-semibold text-white hover:bg-[#102B52] disabled:opacity-50"
-            >
-              {uploading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Sparkles className="h-4 w-4" />}
-              {isFr ? 'Extraire et ouvrir dans l’éditeur' : 'Extract & open in editor'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* VIEW 2: GUIDED CREATION FROM SCRATCH (OPTION B) */}
-      {view === 'guided' && (
-        <CvGuidedWizard
-          lang={lang}
-          onComplete={(createdCv) => {
-            onUpdateVersions([createdCv, ...versions]);
-            onSelectVersion(createdCv.id);
-            if (onCvImported) onCvImported(createdCv);
-            setView('editor');
-          }}
-          onCancel={() => setView('editor')}
-        />
-      )}
-
-      {/* VIEW 3: 13-CATEGORY TEMPLATE GALLERY */}
+      {/* VIEW 2: 13-CATEGORY TEMPLATE GALLERY */}
       {view === 'templates' && (
         <CvTemplateGallery
           lang={lang}
           currentCv={currentCv}
+          canUseProTemplates={canUseProTemplates}
+          onUpgradePlan={onUpgradePlan}
           onSelectTemplate={handleApplyTemplate}
         />
       )}
 
-      {/* VIEW 4: ATS OFFER COMPARISON & TRUTHFUL TAILORING */}
-      {view === 'optimize' && (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-          <div className="rounded-2xl border border-[#D5E4F2] bg-white p-5 space-y-4">
-            <div>
-              <h3 className="text-base font-bold text-[#06132F]">
-                {isFr ? 'Analyser une offre d’emploi & adapter votre CV' : 'Analyze a Job Offer & Tailor Your CV'}
-              </h3>
-              <p className="mt-1 text-xs text-[#556E91]">
-                {isFr
-                  ? 'Règle d’intégrité absolue : JOBFOUNDS n’invente jamais d’expériences, de diplômes ou de compétences. Il identifie les écarts réels et optimise la présentation de votre vrai parcours.'
-                  : 'Strict integrity guarantee: JOBFOUNDS never invents experiences, degrees, or skills. It highlights genuine matches, flags real gaps, and refines truthful wording.'}
-              </p>
-            </div>
-
-            <div>
-              <label className="mb-1 block text-xs font-semibold text-[#1F385C]">
-                {isFr ? 'Description de l’offre d’emploi ciblée' : 'Target job offer description'}
-              </label>
-              <textarea
-                rows={7}
-                value={targetJobText}
-                onChange={(e) => setTargetJobText(e.target.value)}
-                placeholder={
-                  isFr
-                    ? 'Collez l’intitulé, l’entreprise, les missions et les compétences demandées dans l’offre…'
-                    : 'Paste job title, company, responsibilities, and required skills…'
-                }
-                className="w-full rounded-xl border border-[#D5E4F2] p-3 text-xs text-[#06132F] focus:border-[#287BC7] focus:outline-none"
-              />
-            </div>
-
-            {aiError && (
-              <div className="flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
-                <span>{aiError}</span>
-                {onUpgradePlan && !canOptimize && (
-                  <button
-                    type="button"
-                    onClick={onUpgradePlan}
-                    className="shrink-0 rounded-lg bg-[#06132F] px-2.5 py-1 text-[11px] font-semibold text-white"
-                  >
-                    {isFr ? 'Voir Premium' : 'Upgrade'}
-                  </button>
-                )}
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <button
-                type="button"
-                disabled={Boolean(aiLoading)}
-                onClick={handleRunOfferComparison}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#287BC7] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#1F69AC] disabled:opacity-50"
-              >
-                {aiLoading === 'offer_match' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Target className="h-3.5 w-3.5" />}
-                {isFr ? 'Comparer Offre vs CV (ATS)' : 'Compare Offer vs CV (ATS)'}
-              </button>
-
-              <button
-                type="button"
-                disabled={Boolean(aiLoading)}
-                onClick={() => handleAiOptimize('correct')}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#D5E4F2] bg-white px-4 py-2.5 text-xs font-semibold text-[#1F385C] hover:bg-[#F5F9FD] disabled:opacity-50"
-              >
-                {aiLoading === 'correct' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <CheckCircle2 className="h-3.5 w-3.5" />}
-                {isFr ? 'Corriger grammaire & clarté' : 'Fix grammar & clarity'}
-              </button>
-
-              <button
-                type="button"
-                disabled={Boolean(aiLoading)}
-                onClick={() => handleAiOptimize('tailor')}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#06132F] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#102B52] disabled:opacity-50"
-              >
-                {aiLoading === 'tailor' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : canOptimize ? (
-                  <Sparkles className="h-3.5 w-3.5" />
-                ) : (
-                  <Lock className="h-3.5 w-3.5" />
-                )}
-                {isFr ? 'Adapter le CV à cette offre' : 'Tailor CV to this offer'}
-              </button>
-
-              <button
-                type="button"
-                disabled={Boolean(aiLoading)}
-                onClick={() => handleAiOptimize('cover_letter')}
-                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-[#06132F] bg-white px-4 py-2.5 text-xs font-semibold text-[#06132F] hover:bg-[#F5F9FD] disabled:opacity-50"
-              >
-                {aiLoading === 'cover_letter' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : canCreateCoverLetter ? (
-                  <Crown className="h-3.5 w-3.5 text-amber-600" />
-                ) : (
-                  <Lock className="h-3.5 w-3.5" />
-                )}
-                {isFr ? 'Lettre de motivation ciblée' : 'Tailored Cover Letter'}
-              </button>
-            </div>
-          </div>
-
-          {/* Right column: Comparison Results, Change Log & Cover Letter */}
-          <div className="space-y-4">
-            {offerMatch ? (
-              <div className="rounded-2xl border border-[#D5E4F2] bg-white p-5 space-y-4">
-                <div className="flex items-center justify-between border-b border-[#E6EEF6] pb-3">
-                  <div>
-                    <h4 className="text-sm font-bold text-[#06132F]">
-                      {isFr ? 'Diagnostic ATS Offre vs CV' : 'Offer vs CV ATS Diagnostic'}
-                    </h4>
-                    <p className="text-[11px] text-[#556E91]">{offerMatch.integrityNote}</p>
-                  </div>
-                  <div className="text-right">
-                    <div className="text-2xl font-extrabold text-[#06132F] tabular-nums">
-                      {offerMatch.atsScore}%
-                    </div>
-                    <div className="text-[10px] font-semibold uppercase text-[#556E91]">Score ATS</div>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="rounded-xl bg-emerald-50/70 p-3">
-                    <div className="text-xs font-bold text-emerald-900">
-                      {isFr ? 'Compétences correspondantes' : 'Matching Skills'}
-                    </div>
-                    <p className="mt-1 text-xs text-emerald-800">
-                      {offerMatch.matchingSkills.length > 0
-                        ? offerMatch.matchingSkills.join(' · ')
-                        : isFr
-                          ? 'Aucune correspondance directe détectée.'
-                          : 'No direct match detected.'}
-                    </p>
-                  </div>
-                  <div className="rounded-xl bg-amber-50/80 p-3">
-                    <div className="text-xs font-bold text-amber-900">
-                      {isFr ? 'Compétences manquantes (à ne pas inventer)' : 'Missing Skills (Do Not Fabricate)'}
-                    </div>
-                    <p className="mt-1 text-xs text-amber-800">
-                      {offerMatch.missingSkills.length > 0
-                        ? offerMatch.missingSkills.join(' · ')
-                        : isFr
-                          ? 'Aucun manque majeur détecté.'
-                          : 'No major gaps detected.'}
-                    </p>
-                  </div>
-                </div>
-
-                {offerMatch.importantAtsKeywords.length > 0 && (
-                  <div className="text-xs">
-                    <span className="font-bold text-[#06132F]">
-                      {isFr ? 'Mots-clés ATS importants : ' : 'Key ATS keywords: '}
-                    </span>
-                    <span className="text-[#35537A]">{offerMatch.importantAtsKeywords.join(', ')}</span>
-                  </div>
-                )}
-
-                {offerMatch.relevantExperiences.length > 0 && (
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-bold text-[#06132F]">
-                      {isFr ? 'Expériences les plus pertinentes à mettre en avant :' : 'Most relevant experiences:'}
-                    </div>
-                    {offerMatch.relevantExperiences.map((re, i) => (
-                      <div key={i} className="rounded-lg bg-[#F8FBFE] px-3 py-2 text-xs">
-                        <span className="font-semibold text-[#06132F]">
-                          {re.role} {re.company ? `· ${re.company}` : ''}
-                        </span>
-                        <div className="text-[#556E91]">{re.reason}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {offerMatch.improvements.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="text-xs font-bold text-[#06132F]">
-                      {isFr ? 'Améliorations recommandées :' : 'Recommended improvements:'}
-                    </div>
-                    <ul className="list-disc space-y-1 pl-4 text-xs text-[#1F385C]">
-                      {offerMatch.improvements.map((imp, i) => (
-                        <li key={i}>{imp}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div className="rounded-2xl border border-dashed border-[#CBDCEE] bg-[#F8FBFE] p-8 text-center text-xs text-[#556E91]">
-                {isFr
-                  ? 'Lancez « Comparer Offre vs CV (ATS) » pour obtenir l’analyse détaillée des compétences correspondantes, manquantes et des mots-clés ATS.'
-                  : 'Run "Compare Offer vs CV (ATS)" to see matching skills, missing skills, and important ATS keywords.'}
-              </div>
-            )}
-
-            {(changeLog.length > 0 || honestGaps.length > 0) && (
-              <div className="rounded-2xl border border-[#D5E4F2] bg-white p-4 space-y-2 text-xs">
-                {changeLog.length > 0 && (
-                  <div>
-                    <div className="font-bold text-emerald-800">
-                      {isFr ? 'Améliorations appliquées à votre CV :' : 'Improvements applied:'}
-                    </div>
-                    <ul className="mt-1 list-disc pl-4 text-[#1F385C] space-y-0.5">
-                      {changeLog.map((c, i) => (
-                        <li key={i}>{c}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-                {honestGaps.length > 0 && (
-                  <div>
-                    <div className="font-bold text-amber-800">
-                      {isFr ? 'Écarts réels conservés (non inventés) :' : 'Honest gaps noted (never fabricated):'}
-                    </div>
-                    <ul className="mt-1 list-disc pl-4 text-amber-900 space-y-0.5">
-                      {honestGaps.map((g, i) => (
-                        <li key={i}>{g}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {coverLetter && (
-              <div className="rounded-2xl border border-[#D5E4F2] bg-white p-5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-xs font-bold text-[#06132F]">
-                      {isFr ? 'Lettre de motivation personnalisée' : 'Tailored Cover Letter'}
-                    </div>
-                    <div className="text-[11px] text-[#556E91]">{coverLetter.subject}</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(`${coverLetter.subject}\n\n${coverLetter.letter}`);
-                      setCopiedCover(true);
-                      setTimeout(() => setCopiedCover(false), 2000);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#D5E4F2] px-2.5 py-1.5 text-xs font-semibold text-[#1F385C] hover:bg-[#F5F9FD]"
-                  >
-                    {copiedCover ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-                    {copiedCover ? (isFr ? 'Copiée' : 'Copied') : isFr ? 'Copier' : 'Copy'}
-                  </button>
-                </div>
-                <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-[#1F385C] bg-[#F8FBFE] rounded-xl p-3.5 border border-[#E6EEF6]">
-                  {coverLetter.letter}
-                </pre>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* VIEW 5 (DEFAULT): FULL STRUCTURED EDITOR + LIVE A4 TEMPLATE PREVIEW */}
+      {/* VIEW 3 (DEFAULT): FULL STRUCTURED EDITOR + LIVE A4 TEMPLATE PREVIEW */}
       {view === 'editor' && (
         <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
           {/* Left 6 cols: Full Structured Editor */}
           <div className="xl:col-span-6 space-y-4">
-            {/* Template & Visual Style Bar */}
+            {/* Template & Visual Style Bar + Quick Recommended Models */}
             <div className="rounded-2xl border border-[#D5E4F2] bg-white p-4 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -1496,25 +1091,61 @@ export function CvBuilder({
                   <span className="text-xs font-bold text-[#06132F]">
                     {isFr ? `Modèle actif : ${activeTemplateDef.nameFr}` : `Active template: ${activeTemplateDef.nameEn}`}
                   </span>
-                  <span className="text-[11px] font-semibold text-emerald-700">
-                    ({isFr ? activeTemplateDef.atsLabelFr : activeTemplateDef.atsLabelEn})
-                  </span>
                 </div>
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
                     onClick={() => setStyleBarOpen((v) => !v)}
-                    className="rounded-lg border border-[#D5E4F2] px-2.5 py-1 text-xs font-semibold text-[#1F385C] hover:bg-[#F5F9FD]"
+                    className="rounded-lg border border-[#D5E4F2] px-2.5 py-1 text-xs font-semibold text-[#1F385C] hover:bg-[#F5F9FD] whitespace-nowrap cursor-pointer"
                   >
                     {isFr ? 'Couleur & Style' : 'Color & Style'}
                   </button>
                   <button
                     type="button"
                     onClick={() => setView('templates')}
-                    className="rounded-lg bg-[#F0F7FF] px-2.5 py-1 text-xs font-semibold text-[#287BC7] hover:bg-[#E0EFFF]"
+                    className="rounded-lg bg-[#F0F7FF] px-2.5 py-1 text-xs font-semibold text-[#287BC7] hover:bg-[#E0EFFF] whitespace-nowrap cursor-pointer"
                   >
-                    {isFr ? 'Changer de modèle' : 'Change template'}
+                    {isFr ? 'Tous les modèles (13)' : 'All templates (13)'}
                   </button>
+                </div>
+              </div>
+
+              {/* Quick Suggested Models Strip */}
+              <div className="border-t border-[#E6EEF6] pt-3 space-y-2">
+                <div className="text-[11px] font-semibold text-[#556E91]">
+                  {isFr ? 'Modèles recommandés pour votre CV' : 'Recommended templates for your CV'}
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {recommendedTemplates.map((tpl) => {
+                    const isActive = activeTemplateDef.id === tpl.id;
+                    const locked = tpl.categoryGroup !== 'general' && !canUseProTemplates;
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => handleApplyTemplate(tpl)}
+                        className={`rounded-xl border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                          isActive
+                            ? 'border-[#287BC7] bg-[#F0F7FF]'
+                            : 'border-[#D5E4F2] bg-white hover:bg-[#F8FBFE]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-bold text-[#06132F] truncate">
+                            {isFr ? tpl.nameFr : tpl.nameEn}
+                          </span>
+                          {isActive ? (
+                            <Check className="h-3.5 w-3.5 text-[#287BC7] shrink-0" />
+                          ) : locked ? (
+                            <Lock className="h-3 w-3 text-[#556E91] shrink-0" />
+                          ) : null}
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-[#556E91] truncate">
+                          {locked ? 'Premium' : isFr ? tpl.atsLabelFr : tpl.atsLabelEn}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Eye, ShieldCheck, X } from 'lucide-react';
+import { Check, Eye, Lock, ShieldCheck, X } from 'lucide-react';
 import { CvDocument, CvTemplateId, Lang } from '../types';
 import {
   CV_TEMPLATES,
@@ -13,6 +13,8 @@ interface CvTemplateGalleryProps {
   lang: Lang;
   currentCv: CvDocument;
   onSelectTemplate: (template: CvTemplateDefinition) => void;
+  canUseProTemplates?: boolean;
+  onUpgradePlan?: () => void;
 }
 
 const CATEGORY_FILTERS: Array<{
@@ -32,6 +34,8 @@ export const CvTemplateGallery: React.FC<CvTemplateGalleryProps> = ({
   lang,
   currentCv,
   onSelectTemplate,
+  canUseProTemplates = true,
+  onUpgradePlan,
 }) => {
   const isFr = lang === 'fr';
   const [filter, setFilter] = useState<'all' | CvTemplateDefinition['categoryGroup']>('all');
@@ -51,6 +55,17 @@ export const CvTemplateGallery: React.FC<CvTemplateGalleryProps> = ({
     if (filter === 'all') return CV_TEMPLATES;
     return CV_TEMPLATES.filter((t) => t.categoryGroup === filter);
   }, [filter]);
+
+  const isProTemplate = (tpl: CvTemplateDefinition) => tpl.categoryGroup !== 'general';
+  const isTemplateLocked = (tpl: CvTemplateDefinition) => isProTemplate(tpl) && !canUseProTemplates;
+
+  const handleUseTemplate = (tpl: CvTemplateDefinition) => {
+    if (isTemplateLocked(tpl)) {
+      onUpgradePlan?.();
+      return;
+    }
+    onSelectTemplate(tpl);
+  };
 
   return (
     <div className="space-y-5">
@@ -89,6 +104,7 @@ export const CvTemplateGallery: React.FC<CvTemplateGalleryProps> = ({
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-3">
         {filteredTemplates.map((tpl) => {
           const isSelected = activeTemplateDef.id === tpl.id;
+          const locked = isTemplateLocked(tpl);
           return (
             <div
               key={tpl.id}
@@ -123,12 +139,17 @@ export const CvTemplateGallery: React.FC<CvTemplateGalleryProps> = ({
                     {isFr ? 'Aperçu complet' : 'Full preview'}
                   </span>
                 </div>
-                {isSelected && (
+                {isSelected ? (
                   <div className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-md bg-[#06132F] px-2 py-1 text-[11px] font-semibold text-white shadow">
                     <Check className="h-3 w-3" />
                     {isFr ? 'Actif' : 'Active'}
                   </div>
-                )}
+                ) : locked ? (
+                  <div className="absolute right-2.5 top-2.5 inline-flex items-center gap-1 rounded-md bg-[#06132F]/90 px-2 py-1 text-[11px] font-semibold text-white shadow">
+                    <Lock className="h-3 w-3" />
+                    Premium
+                  </div>
+                ) : null}
               </div>
 
               {/* Metadata & Actions */}
@@ -165,10 +186,12 @@ export const CvTemplateGallery: React.FC<CvTemplateGalleryProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onSelectTemplate(tpl)}
+                    onClick={() => handleUseTemplate(tpl)}
                     className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
                       isSelected
                         ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                        : locked
+                        ? 'border border-[#D5E4F2] bg-[#F5F9FD] text-[#06132F] hover:bg-[#EAF2FA]'
                         : 'bg-[#06132F] text-white hover:bg-[#102B52]'
                     }`}
                   >
@@ -176,6 +199,11 @@ export const CvTemplateGallery: React.FC<CvTemplateGalleryProps> = ({
                       <>
                         <Check className="h-3.5 w-3.5" />
                         {isFr ? 'Modèle sélectionné' : 'Selected'}
+                      </>
+                    ) : locked ? (
+                      <>
+                        <Lock className="h-3.5 w-3.5" />
+                        {isFr ? 'Plan Premium' : 'Premium Plan'}
                       </>
                     ) : isFr ? (
                       'Utiliser ce modèle'
@@ -214,13 +242,22 @@ export const CvTemplateGallery: React.FC<CvTemplateGalleryProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onSelectTemplate(previewTemplate);
+                    handleUseTemplate(previewTemplate);
                     setPreviewTemplate(null);
                   }}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#06132F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#102B52] whitespace-nowrap"
                 >
-                  <Check className="h-3.5 w-3.5" />
-                  {isFr ? 'Utiliser ce modèle' : 'Use this template'}
+                  {isTemplateLocked(previewTemplate) ? (
+                    <>
+                      <Lock className="h-3.5 w-3.5" />
+                      {isFr ? 'Passer à Premium' : 'Upgrade to Premium'}
+                    </>
+                  ) : (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      {isFr ? 'Utiliser ce modèle' : 'Use this template'}
+                    </>
+                  )}
                 </button>
                 <button
                   type="button"

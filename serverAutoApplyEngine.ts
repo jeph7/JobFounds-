@@ -27,7 +27,7 @@ import { fetchAggregatedLiveJobFeeds } from './serverJobFeeds.ts';
 import { getResendConfigStatus } from './serverWorkerEngine.ts';
 import { type VerifiedAuthUser, clampStr, sanitizeHttpUrl } from './serverSecurity.ts';
 
-const MODEL = 'gemini-3.5-flash';
+const MODEL = 'gemini-4-hydrogen';
 
 export interface ProfileCompletenessField {
   key: string;
@@ -1247,7 +1247,6 @@ export async function runCandidateAutoApplyBatch(params: {
           submissionSource: 'auto_apply',
         });
         manualRequiredCount++;
-        autoQuotaConsumedThisRun++;
         summary.push({
           companyName: offer.companyName,
           roleTitle: offer.roleTitle,

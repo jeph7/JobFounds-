@@ -3,7 +3,7 @@ import { GoogleGenAI, Type } from '@google/genai';
 import mammoth from 'mammoth';
 import { clampStr } from './serverSecurity.ts';
 
-const FALLBACK_AI_MODEL = 'gemini-3.5-flash-lite';
+const FALLBACK_AI_MODEL = 'gemini-3.1-flash-lite';
 
 export interface ParsedCvPayload {
   fullName: string;
@@ -50,10 +50,14 @@ export interface ParsedCvPayload {
 
 export interface CvExtractionReport {
   fileName: string;
-  detectedFormat: 'pdf' | 'docx' | 'doc' | 'txt';
+  detectedFormat: 'pdf' | 'docx' | 'doc' | 'txt' | 'image';
   sizeBytes: number;
   extractedChars: number;
-  extractionMethod: 'gemini_pdf_multimodal' | 'gemini_structured' | 'deterministic_parser';
+  extractionMethod:
+    | 'gemini_pdf_multimodal'
+    | 'gemini_image_ocr'
+    | 'gemini_structured'
+    | 'deterministic_parser';
   sectionsDetected: {
     identity: boolean;
     contact: boolean;
@@ -518,7 +522,8 @@ export async function validateAndExtractCvFile(params: {
   base64Data: string;
   lang?: string;
 }): Promise<{
-  format: 'pdf' | 'docx' | 'doc' | 'txt';
+  format: 'pdf' | 'docx' | 'doc' | 'txt' | 'image';
+  imageMime?: 'image/png' | 'image/jpeg' | 'image/webp';
   buffer: Buffer;
   extractedText: string;
   sizeBytes: number;
@@ -560,7 +565,8 @@ export async function validateAndExtractCvFile(params: {
     );
   }
 
-  let format: 'pdf' | 'docx' | 'doc' | 'txt' | null = null;
+  let format: 'pdf' | 'docx' | 'doc' | 'txt' | 'image' | null = null;
+  let imageMime: 'image/png' | 'image/jpeg' | 'image/webp' | undefined;
   if (lowerName.endsWith('.pdf') || mime === 'application/pdf') format = 'pdf';
   else if (
     lowerName.endsWith('.docx') ||
@@ -571,16 +577,74 @@ export async function validateAndExtractCvFile(params: {
     format = 'doc';
   } else if (lowerName.endsWith('.txt') || mime === 'text/plain') {
     format = 'txt';
+  } else if (
+    lowerName.endsWith('.png') ||
+    mime === 'image/png'
+  ) {
+    format = 'image';
+    imageMime = 'image/png';
+  } else if (
+    lowerName.endsWith('.jpg') ||
+    lowerName.endsWith('.jpeg') ||
+    mime === 'image/jpeg'
+  ) {
+    format = 'image';
+    imageMime = 'image/jpeg';
+  } else if (
+    lowerName.endsWith('.webp') ||
+    mime === 'image/webp'
+  ) {
+    format = 'image';
+    imageMime = 'image/webp';
   }
 
   if (!format) {
     throw new CvImportValidationError(
       'UNSUPPORTED_FORMAT',
       fr
-        ? 'Format de fichier non pris en charge. Importez un CV au format PDF, DOC, DOCX ou TXT.'
-        : 'Unsupported file format. Please upload a PDF, DOC, DOCX, or TXT resume.',
+        ? 'Format de fichier non pris en charge. Importez un CV au format PDF, DOC, DOCX, TXT ou image (JPG, PNG, WEBP).'
+        : 'Unsupported file format. Please upload a PDF, DOC, DOCX, TXT, or image (JPG, PNG, WEBP) resume.',
       415
     );
+  }
+
+  if (format === 'image') {
+    const isPng =
+      buffer.length >= 8 &&
+      buffer[0] === 0x89 &&
+      buffer[1] === 0x50 &&
+      buffer[2] === 0x4e &&
+      buffer[3] === 0x47;
+    const isJpeg =
+      buffer.length >= 3 &&
+      buffer[0] === 0xff &&
+      buffer[1] === 0xd8 &&
+      buffer[2] === 0xff;
+    const isWebp =
+      buffer.length >= 12 &&
+      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+    if (!isPng && !isJpeg && !isWebp) {
+      throw new CvImportValidationError(
+        'CORRUPTED_IMAGE',
+        fr
+          ? 'Ce fichier image semble corrompu ou invalide. Importez une photo nette JPG, PNG ou WEBP de votre CV.'
+          : 'This image file appears corrupted or invalid. Please upload a valid JPG, PNG, or WEBP photo of your CV.',
+        422
+      );
+    }
+    const resolvedMime: 'image/png' | 'image/jpeg' | 'image/webp' = isPng
+      ? 'image/png'
+      : isWebp
+        ? 'image/webp'
+        : 'image/jpeg';
+    return {
+      format: 'image',
+      imageMime: imageMime || resolvedMime,
+      buffer,
+      extractedText: '',
+      sizeBytes: buffer.length,
+    };
   }
 
   if (format === 'pdf') {
@@ -991,7 +1055,7 @@ export function hasSubstantiveCvContent(cv: ParsedCvPayload): boolean {
 
 export function buildExtractionReport(params: {
   fileName: string;
-  format: 'pdf' | 'docx' | 'doc' | 'txt';
+  format: 'pdf' | 'docx' | 'doc' | 'txt' | 'image';
   sizeBytes: number;
   extractedChars: number;
   method: CvExtractionReport['extractionMethod'];
@@ -1062,18 +1126,25 @@ export async function processImportedCvFile(params: {
         }
       };
 
-      if (validated.format === 'pdf') {
+      if (validated.format === 'pdf' || validated.format === 'image') {
+        const inlineMime =
+          validated.format === 'image'
+            ? (validated as any).imageMime || 'image/jpeg'
+            : 'application/pdf';
         const response = await callWithFallback(
           {
             parts: [
               {
                 inlineData: {
-                  mimeType: 'application/pdf',
+                  mimeType: inlineMime,
                   data: cleanB64,
                 },
               },
               {
-                text: 'Extract ALL structured CV information faithfully from this PDF resume: fullName, headline, email, phone, location, linkedin, summary, experiences, education, technical skills, personal softSkills, languages, certifications, projects, and otherInfo. Preserve the original language and exact facts. Do NOT invent missing fields.',
+                text:
+                  validated.format === 'image'
+                    ? 'Perform accurate OCR and extract ALL structured CV information faithfully from this resume image/photo: fullName, headline, email, phone, location, linkedin, summary, experiences, education, technical skills, personal softSkills, languages, certifications, projects, and otherInfo. Preserve the original language and exact facts. Do NOT invent missing fields.'
+                    : 'Perform accurate document reading (including OCR if pages are scanned images) and extract ALL structured CV information faithfully from this PDF resume: fullName, headline, email, phone, location, linkedin, summary, experiences, education, technical skills, personal softSkills, languages, certifications, projects, and otherInfo. Preserve the original language and exact facts. Do NOT invent missing fields.',
               },
             ],
           },
@@ -1086,7 +1157,7 @@ export async function processImportedCvFile(params: {
         const rawJson = parseJsonSafe<any>(response.text);
         if (rawJson) {
           parsed = normalizeParsedCv(rawJson);
-          method = 'gemini_pdf_multimodal';
+          method = validated.format === 'image' ? 'gemini_image_ocr' : 'gemini_pdf_multimodal';
         }
       } else {
         const response = await callWithFallback(

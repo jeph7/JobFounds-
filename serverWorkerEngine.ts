@@ -40,12 +40,23 @@ import {
   writeAuditLog,
 } from './serverEngineDb.ts';
 import { monitorCompanyCareerPage } from './serverCareerMonitor.ts';
+import { getDeployVaultEnvValue } from './serverDeployEngine.ts';
 import { clampStr, sanitizeHttpUrl } from './serverSecurity.ts';
 
-const MODEL = 'gemini-3.5-flash';
+const MODEL = 'gemini-4-hydrogen';
+
+function readWorkerEnv(key: string): string {
+  const direct = (process.env[key] || '').trim();
+  if (direct) return direct;
+  try {
+    return (getDeployVaultEnvValue(key) || '').trim();
+  } catch {
+    return '';
+  }
+}
 
 function getAiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
+  const apiKey = readWorkerEnv('GEMINI_API_KEY');
   if (!apiKey) {
     throw new Error('GEMINI_API_KEY is not configured on the server.');
   }
@@ -53,7 +64,7 @@ function getAiClient(): GoogleGenAI {
     apiKey,
     httpOptions: {
       headers: {
-        'User-Agent': 'JOBFOUNDS/1.0',
+        'User-Agent': 'aistudio-build',
       },
     },
   });
@@ -907,10 +918,10 @@ export function getResendConfigStatus(): {
   fromEmail: string;
   ready: boolean;
 } {
-  const resendKeyConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
+  const resendKeyConfigured = Boolean(readWorkerEnv('RESEND_API_KEY'));
   const fromEmail =
-    process.env.RESEND_FROM_EMAIL?.trim() ||
-    process.env.NOTIFICATION_FROM_EMAIL?.trim() ||
+    readWorkerEnv('RESEND_FROM_EMAIL') ||
+    readWorkerEnv('NOTIFICATION_FROM_EMAIL') ||
     '';
   const fromEmailConfigured = Boolean(fromEmail);
   return {
@@ -927,10 +938,10 @@ async function sendTransactionalEmailIfConfigured(params: {
   text: string;
   actionUrl?: string;
 }): Promise<{ emailSent: boolean; emailReason: string; messageId?: string }> {
-  const apiKey = process.env.RESEND_API_KEY?.trim();
+  const apiKey = readWorkerEnv('RESEND_API_KEY');
   const from =
-    process.env.RESEND_FROM_EMAIL?.trim() ||
-    process.env.NOTIFICATION_FROM_EMAIL?.trim();
+    readWorkerEnv('RESEND_FROM_EMAIL') ||
+    readWorkerEnv('NOTIFICATION_FROM_EMAIL');
   if (!apiKey || !from) {
     return {
       emailSent: false,

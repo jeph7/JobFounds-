@@ -93,8 +93,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const MODEL = 'gemini-3.5-flash';
-const FALLBACK_MODEL = 'gemini-3.5-flash-lite';
+const MODEL = 'gemini-4-hydrogen';
+const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 
 const LANGUAGE_MAP: Record<string, string> = {
   fr: 'French',
@@ -118,7 +118,7 @@ function getAiClient(): GoogleGenAI {
     apiKey,
     httpOptions: {
       headers: {
-        'User-Agent': 'JOBFOUNDS/1.0',
+        'User-Agent': 'aistudio-build',
       },
     },
   });
@@ -520,10 +520,7 @@ export function createJobfoundsExpressApp(options: {
         cronEndpointConfigured: Boolean(process.env.CRON_SECRET?.trim()),
         aiWithinBudget: budget.withinBudget,
         geminiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
-        emailConfigured: Boolean(
-          process.env.RESEND_API_KEY?.trim() &&
-            (process.env.RESEND_FROM_EMAIL?.trim() || process.env.NOTIFICATION_FROM_EMAIL?.trim())
-        ),
+        emailConfigured: getResendConfigStatus().ready,
         backupsCount: listEngineDbBackups().length,
         nodeVersion: process.version,
         memoryRssMb: rssMb,
@@ -1286,6 +1283,20 @@ Return ONLY a valid JSON object:
         });
         return;
       }
+      if (action === 'cover_letter' && !entitlements.isAdmin && entitlements.quotas) {
+        const q = entitlements.quotas;
+        if (q.monthlyCoverLettersLimit >= 0 && q.usedCoverLettersThisMonth >= q.monthlyCoverLettersLimit) {
+          res.status(403).json({
+            error: `Quota mensuel de lettres de motivation atteint (${q.usedCoverLettersThisMonth}/${q.monthlyCoverLettersLimit}).`,
+            code: 'QUOTA_EXCEEDED',
+            feature: 'cover_letter',
+            used: q.usedCoverLettersThisMonth,
+            limit: q.monthlyCoverLettersLimit,
+            remaining: 0,
+          });
+          return;
+        }
+      }
       if ((action === 'optimize' || action === 'tailor') && (!entitlements.canOptimizeCv || !entitlements.canUseAtsOptimization)) {
         res.status(403).json({
           error:
@@ -1296,6 +1307,20 @@ Return ONLY a valid JSON object:
           feature: 'canUseAtsOptimization',
         });
         return;
+      }
+      if (action !== 'cover_letter' && !entitlements.isAdmin && entitlements.quotas) {
+        const q = entitlements.quotas;
+        if (q.monthlyCvGenerationsLimit >= 0 && q.usedCvGenerationsThisMonth >= q.monthlyCvGenerationsLimit) {
+          res.status(403).json({
+            error: `Quota mensuel de générations/traitements CV atteint (${q.usedCvGenerationsThisMonth}/${q.monthlyCvGenerationsLimit}). Passez au Plan Professionnel ou Premium pour un accès illimité.`,
+            code: 'QUOTA_EXCEEDED',
+            feature: 'cv_generation',
+            used: q.usedCvGenerationsThisMonth,
+            limit: q.monthlyCvGenerationsLimit,
+            remaining: 0,
+          });
+          return;
+        }
       }
 
       const ai = getAiClient();
@@ -1321,6 +1346,9 @@ Return ONLY a valid JSON object:
             },
           },
         });
+        if (req.authUser?.uid) {
+          logAiUsage({ uid: req.authUser.uid, endpoint: 'cv:cover_letter', model: MODEL, status: 'ok', latencyMs: 0 });
+        }
         res.json(parseJsonFromText(response.text));
         return;
       }
@@ -1348,6 +1376,9 @@ Return ONLY a valid JSON object:
           });
           const parsed = normalizeParsedCv(parseJsonFromText(response.text));
           if (hasSubstantiveCvContent(parsed)) {
+            if (req.authUser?.uid) {
+              logAiUsage({ uid: req.authUser.uid, endpoint: 'cv:generate', model: MODEL, status: 'ok', latencyMs: 0 });
+            }
             res.json({
               ...parsed,
               extractionReport: buildExtractionReport({
@@ -1429,6 +1460,9 @@ Return ONLY a valid JSON object:
         },
       });
 
+      if (req.authUser?.uid) {
+        logAiUsage({ uid: req.authUser.uid, endpoint: 'cv:generate', model: MODEL, status: 'ok', latencyMs: 0 });
+      }
       res.json(parseJsonFromText(response.text));
     } catch (err) {
       const { status, message } = formatApiError(err);
@@ -1872,8 +1906,9 @@ ${questionCount >= 5 ? 'This was the final question. Mark isComplete = true, lea
   // INTERVIEW PROGRESS HISTORY (Persisted real user simulation sessions)
   app.get('/api/interview/history', requireFirebaseAuth, (req: AuthedRequest, res) => {
     const uid = req.authUser!.uid;
-    const sessions = listUserInterviewSessions(uid, 30);
     const entitlements = getUserEntitlements(req.authUser);
+    const historyLimit = entitlements.isPremium || entitlements.isAdmin ? 200 : 30;
+    const sessions = listUserInterviewSessions(uid, historyLimit);
     res.json({
       sessions,
       quotas: entitlements.quotas,
@@ -2231,6 +2266,20 @@ Return ONLY a valid JSON object in ${outputLang}:
         });
         return;
       }
+      if (mode === 'outreach' && !entitlements.isAdmin && entitlements.quotas) {
+        const q = entitlements.quotas;
+        if (q.monthlyCoverLettersLimit >= 0 && q.usedCoverLettersThisMonth >= q.monthlyCoverLettersLimit) {
+          res.status(403).json({
+            error: `Quota mensuel de lettres de motivation atteint (${q.usedCoverLettersThisMonth}/${q.monthlyCoverLettersLimit}).`,
+            code: 'QUOTA_EXCEEDED',
+            feature: 'cover_letter',
+            used: q.usedCoverLettersThisMonth,
+            limit: q.monthlyCoverLettersLimit,
+            remaining: 0,
+          });
+          return;
+        }
+      }
       if (mode === 'interview' && !entitlements.isAdmin && !entitlements.canUseInterviewCoach) {
         res.status(403).json({
           error: 'Le coach d’entretien n’est pas activé sur votre forfait actuel.',
@@ -2274,6 +2323,9 @@ Target Opportunity / Company: ${JSON.stringify(payload.opportunity)}`,
             },
           },
         });
+        if (req.authUser?.uid) {
+          logAiUsage({ uid: req.authUser.uid, endpoint: 'career:outreach', model: MODEL, status: 'ok', latencyMs: 0 });
+        }
         res.json(parseJsonFromText(response.text));
         return;
       }

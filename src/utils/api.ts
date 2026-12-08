@@ -365,10 +365,14 @@ export function verifyJobOffer(params: {
 
 export interface CvExtractionReportClient {
   fileName: string;
-  detectedFormat: 'pdf' | 'docx' | 'doc' | 'txt';
+  detectedFormat: 'pdf' | 'docx' | 'doc' | 'txt' | 'image';
   sizeBytes: number;
   extractedChars: number;
-  extractionMethod: 'gemini_pdf_multimodal' | 'gemini_structured' | 'deterministic_parser';
+  extractionMethod:
+    | 'gemini_pdf_multimodal'
+    | 'gemini_image_ocr'
+    | 'gemini_structured'
+    | 'deterministic_parser';
   sectionsDetected: {
     identity: boolean;
     contact: boolean;
@@ -1420,6 +1424,10 @@ export interface UserQuotaSnapshot {
   usedSearchesThisMonth: number;
   activeCampaignsCount: number;
   usedAiActionsThisMonth: number;
+  usedCoverLettersThisMonth?: number;
+  remainingCoverLetters?: number | null;
+  usedCvGenerationsThisMonth?: number;
+  remainingCvGenerations?: number | null;
   config: PlanQuotaConfig;
 }
 

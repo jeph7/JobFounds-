@@ -24,7 +24,9 @@ const firebaseConfig = {
   appId: (env.VITE_FIREBASE_APP_ID || '').trim() || firebaseConfigFile.appId,
 };
 const firestoreDatabaseId =
-  (env.VITE_FIREBASE_DATABASE_ID || '').trim() || firebaseConfigFile.firestoreDatabaseId || '(default)';
+  (env.VITE_FIREBASE_DATABASE_ID || '').trim() ||
+  (firebaseConfigFile as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  '(default)';
 
 const app = initializeApp(firebaseConfig);
 export const db =

@@ -86,6 +86,7 @@ import {
 } from './serverBillingEngine.ts';
 import {
   analyzeCampaignSearchProfile,
+  findRegisteredUserCv,
   runDualEngineCampaignCycle,
 } from './serverCampaignEngine.ts';
 import {
@@ -2470,6 +2471,20 @@ export function createIntelligenceRouter() {
       return;
     }
 
+    const workspace = getUserWorkspaceData(uid);
+    const registeredCv = findRegisteredUserCv(
+      Array.isArray(workspace?.cvs) ? workspace.cvs : [],
+      data.cvVersionId
+    );
+    if (!registeredCv) {
+      res.status(400).json({
+        error:
+          'Vous devez d’abord importer et enregistrer votre CV dans CV Boost avant de créer ou lancer une campagne.',
+        code: 'CV_REQUIRED',
+      });
+      return;
+    }
+
     // Sync any campaign-level excluded companies into the user's persistent exclusion list too
     for (const exName of data.excludedCompanies) {
       try {
@@ -2479,12 +2494,16 @@ export function createIntelligenceRouter() {
       }
     }
 
-    const workspace = getUserWorkspaceData(uid);
-    const analyzedProfile = analyzeCampaignSearchProfile(data, workspace?.profile || {});
+    const analyzedProfile = analyzeCampaignSearchProfile(
+      data,
+      workspace?.profile || {},
+      registeredCv
+    );
 
     const campaign = createCampaign({
       userId: uid,
       ...data,
+      cvVersionId: data.cvVersionId || String(registeredCv.id || ''),
       searchProfile: analyzedProfile,
       autoApplyEnabled: isPremium,
       consentGranted: true,
@@ -2555,7 +2574,15 @@ export function createIntelligenceRouter() {
 
     const workspace = getUserWorkspaceData(uid);
     const mergedForProfile = { ...existing, ...parsed.data };
-    const analyzedProfile = analyzeCampaignSearchProfile(mergedForProfile, workspace?.profile || {});
+    const registeredCv = findRegisteredUserCv(
+      Array.isArray(workspace?.cvs) ? workspace.cvs : [],
+      mergedForProfile.cvVersionId
+    );
+    const analyzedProfile = analyzeCampaignSearchProfile(
+      mergedForProfile,
+      workspace?.profile || {},
+      registeredCv
+    );
 
     const updated = updateCampaign(campaignId, uid, {
       ...parsed.data,
@@ -2633,6 +2660,14 @@ export function createIntelligenceRouter() {
       res.json(result);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Échec de l’exécution de la campagne.';
+      if (msg === 'CV_REQUIRED') {
+        res.status(400).json({
+          error:
+            'Vous devez d’abord importer et enregistrer votre CV dans CV Boost avant de lancer une campagne.',
+          code: 'CV_REQUIRED',
+        });
+        return;
+      }
       if (msg.startsWith('SEARCH_QUOTA_REACHED')) {
         res.status(429).json({ error: msg, code: 'SEARCH_QUOTA_REACHED' });
         return;

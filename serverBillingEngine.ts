@@ -60,7 +60,7 @@ async function sendBillingLifecycleEmail(params: {
   headline: string;
   bodyText: string;
 }): Promise<void> {
-  const apiKey = (process.env.RESEND_API_KEY || '').trim();
+  const apiKey = readBillingEnv('RESEND_API_KEY');
   const fromEmail = getResendFromEmail();
   const to = (params.to || '').trim();
   if (!apiKey || !fromEmail || !to || !to.includes('@')) return;
@@ -151,6 +151,10 @@ export interface UserQuotaSnapshot {
   remainingAuto: number | null; // null = unlimited
   usedInterviewsThisMonth: number;
   remainingInterviews: number | null; // null = unlimited
+  usedCoverLettersThisMonth: number;
+  remainingCoverLetters: number | null; // null = unlimited
+  usedCvGenerationsThisMonth: number;
+  remainingCvGenerations: number | null; // null = unlimited
   config: PlanQuotaConfigRecord;
 }
 
@@ -366,7 +370,13 @@ export function buildUserQuotaSnapshot(
   const interviewsUsed = uid ? countUserInterviewsInCurrentMonth(uid) : 0;
   const extraUsage = uid
     ? countUserMonthlyUsageMetrics(uid)
-    : { searchesThisMonth: 0, aiActionsThisMonth: 0, activeCampaigns: 0 };
+    : {
+        searchesThisMonth: 0,
+        aiActionsThisMonth: 0,
+        activeCampaigns: 0,
+        coverLettersThisMonth: 0,
+        cvGenerationsThisMonth: 0,
+      };
 
   if (isAdmin) {
     return {
@@ -390,6 +400,10 @@ export function buildUserQuotaSnapshot(
       remainingAuto: null,
       usedInterviewsThisMonth: interviewsUsed,
       remainingInterviews: null,
+      usedCoverLettersThisMonth: extraUsage.coverLettersThisMonth,
+      remainingCoverLetters: null,
+      usedCvGenerationsThisMonth: extraUsage.cvGenerationsThisMonth,
+      remainingCvGenerations: null,
       config,
     };
   }
@@ -406,6 +420,14 @@ export function buildUserQuotaSnapshot(
     config.monthlyInterviewSimulations < 0
       ? null
       : Math.max(0, config.monthlyInterviewSimulations - interviewsUsed);
+  const remainingCoverLetters =
+    config.monthlyCoverLetters < 0
+      ? null
+      : Math.max(0, config.monthlyCoverLetters - extraUsage.coverLettersThisMonth);
+  const remainingCvGenerations =
+    config.monthlyCvGenerations < 0
+      ? null
+      : Math.max(0, config.monthlyCvGenerations - extraUsage.cvGenerationsThisMonth);
 
   return {
     planId: effectivePlanId,
@@ -428,6 +450,10 @@ export function buildUserQuotaSnapshot(
     remainingAuto,
     usedInterviewsThisMonth: interviewsUsed,
     remainingInterviews,
+    usedCoverLettersThisMonth: extraUsage.coverLettersThisMonth,
+    remainingCoverLetters,
+    usedCvGenerationsThisMonth: extraUsage.cvGenerationsThisMonth,
+    remainingCvGenerations,
     config,
   };
 }

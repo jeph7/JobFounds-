@@ -1,6 +1,26 @@
-import { isSourceEnabled, listAllActiveCareerJobs, recordSourceCall } from './serverEngineDb.ts';
+import { GoogleGenAI } from '@google/genai';
+import {
+  getDailyAiUsageSummary,
+  isSourceEnabled,
+  listAllActiveCareerJobs,
+  logAiUsage,
+  recordSourceCall,
+} from './serverEngineDb.ts';
 import { detectScamRedFlags } from './serverApplicationEngine.ts';
-import { clampStr, sanitizeHttpUrl } from './serverSecurity.ts';
+import { getDeployVaultEnvValue } from './serverDeployEngine.ts';
+import { clampStr, isSafePublicHttpUrl, sanitizeHttpUrl } from './serverSecurity.ts';
+
+const FEED_GEMINI_MODEL = 'gemini-4-hydrogen';
+
+function readFeedEnv(key: string): string {
+  const fromProcess = (process.env[key] || '').trim();
+  if (fromProcess) return fromProcess;
+  try {
+    return (getDeployVaultEnvValue(key) || '').trim();
+  } catch {
+    return '';
+  }
+}
 
 export interface NormalizedFeedJob {
   id: string;
@@ -1140,7 +1160,7 @@ async function fetchReliefWebJobs(
   countryTokens: string[]
 ): Promise<NormalizedFeedJob[]> {
   if (!isSourceEnabled('reliefweb_api')) return [];
-  const appName = (process.env.RELIEFWEB_APPNAME || '').trim();
+  const appName = readFeedEnv('RELIEFWEB_APPNAME');
   if (!appName) return []; // ReliefWeb API v2 requires an approved appname (https://apidoc.reliefweb.int/#appname)
 
   const params = new URLSearchParams({
@@ -1324,8 +1344,8 @@ async function fetchAdzunaJobs(
   queryText: string,
   countryTokens: string[]
 ): Promise<NormalizedFeedJob[]> {
-  const appId = (process.env.ADZUNA_APP_ID || '').trim();
-  const appKey = (process.env.ADZUNA_APP_KEY || '').trim();
+  const appId = readFeedEnv('ADZUNA_APP_ID');
+  const appKey = readFeedEnv('ADZUNA_APP_KEY');
   if (!appId || !appKey || !isSourceEnabled('adzuna_api')) return [];
 
   const cc = mapCountryToAdzunaCode(countryTokens);
@@ -1416,7 +1436,7 @@ async function fetchJoobleJobs(
   queryText: string,
   countryTokens: string[]
 ): Promise<NormalizedFeedJob[]> {
-  const apiKey = (process.env.JOOBLE_API_KEY || '').trim();
+  const apiKey = readFeedEnv('JOOBLE_API_KEY');
   if (!apiKey || !isSourceEnabled('jooble_api')) return [];
 
   const fetchPage = async (page: string): Promise<any[]> => {
@@ -1638,6 +1658,622 @@ async function fetchWeWorkRemotelyRss(): Promise<NormalizedFeedJob[]> {
   }
 }
 
+interface MultiSectorAtsBoard {
+  provider: 'smartrecruiters' | 'greenhouse';
+  slug: string;
+  companyName: string;
+  sectorTag: string;
+  keywords: RegExp;
+}
+
+const MULTI_SECTOR_ATS_BOARDS: MultiSectorAtsBoard[] = [
+  // Agriculture & Food
+  {
+    provider: 'smartrecruiters',
+    slug: 'SyngentaGroup',
+    companyName: 'Syngenta Group',
+    sectorTag: 'Agriculture & Food',
+    keywords: /agri|agro|farm|crop|seed|plant|bio|food|chem|envir|rural|terrain|supply|field|soil|terre|elevage/i,
+  },
+  {
+    provider: 'smartrecruiters',
+    slug: 'LouisDreyfusCompany',
+    companyName: 'Louis Dreyfus Company',
+    sectorTag: 'Agriculture & Food',
+    keywords: /agri|agro|food|commodit|grain|cotton|coffee|sugar|plant|operat|logisti|supply|financ|trade|farm/i,
+  },
+  {
+    provider: 'greenhouse',
+    slug: 'oneacrefund',
+    companyName: 'One Acre Fund',
+    sectorTag: 'Agriculture & NGO',
+    keywords: /agri|agro|farm|rural|ong|ngo|organi|develop|humanit|program|field|africa|kenya|rwanda|social|grant/i,
+  },
+  // Healthcare & Medical
+  {
+    provider: 'greenhouse',
+    slug: 'onemedical',
+    companyName: 'One Medical',
+    sectorTag: 'Healthcare & Medical',
+    keywords: /sant|health|medic|doct|nurs|infirm|clinic|care|patient|pharma|therap|soin|hopit|assist/i,
+  },
+  {
+    provider: 'smartrecruiters',
+    slug: 'Eurofins',
+    companyName: 'Eurofins',
+    sectorTag: 'Healthcare & Science',
+    keywords: /sant|health|lab|bio|chem|pharma|nurs|infirm|clinic|food|agro|scien|qualit|microbio|diagnost/i,
+  },
+  {
+    provider: 'greenhouse',
+    slug: 'mavenclinic',
+    companyName: 'Maven Clinic',
+    sectorTag: 'Healthcare & Medical',
+    keywords: /sant|health|medic|nurs|infirm|clinic|care|patient|therap|psych|sage|midwif/i,
+  },
+  // Civil Engineering, Construction & Infrastructure
+  {
+    provider: 'smartrecruiters',
+    slug: 'SGS',
+    companyName: 'SGS',
+    sectorTag: 'Civil Engineering & Inspection',
+    keywords: /civil|btp|construc|infra|travaux|chantier|structur|geotech|inspect|qualit|agri|envir|mining|energ|engin|ingenieur/i,
+  },
+  {
+    provider: 'smartrecruiters',
+    slug: 'BoschGroup',
+    companyName: 'Bosch',
+    sectorTag: 'Engineering & Industry',
+    keywords: /civil|mecan|mechan|electr|industr|manufact|mainten|engin|ingenieur|infra|energ|auto|qualit|logist|project|projet/i,
+  },
+  {
+    provider: 'smartrecruiters',
+    slug: 'Colliers',
+    companyName: 'Colliers',
+    sectorTag: 'Civil Engineering & Real Estate',
+    keywords: /civil|construc|btp|archit|real estate|immobil|projet|project|infra|building|batiment|facilit|urban|valuat/i,
+  },
+  // Education & Teaching
+  {
+    provider: 'greenhouse',
+    slug: 'achievementfirst',
+    companyName: 'Achievement First',
+    sectorTag: 'Education & Teaching',
+    keywords: /prof|enseign|teach|educ|school|ecole|academ|math|scien|hist|lang|student|princip|direct|pedagog|format|tuteur|tutor/i,
+  },
+  {
+    provider: 'greenhouse',
+    slug: 'teachforall',
+    companyName: 'Teach For All',
+    sectorTag: 'Education & NGO',
+    keywords: /prof|enseign|teach|educ|school|ecole|ong|ngo|organi|program|develop|lead|format|academ/i,
+  },
+  // NGO & International Organizations
+  {
+    provider: 'greenhouse',
+    slug: 'givedirectly',
+    companyName: 'GiveDirectly',
+    sectorTag: 'NGO & International Organizations',
+    keywords: /ong|ngo|organi|humanit|nonprofit|develop|program|coord|field|africa|social|grant|fund|donor|eval|m&e/i,
+  },
+  {
+    provider: 'greenhouse',
+    slug: 'humanrightswatch',
+    companyName: 'Human Rights Watch',
+    sectorTag: 'NGO & International Organizations',
+    keywords: /ong|ngo|organi|humanit|right|droit|legal|jurist|avocat|advoc|research|cherch|polic|internat|program|coord/i,
+  },
+  {
+    provider: 'greenhouse',
+    slug: 'clintonfoundation',
+    companyName: 'Clinton Foundation',
+    sectorTag: 'NGO & International Organizations',
+    keywords: /ong|ngo|organi|foundat|humanit|develop|sant|health|climat|agri|program|coord|caribbean|haiti|africa|grant/i,
+  },
+  {
+    provider: 'greenhouse',
+    slug: 'aclu',
+    companyName: 'ACLU',
+    sectorTag: 'Legal & Nonprofit',
+    keywords: /droit|jurist|avocat|legal|law|attorney|counsel|ong|ngo|organi|nonprofit|advoc|polic|communi/i,
+  },
+  // Hospitality, Culinary & Facilities
+  {
+    provider: 'smartrecruiters',
+    slug: 'Accor',
+    companyName: 'Accor',
+    sectorTag: 'Hospitality & Services',
+    keywords: /hotel|hospital|recept|cuisin|chef|restaur|touris|event|accueil|client|financ|rh|hr|manag/i,
+  },
+  {
+    provider: 'smartrecruiters',
+    slug: 'Sodexo',
+    companyName: 'Sodexo',
+    sectorTag: 'Facilities, Food & Healthcare Services',
+    keywords: /cuisin|chef|nutrit|food|facilit|mainten|hospital|hotel|sant|health|technic|operat|logist|manag/i,
+  },
+  // Construction Materials, Industry & Education
+  {
+    provider: 'smartrecruiters',
+    slug: 'SaintGobain',
+    companyName: 'Saint-Gobain',
+    sectorTag: 'Construction, Industry & Materials',
+    keywords: /civil|btp|construc|materi|industr|mecan|electr|ingenieur|engineer|supply|logist|financ|compta|sales|commerc/i,
+  },
+  {
+    provider: 'greenhouse',
+    slug: 'coursera',
+    companyName: 'Coursera',
+    sectorTag: 'Education & Learning',
+    keywords: /educat|teach|prof|enseign|format|academ|universit|pedagog|content|program|sales|operat/i,
+  },
+  {
+    provider: 'greenhouse',
+    slug: 'khanacademy',
+    companyName: 'Khan Academy',
+    sectorTag: 'Education & Nonprofit',
+    keywords: /educat|teach|prof|enseign|format|academ|school|ecole|ong|ngo|nonprofit|content|curricul/i,
+  },
+  {
+    provider: 'smartrecruiters',
+    slug: 'Eurofins',
+    companyName: 'Eurofins',
+    sectorTag: 'Healthcare, Laboratory, Food & Environment',
+    keywords: /sant|health|med|biolog|lab|laborat|pharma|chim|chem|agri|agro|food|aliment|environ|qualit|technic|ingenieur|engineer|scien/i,
+  },
+  {
+    provider: 'smartrecruiters',
+    slug: 'BoschGroup',
+    companyName: 'Bosch',
+    sectorTag: 'Engineering, Construction Systems, Energy & Industry',
+    keywords: /ingenieur|engineer|civil|mecan|electr|industr|energ|btp|construc|facilit|logist|supply|financ|compta|rh|hr|project|projet|manag|mainten/i,
+  },
+  {
+    provider: 'greenhouse',
+    slug: 'oneacrefund',
+    companyName: 'One Acre Fund',
+    sectorTag: 'Agriculture, Agronomy & International NGO',
+    keywords: /agri|agronom|farm|crop|soil|rural|ong|ngo|organi|humanit|develop|program|coord|field|africa|supply|logist|financ/i,
+  },
+  {
+    provider: 'greenhouse',
+    slug: 'duolingo',
+    companyName: 'Duolingo',
+    sectorTag: 'Education & Linguistics',
+    keywords: /educat|teach|prof|enseign|format|linguist|lang|curricul|pedagog|academ|design|product/i,
+  },
+  {
+    provider: 'greenhouse',
+    slug: 'zocdoc',
+    companyName: 'Zocdoc',
+    sectorTag: 'Healthcare & Medical Services',
+    keywords: /sant|health|medic|clinic|patient|doctor|nurse|infirm|hospital|care|sales|operat/i,
+  },
+  {
+    provider: 'greenhouse',
+    slug: 'wikimedia',
+    companyName: 'Wikimedia Foundation',
+    sectorTag: 'Education, Research & International NGO',
+    keywords: /ong|ngo|organi|nonprofit|educat|research|cherch|legal|droit|jurist|polic|communi|program|grant/i,
+  },
+  {
+    provider: 'smartrecruiters',
+    slug: 'Equinox',
+    companyName: 'Equinox',
+    sectorTag: 'Health, Wellness & Hospitality',
+    keywords: /health|sant|well|coach|train|sport|hotel|hospital|recept|manag|sales|operat/i,
+  },
+];
+
+function mapQueryForGlobalAts(rawQuery: string): string {
+  const clean = stripAccents(rawQuery).trim();
+  if (!clean) return '';
+  const map: Array<[RegExp, string]> = [
+    [/ingenieur\s+civil|genie\s+civil|btp|conducteur\s+de\s+travaux/i, 'civil'],
+    [/agronom|agricult|agricole|agroaliment/i, 'agriculture'],
+    [/infirmier|infirmiere|soignant/i, 'nurse'],
+    [/medecin|docteur/i, 'physician'],
+    [/pharmacien/i, 'pharmacist'],
+    [/professeur|enseignant|instituteur|formateur/i, 'teacher'],
+    [/organisation|humanitaire|\bong\b/i, 'program'],
+    [/cuisinier/i, 'chef'],
+    [/hotellerie|receptionniste/i, 'hotel'],
+    [/juriste|avocat/i, 'legal'],
+    [/comptable/i, 'accountant'],
+    [/architecte/i, 'architect'],
+    [/mecanique/i, 'mechanical'],
+    [/electrique|electricien/i, 'electrical'],
+    [/logistique/i, 'logistics'],
+  ];
+  for (const [rx, en] of map) {
+    if (rx.test(clean)) return en;
+  }
+  return clean.split(/\s+/).slice(0, 3).join(' ');
+}
+
+const ISO2_COUNTRY_NAMES: Record<string, string> = {
+  fr: 'France',
+  us: 'United States',
+  ca: 'Canada',
+  gb: 'United Kingdom',
+  uk: 'United Kingdom',
+  ch: 'Switzerland',
+  de: 'Germany',
+  es: 'Spain',
+  it: 'Italy',
+  be: 'Belgium',
+  nl: 'Netherlands',
+  pt: 'Portugal',
+  ie: 'Ireland',
+  lu: 'Luxembourg',
+  at: 'Austria',
+  pl: 'Poland',
+  se: 'Sweden',
+  dk: 'Denmark',
+  no: 'Norway',
+  fi: 'Finland',
+  br: 'Brazil',
+  mx: 'Mexico',
+  co: 'Colombia',
+  ar: 'Argentina',
+  cl: 'Chile',
+  pe: 'Peru',
+  ht: 'Haiti',
+  do: 'Dominican Republic',
+  jm: 'Jamaica',
+  gp: 'Guadeloupe',
+  mq: 'Martinique',
+  sn: 'Senegal',
+  ci: 'Ivory Coast',
+  ma: 'Morocco',
+  tn: 'Tunisia',
+  dz: 'Algeria',
+  cm: 'Cameroon',
+  ke: 'Kenya',
+  za: 'South Africa',
+  ng: 'Nigeria',
+  gh: 'Ghana',
+  rw: 'Rwanda',
+  ug: 'Uganda',
+  tz: 'Tanzania',
+  au: 'Australia',
+  nz: 'New Zealand',
+  sg: 'Singapore',
+  in: 'India',
+  jp: 'Japan',
+  ae: 'United Arab Emirates',
+  sa: 'Saudi Arabia',
+  qa: 'Qatar',
+};
+
+async function fetchSmartRecruitersLiveBoard(
+  board: MultiSectorAtsBoard,
+  srQuery: string,
+  limit = 16
+): Promise<NormalizedFeedJob[]> {
+  const params = new URLSearchParams({ limit: String(limit) });
+  if (srQuery) params.set('q', srQuery);
+  const data = await fetchJsonWithTimeout(
+    `https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(board.slug)}/postings?${params.toString()}`,
+    4500
+  );
+  const items: any[] = Array.isArray(data?.content) ? data.content : [];
+  return items
+    .map((item, idx): NormalizedFeedJob | null => {
+      const title = clampStr(item?.name, 160);
+      const id = String(item?.id || idx);
+      const url = sanitizeHttpUrl(
+        `https://jobs.smartrecruiters.com/${board.slug}/${id}`
+      );
+      if (!title || !url) return null;
+      const city = clampStr(item?.location?.city || item?.location?.region || 'International', 80);
+      const countryCode = clampStr(item?.location?.country || '', 40).toLowerCase();
+      const countryName = ISO2_COUNTRY_NAMES[countryCode] || (countryCode ? countryCode.toUpperCase() : 'International');
+      const isRemote = Boolean(item?.location?.remote);
+      const workMode: NormalizedFeedJob['workMode'] = isRemote
+        ? 'Remote'
+        : /hybrid/i.test(`${title} ${item?.location?.region || ''}`)
+          ? 'Hybrid'
+          : 'On-site';
+      const dept = clampStr(item?.department?.label || board.sectorTag, 80);
+      const published = typeof item?.releasedDate === 'string' && item.releasedDate.length >= 10
+        ? item.releasedDate.slice(0, 10)
+        : new Date().toISOString().slice(0, 10);
+      return {
+        id: `feed_sr_${board.slug.toLowerCase()}_${id}`,
+        title,
+        company: board.companyName,
+        country: countryName,
+        city: isRemote ? `Remote (${city})` : city,
+        workMode,
+        contractType: /intern|stage/i.test(title)
+          ? 'Internship'
+          : /contract|cdd|temp/i.test(title)
+            ? 'Contract'
+            : /part[- ]?time/i.test(title)
+              ? 'Part-time'
+              : 'Full-time',
+        experienceLevel: /senior|lead|director|head|principal|manager/i.test(title)
+          ? 'Senior'
+          : /intern|junior|entry|graduate|assistant/i.test(title)
+            ? 'Junior'
+            : 'Mid-level',
+        degreeRequired: 'See official listing',
+        salaryRange: 'See official listing',
+        languages: ['fr', 'be', 'ch', 'ca', 'ht', 'sn', 'ci', 'ma', 'tn', 'cm', 'lu', 'gp', 'mq'].includes(countryCode)
+          ? ['French', 'English']
+          : ['English'],
+        skills: [dept, board.sectorTag].filter(Boolean),
+        publishedDate: published,
+        sourceName: `Official ATS · ${board.companyName}`,
+        sourceUrl: url,
+        verificationStatus: 'Verified',
+        verificationSummary: `Live official job retrieved directly from ${board.companyName} SmartRecruiters portal.`,
+        description: `${title} — ${dept} at ${board.companyName} (${city}, ${countryName}).`,
+        recruiterHint: `Official Careers · ${board.companyName}`,
+        visaSponsorship: 'See official listing',
+      };
+    })
+    .filter((x): x is NormalizedFeedJob => Boolean(x));
+}
+
+async function fetchGreenhouseLiveBoard(
+  board: MultiSectorAtsBoard,
+  limit = 25
+): Promise<NormalizedFeedJob[]> {
+  const data = await fetchJsonWithTimeout(
+    `https://boards-api.greenhouse.io/v1/boards/${encodeURIComponent(board.slug)}/jobs`,
+    4500
+  );
+  const items: any[] = Array.isArray(data?.jobs) ? data.jobs : [];
+  return items
+    .slice(0, limit)
+    .map((item, idx): NormalizedFeedJob | null => {
+      const title = clampStr(item?.title, 160);
+      const url = sanitizeHttpUrl(item?.absolute_url);
+      if (!title || !url) return null;
+      const loc = clampStr(item?.location?.name || 'International', 100);
+      const workMode: NormalizedFeedJob['workMode'] = /remote|anywhere|worldwide/i.test(loc)
+        ? 'Remote'
+        : /hybrid/i.test(loc)
+          ? 'Hybrid'
+          : 'On-site';
+      const published = typeof item?.updated_at === 'string' && item.updated_at.length >= 10
+        ? item.updated_at.slice(0, 10)
+        : new Date().toISOString().slice(0, 10);
+      return {
+        id: `feed_gh_${board.slug}_${item?.id || idx}`,
+        title,
+        company: board.companyName,
+        country: /remote|worldwide/i.test(loc) ? 'Worldwide' : loc,
+        city: loc,
+        workMode,
+        contractType: /intern|fellow/i.test(title)
+          ? 'Internship'
+          : /contract|consult/i.test(title)
+            ? 'Contract'
+            : /part[- ]?time/i.test(title)
+              ? 'Part-time'
+              : 'Full-time',
+        experienceLevel: /senior|lead|director|head|principal|manager|chief/i.test(title)
+          ? 'Senior'
+          : /intern|junior|entry|associate|assistant/i.test(title)
+            ? 'Junior'
+            : 'Mid-level',
+        degreeRequired: 'See official listing',
+        salaryRange: 'See official listing',
+        languages: /france|paris|geneva|gen[eè]ve|montreal|haiti|senegal|dakar|abidjan/i.test(loc)
+          ? ['French', 'English']
+          : ['English'],
+        skills: [board.sectorTag],
+        publishedDate: published,
+        sourceName: `Official ATS · ${board.companyName}`,
+        sourceUrl: url,
+        verificationStatus: 'Verified',
+        verificationSummary: `Live official job retrieved directly from ${board.companyName} Greenhouse portal.`,
+        description: `${title} — ${board.sectorTag} at ${board.companyName} (${loc}).`,
+        recruiterHint: `Official Careers · ${board.companyName}`,
+        visaSponsorship: 'See official listing',
+      };
+    })
+    .filter((x): x is NormalizedFeedJob => Boolean(x));
+}
+
+async function fetchMultiSectorLiveAtsJobs(queryText: string): Promise<NormalizedFeedJob[]> {
+  const cleanQ = stripAccents(queryText || '').trim();
+  const matchedBoards = cleanQ
+    ? MULTI_SECTOR_ATS_BOARDS.filter((b) => b.keywords.test(cleanQ))
+    : [
+        // Balanced cross-sector default slice when browsing without a query
+        MULTI_SECTOR_ATS_BOARDS[0], // Syngenta (Agriculture)
+        MULTI_SECTOR_ATS_BOARDS[3], // One Medical (Healthcare)
+        MULTI_SECTOR_ATS_BOARDS[6], // SGS (Civil Engineering & Inspection)
+        MULTI_SECTOR_ATS_BOARDS[9], // Achievement First (Education / Teaching)
+        MULTI_SECTOR_ATS_BOARDS[11], // GiveDirectly (NGO / International Org)
+        MULTI_SECTOR_ATS_BOARDS[15], // Accor (Hospitality)
+      ];
+
+  // If the user typed a specific non-matching query (e.g. a specialty job title), probe the broadest multi-sector SmartRecruiters boards with `?q=`
+  const selectedBoards =
+    matchedBoards.length > 0
+      ? matchedBoards.slice(0, 7)
+      : MULTI_SECTOR_ATS_BOARDS.filter((b) => b.provider === 'smartrecruiters').slice(0, 6);
+
+  const srQuery = mapQueryForGlobalAts(cleanQ);
+  const results = await Promise.allSettled(
+    selectedBoards.map((board) =>
+      board.provider === 'smartrecruiters'
+        ? withProviderFeedCache(`sr_live::${board.slug}::${srQuery || 'all'}`, () =>
+            fetchSmartRecruitersLiveBoard(board, srQuery, 18)
+          )
+        : withProviderFeedCache(`gh_live::${board.slug}`, () =>
+            fetchGreenhouseLiveBoard(board, 45)
+          )
+    )
+  );
+
+  const out: NormalizedFeedJob[] = [];
+  for (const r of results) {
+    if (r.status === 'fulfilled' && r.value.length > 0) {
+      out.push(...r.value);
+    }
+  }
+  return out;
+}
+
+const GROUNDED_WEB_CACHE_TTL_MS = 15 * 60_000;
+const groundedWebJobsCache = new Map<string, { jobs: NormalizedFeedJob[]; fetchedAt: number }>();
+
+async function fetchGroundedMultiSectorWebJobs(
+  queryText: string,
+  countryTokens: string[],
+  cityText: string
+): Promise<NormalizedFeedJob[]> {
+  const apiKey = readFeedEnv('GEMINI_API_KEY');
+  if (!apiKey) return [];
+  if (!queryText && countryTokens.length === 0 && !cityText) return [];
+  const budget = getDailyAiUsageSummary();
+  if (!budget.withinBudget) return [];
+
+  const cacheKey = `${queryText.toLowerCase()}::${countryTokens.join(',').toLowerCase()}::${cityText.toLowerCase()}`;
+  const cached = groundedWebJobsCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < GROUNDED_WEB_CACHE_TTL_MS) {
+    return cached.jobs;
+  }
+
+  const startedAt = Date.now();
+  const targetRole = queryText || 'Emploi / Offre active';
+  const targetGeo = [cityText, ...countryTokens].filter(Boolean).join(', ') || 'International';
+
+  try {
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+    const prompt = `Search the live web using Google Search to find 6 to 10 REAL, CURRENTLY OPEN job postings matching:
+Role / Field: ${targetRole}
+Location / Country: ${targetGeo}
+
+RULES:
+1. Return ONLY real, currently active job postings found verbatim in live Google Search results from real employer career pages, hospitals, universities, schools, NGOs, UN agencies, ReliefWeb, government portals, agricultural/engineering firms, or legitimate job boards.
+2. NEVER fabricate any job title, company, or URL. Every URL must be a real public https:// URL returned by search.
+3. Return ONLY valid JSON (no markdown fences):
+{
+  "jobs": [
+    {
+      "title": "Exact job title",
+      "company": "Exact employer or organization name",
+      "country": "Country name",
+      "city": "City or Remote",
+      "workMode": "Remote | Hybrid | On-site",
+      "contractType": "Full-time | Part-time | Contract | Internship | Freelance",
+      "sourceName": "Name of official site or portal",
+      "sourceUrl": "https://...",
+      "skills": ["Skill 1", "Skill 2"],
+      "description": "Concise 1-2 sentence factual summary"
+    }
+  ]
+}`;
+
+    let response: any = null;
+    let usedModel = FEED_GEMINI_MODEL;
+    for (const candidateModel of [FEED_GEMINI_MODEL, 'gemini-3.1-flash-lite']) {
+      try {
+        response = await ai.models.generateContent({
+          model: candidateModel,
+          contents: prompt,
+          config: { tools: [{ googleSearch: {} }] },
+        });
+        usedModel = candidateModel;
+        break;
+      } catch {
+        response = null;
+      }
+    }
+    if (!response) return [];
+
+    const rawText = (response.text || '').trim();
+    const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+    const parsed = jsonMatch ? JSON.parse(jsonMatch[0]) : null;
+    const rawItems: any[] = Array.isArray(parsed?.jobs) ? parsed.jobs : [];
+
+    logAiUsage({
+      uid: 'system_job_feed',
+      endpoint: 'job_feeds:grounded_web_discovery',
+      model: usedModel,
+      promptTokens: 700,
+      outputTokens: 650,
+      status: 'ok',
+      latencyMs: Date.now() - startedAt,
+    });
+
+    const today = new Date().toISOString().slice(0, 10);
+    const jobs: NormalizedFeedJob[] = [];
+    for (let i = 0; i < Math.min(rawItems.length, 12); i++) {
+      const item = rawItems[i];
+      const title = clampStr(item?.title, 160);
+      const company = clampStr(item?.company, 120);
+      const url = sanitizeHttpUrl(item?.sourceUrl);
+      if (!title || !company || !url || !isSafePublicHttpUrl(url)) continue;
+      if (detectScamRedFlags(`${title} ${item?.description || ''}`).length > 0) continue;
+      const rawMode = String(item?.workMode || 'On-site');
+      const workMode: NormalizedFeedJob['workMode'] =
+        rawMode === 'Remote' || rawMode === 'Hybrid' ? rawMode : 'On-site';
+      const rawContract = String(item?.contractType || 'Full-time');
+      const contractType: NormalizedFeedJob['contractType'] =
+        rawContract === 'Part-time' ||
+        rawContract === 'Contract' ||
+        rawContract === 'Internship' ||
+        rawContract === 'Freelance'
+          ? rawContract
+          : 'Full-time';
+      const country = clampStr(item?.country || countryTokens[0] || 'International', 80);
+      const city = clampStr(item?.city || country, 80);
+      jobs.push({
+        id: `feed_web_${Date.now().toString(36)}_${i}`,
+        title,
+        company,
+        country,
+        city,
+        workMode,
+        contractType,
+        experienceLevel: /senior|lead|director|chef|responsable|principal/i.test(title)
+          ? 'Senior'
+          : /junior|stage|intern|assistant/i.test(title)
+            ? 'Junior'
+            : 'Mid-level',
+        degreeRequired: 'Voir offre officielle',
+        salaryRange: 'Voir offre officielle',
+        languages: /haiti|france|canada|quebec|montreal|suisse|belgique|senegal|maroc|cote|cameroun/i.test(
+          `${country} ${city} ${title}`
+        )
+          ? ['French', 'English']
+          : ['English'],
+        skills: Array.isArray(item?.skills)
+          ? item.skills.map((s: any) => clampStr(s, 50)).filter(Boolean).slice(0, 6)
+          : [targetRole],
+        publishedDate: today,
+        sourceName: clampStr(item?.sourceName || 'Live Web Career Search', 90),
+        sourceUrl: url,
+        verificationStatus: 'Partially Verified',
+        verificationSummary: 'Live job opportunity retrieved directly from public employer/portal web search.',
+        description: clampStr(item?.description || `${title} — ${company} (${city}, ${country}).`, 600),
+        recruiterHint: `Careers · ${company}`,
+        visaSponsorship: 'Voir offre officielle',
+      });
+    }
+
+    if (groundedWebJobsCache.size > 60) {
+      const oldest = groundedWebJobsCache.keys().next().value;
+      if (oldest) groundedWebJobsCache.delete(oldest);
+    }
+    groundedWebJobsCache.set(cacheKey, { jobs, fetchedAt: Date.now() });
+    return jobs;
+  } catch {
+    return [];
+  }
+}
+
 export async function fetchAggregatedLiveJobFeeds(filters: {
   query?: string;
   country?: string;
@@ -1663,6 +2299,7 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
   const jobicyGeoKey = mapCountryToJobicyGeo(ctryTokens) || 'global';
   const adzunaKey = mapCountryToAdzunaCode(ctryTokens);
   const [
+    multiSectorAts,
     arbeitnow,
     remotive,
     muse,
@@ -1675,6 +2312,7 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
     adzuna,
     jooble,
   ] = await Promise.all([
+    withProviderFeedCache(`multisector_ats::${q || 'balanced'}`, () => fetchMultiSectorLiveAtsJobs(q)),
     withProviderFeedCache('arbeitnow::all', () => fetchArbeitnowJobs()),
     withProviderFeedCache(`remotive::${q || 'all'}`, () => fetchRemotiveJobs(q)),
     withProviderFeedCache('themuse::page1', () => fetchMuseJobs()),
@@ -1693,7 +2331,7 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
   ]);
 
   const activeProviders: string[] = [];
-  if (verifiedAts.length) activeProviders.push('Official ATS (Greenhouse/Lever/Ashby/Workday/SmartRecruiters/Recruitee/Workable)');
+  if (verifiedAts.length || multiSectorAts.length) activeProviders.push('Official ATS (Greenhouse/Lever/Ashby/Workday/SmartRecruiters/Recruitee/Workable)');
   if (reliefweb.length) activeProviders.push('ReliefWeb UN OCHA (Multi-Sector Global)');
   if (adzuna.length) activeProviders.push('Adzuna Multi-Sector');
   if (jooble.length) activeProviders.push('Jooble International');
@@ -1708,6 +2346,7 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
 
   // Official ATS and verified multi-sector jobs come first so verified listings take priority over duplicate aggregator entries
   const combined = [
+    ...multiSectorAts,
     ...verifiedAts,
     ...reliefweb,
     ...adzuna,
@@ -1724,49 +2363,98 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
   const seenSemantic = new Set<string>();
   let filteredOutCount = 0;
 
-  const scored: Array<{ job: NormalizedFeedJob; geoScore: number }> = [];
-
   const QUERY_STOPWORDS = new Set([
     'de', 'du', 'des', 'le', 'la', 'les', 'en', 'et', 'ou', 'un', 'une', 'pour', 'avec', 'dans', 'sur',
     'the', 'and', 'or', 'for', 'with', 'in', 'of', 'at', 'to', 'a', 'an', 'h', 'f', 'hf', 'm', 'w',
   ]);
   const BILINGUAL_SYNONYMS: Record<string, string[]> = {
-    developpeur: ['developer', 'engineer', 'software', 'dev', 'programmer'],
-    developer: ['developpeur', 'engineer', 'software', 'dev'],
-    ingenieur: ['engineer', 'developer', 'architect'],
-    engineer: ['ingenieur', 'developer'],
-    logiciel: ['software', 'application', 'web'],
-    software: ['logiciel', 'developer', 'engineer'],
-    fullstack: ['full', 'stack', 'full-stack'],
-    frontend: ['front', 'react', 'vue', 'angular', 'ui'],
-    backend: ['back', 'node', 'python', 'java', 'api', 'server'],
-    comptable: ['accountant', 'accounting', 'finance', 'audit', 'bookkeeper'],
-    accountant: ['comptable', 'accounting', 'finance'],
-    commercial: ['sales', 'business', 'account', 'executive', 'bdr', 'sdr'],
-    sales: ['commercial', 'account', 'business'],
-    projet: ['project', 'program', 'delivery', 'scrum'],
-    project: ['projet', 'program', 'delivery'],
-    produit: ['product', 'owner'],
-    product: ['produit', 'owner'],
-    marketing: ['growth', 'digital', 'brand', 'content', 'seo'],
-    logistique: ['logistics', 'supply', 'chain', 'operations'],
-    logistics: ['logistique', 'supply', 'operations'],
-    infirmier: ['nurse', 'nursing', 'clinical', 'healthcare'],
-    nurse: ['infirmier', 'infirmiere', 'clinical', 'healthcare'],
-    rh: ['hr', 'human', 'recruiter', 'talent', 'people'],
-    recruteur: ['recruiter', 'talent', 'hr', 'acquisition'],
-    securite: ['security', 'cybersecurity', 'infosec'],
-    security: ['securite', 'cybersecurity'],
-    donnees: ['data', 'analytics', 'bi', 'scientist'],
-    data: ['donnees', 'analytics', 'scientist', 'analyst'],
+    developpeur: ['developer', 'software', 'programmer'],
+    developer: ['developpeur', 'software', 'programmer'],
+    ingenieur: ['engineer', 'engineering'],
+    engineer: ['ingenieur', 'engineering'],
+    logiciel: ['software', 'application'],
+    software: ['logiciel', 'developer'],
+    fullstack: ['fullstack', 'full-stack'],
+    frontend: ['frontend', 'front-end'],
+    backend: ['backend', 'back-end'],
+    comptable: ['accountant', 'accounting', 'bookkeeper', 'auditor'],
+    accountant: ['comptable', 'accounting', 'bookkeeper'],
+    commercial: ['sales', 'account executive', 'business development'],
+    sales: ['commercial', 'account executive'],
+    projet: ['project', 'program'],
+    project: ['projet', 'program'],
+    produit: ['product'],
+    product: ['produit'],
+    marketing: ['marketing', 'growth', 'brand'],
+    logistique: ['logistics', 'supply chain'],
+    logistics: ['logistique', 'supply chain'],
+    // Healthcare & Medical
+    sante: ['health', 'healthcare', 'medical', 'clinical', 'hospital', 'patient'],
+    health: ['sante', 'healthcare', 'medical', 'clinical'],
+    medecin: ['physician', 'doctor', 'medical doctor', 'clinician', 'primary care'],
+    doctor: ['medecin', 'physician', 'clinician', 'medical doctor'],
+    infirmier: ['nurse', 'nursing', 'nurse practitioner', 'medical assistant', 'clinical'],
+    infirmiere: ['nurse', 'nursing', 'nurse practitioner', 'medical assistant', 'clinical'],
+    nurse: ['infirmier', 'infirmiere', 'nursing', 'clinical'],
+    pharmacien: ['pharmacist', 'pharmacy'],
+    biologiste: ['biologist', 'biology', 'laboratory', 'microbiology'],
+    laboratoire: ['laboratory', 'biologist', 'diagnostic', 'chemist'],
+    soignant: ['nurse', 'medical assistant', 'clinical', 'patient care'],
+    // Agriculture, Agronomy & Food
+    agriculture: ['agricultural', 'agronomy', 'agronomist', 'farming', 'crop', 'seeds', 'grains', 'cotton', 'rural'],
+    agricole: ['agriculture', 'agricultural', 'agronomy', 'farming', 'crop', 'seeds'],
+    agronome: ['agronomist', 'agronomy', 'agriculture', 'agricultural', 'crop', 'soil', 'seeds', 'farming'],
+    agroalimentaire: ['food', 'agriculture', 'crop', 'specialty', 'vegetables', 'grain'],
+    environnement: ['environment', 'environmental', 'sustainability', 'climate', 'ecology'],
+    // Civil Engineering, Construction & Architecture
+    civil: ['civil', 'structural', 'construction', 'infrastructure', 'geotechnical', 'obras civiles', 'fiscalizacao'],
+    genie: ['engineering', 'engineer'],
+    btp: ['construction', 'civil', 'infrastructure', 'building'],
+    construction: ['btp', 'civil', 'building', 'infrastructure'],
+    travaux: ['construction', 'civil', 'works', 'infrastructure'],
+    chantier: ['construction', 'civil', 'site supervisor', 'works'],
+    architecte: ['architect', 'architecture', 'urban'],
+    geometre: ['surveyor', 'geomatics', 'civil'],
+    // Education, Teaching & Research
+    professeur: ['teacher', 'professor', 'educator', 'instructor', 'lecturer', 'faculty', 'academic'],
+    enseignant: ['teacher', 'educator', 'instructor', 'teaching', 'faculty', 'school'],
+    teacher: ['professeur', 'enseignant', 'educator', 'instructor', 'teaching'],
+    education: ['teaching', 'school', 'academic', 'educator', 'teacher'],
+    ecole: ['school', 'education', 'teacher', 'academic'],
+    formateur: ['trainer', 'instructor', 'educator', 'teacher'],
+    chercheur: ['researcher', 'research', 'scientist'],
+    // NGO, Humanitarian & International Organizations
+    ong: ['ngo', 'nonprofit', 'humanitarian', 'foundation', 'advocacy', 'grant', 'donor', 'relief'],
+    ngo: ['ong', 'nonprofit', 'humanitarian', 'foundation', 'advocacy', 'relief'],
+    organisation: ['ngo', 'nonprofit', 'foundation', 'humanitarian', 'advocacy', 'grant', 'relief', 'un', 'charity'],
+    organization: ['ngo', 'nonprofit', 'foundation', 'humanitarian', 'advocacy', 'relief'],
+    humanitaire: ['humanitarian', 'relief', 'ngo', 'nonprofit', 'foundation'],
+    developpement: ['development', 'program', 'international'],
+    coordinateur: ['coordinator', 'officer', 'program'],
+    // Legal, Hospitality, Industry, Energy, HR, Admin
+    rh: ['human resources', 'recruiter', 'talent acquisition', 'people operations'],
+    recruteur: ['recruiter', 'talent acquisition'],
+    securite: ['security', 'safety', 'hse'],
+    security: ['securite', 'cybersecurity', 'safety'],
+    donnees: ['data', 'analytics', 'scientist'],
+    data: ['donnees', 'analytics', 'scientist'],
     analyste: ['analyst', 'analytics'],
     analyst: ['analyste', 'analytics'],
-    gestionnaire: ['manager', 'coordinator', 'specialist'],
+    gestionnaire: ['manager', 'coordinator', 'administrator'],
     responsable: ['manager', 'head', 'lead', 'director'],
-    chef: ['manager', 'lead', 'head'],
-    technicien: ['technician', 'support', 'engineer'],
-    juriste: ['legal', 'counsel', 'lawyer', 'compliance'],
-    financier: ['financial', 'finance', 'analyst', 'controller'],
+    chef: ['chef', 'cook', 'culinary', 'manager', 'lead'],
+    cuisinier: ['chef', 'cook', 'culinary', 'kitchen'],
+    hotellerie: ['hotel', 'hospitality', 'front desk', 'reception', 'guest'],
+    receptionniste: ['reception', 'front desk', 'hospitality', 'guest'],
+    technicien: ['technician', 'maintenance', 'operator'],
+    mecanique: ['mechanical', 'industrial', 'manufacturing'],
+    electrique: ['electrical', 'electronics', 'energy'],
+    energie: ['energy', 'renewable', 'power', 'climate'],
+    juriste: ['legal', 'counsel', 'lawyer', 'attorney', 'compliance'],
+    avocat: ['attorney', 'lawyer', 'counsel', 'legal'],
+    droit: ['legal', 'counsel', 'attorney', 'rights', 'advocacy'],
+    financier: ['financial', 'finance', 'controller'],
+    administratif: ['administrative', 'office manager', 'coordinator'],
   };
 
   const normalizedQuery = stripAccents(q).replace(/[-_/]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -1775,32 +2463,53 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
     .split(/[^a-z0-9+#]+/)
     .filter((t) => t.length >= 2 && !QUERY_STOPWORDS.has(t));
 
-  const matchesFlexibleQuery = (job: NormalizedFeedJob): boolean => {
-    if (!normalizedQuery) return true;
+  const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const containsTerm = (haystack: string, term: string): boolean => {
+    if (!term) return false;
+    // Use word boundary matching for short or ambiguous words so 'rn'/'md'/'law'/'care'/'site' never match unrelated substrings
+    if (term.length <= 5 || !term.includes(' ')) {
+      return new RegExp(`(?:^|[^a-z0-9])${escapeRegex(term)}(?:$|[^a-z0-9])`).test(haystack);
+    }
+    return haystack.includes(term);
+  };
+
+  const computeQueryRelevanceScore = (job: NormalizedFeedJob): number => {
+    if (!normalizedQuery) return 10;
     const titleNorm = stripAccents(job.title).replace(/[-_/]+/g, ' ');
+    const metaNorm = stripAccents(`${job.company} ${job.skills.join(' ')}`).replace(/[-_/]+/g, ' ');
     const fullNorm = stripAccents(
       `${job.title} ${job.company} ${job.description} ${job.skills.join(' ')}`
     ).replace(/[-_/]+/g, ' ');
     const fullCompact = fullNorm.replace(/\s+/g, '');
 
-    if (fullNorm.includes(normalizedQuery) || (compactQuery.length >= 4 && fullCompact.includes(compactQuery))) {
-      return true;
+    if (titleNorm.includes(normalizedQuery)) return 100;
+    if (fullNorm.includes(normalizedQuery) || (compactQuery.length >= 5 && fullCompact.includes(compactQuery))) {
+      return 85;
     }
-    if (queryTokens.length === 0) return true;
+    if (queryTokens.length === 0) return 10;
 
     let titleHits = 0;
+    let metaHits = 0;
     let totalHits = 0;
     for (const token of queryTokens) {
       const variants = [token, ...(BILINGUAL_SYNONYMS[token] || [])];
-      const hitTitle = variants.some((v) => titleNorm.includes(v));
-      const hitFull = hitTitle || variants.some((v) => fullNorm.includes(v));
+      const hitTitle = variants.some((v) => containsTerm(titleNorm, v));
+      const hitMeta = hitTitle || variants.some((v) => containsTerm(metaNorm, v));
+      const hitFull = hitMeta || variants.some((v) => containsTerm(fullNorm, v));
       if (hitTitle) titleHits++;
+      if (hitMeta) metaHits++;
       if (hitFull) totalHits++;
     }
-    if (titleHits >= 1) return true;
-    const needed = queryTokens.length <= 2 ? 1 : Math.ceil(queryTokens.length * 0.5);
-    return totalHits >= needed;
+
+    // For multi-word queries (e.g. "ingénieur civil"), require ALL tokens for 2-word queries or >= 70% for longer queries
+    // so generic words like "ingenieur" never return unrelated "Data Engineer" listings.
+    const requiredTotal = queryTokens.length <= 2 ? queryTokens.length : Math.ceil(queryTokens.length * 0.7);
+    if (totalHits < requiredTotal) return 0;
+
+    return titleHits * 35 + metaHits * 15 + totalHits * 10;
   };
+
+  const scoredWithRel: Array<{ job: NormalizedFeedJob; geoScore: number; relScore: number }> = [];
 
   for (const job of combined) {
     if (!job.sourceUrl) {
@@ -1831,7 +2540,8 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
     }
     seenSemantic.add(semKey);
 
-    if (q && !matchesFlexibleQuery(job)) {
+    const relScore = q ? computeQueryRelevanceScore(job) : 10;
+    if (q && relScore === 0) {
       continue;
     }
 
@@ -1845,19 +2555,46 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
     if (mode && job.workMode !== mode) continue;
     if (contract && job.contractType !== contract) continue;
 
-    scored.push({ job, geoScore });
+    scoredWithRel.push({ job, geoScore, relScore });
   }
 
-  // Rank exact-country matches first, then Verified official ATS jobs, then newest date
-  scored.sort((a, b) => {
+  // When searching for a specific profession or country and direct feeds have fewer than 8 matches,
+  // automatically enrich with live Google Search Grounded real employer postings (cached 15 min)
+  if ((q || ctryTokens.length > 0 || cty) && scoredWithRel.length < 8) {
+    const groundedWeb = await fetchGroundedMultiSectorWebJobs(q, ctryTokens, cty);
+    if (groundedWeb.length > 0) {
+      activeProviders.push('Live Global Web Career Search');
+      for (const job of groundedWeb) {
+        if (!job.sourceUrl) continue;
+        if (excludedTokens.length > 0) {
+          const compNorm = job.company.toLowerCase().replace(/[^a-z0-9]/g, '');
+          const urlNorm = job.sourceUrl.toLowerCase();
+          if (excludedTokens.some((ex) => (compNorm && (compNorm === ex || compNorm.includes(ex))) || urlNorm.includes(ex))) {
+            continue;
+          }
+        }
+        const semKey = `${job.company.toLowerCase().trim()}::${job.title.toLowerCase().trim()}::${job.city.toLowerCase().trim()}`;
+        if (seenSemantic.has(semKey)) continue;
+        seenSemantic.add(semKey);
+        if (mode && job.workMode !== mode) continue;
+        if (contract && job.contractType !== contract) continue;
+        const geoScore = ctryTokens.length > 0 ? Math.max(1, matchJobGeographyScore(job, ctryTokens)) : 1;
+        scoredWithRel.push({ job, geoScore, relScore: 65 });
+      }
+    }
+  }
+
+  // Rank exact-country matches first, then strongest query relevance, then Verified official ATS jobs, then newest date
+  scoredWithRel.sort((a, b) => {
     if (b.geoScore !== a.geoScore) return b.geoScore - a.geoScore;
+    if (b.relScore !== a.relScore) return b.relScore - a.relScore;
     if (a.job.verificationStatus === 'Verified' && b.job.verificationStatus !== 'Verified') return -1;
     if (b.job.verificationStatus === 'Verified' && a.job.verificationStatus !== 'Verified') return 1;
     return (b.job.publishedDate || '').localeCompare(a.job.publishedDate || '');
   });
 
   return {
-    jobs: scored.slice(0, 250).map((s) => s.job),
+    jobs: scoredWithRel.slice(0, 250).map((s) => s.job),
     activeProviders,
     filteredOutCount,
   };

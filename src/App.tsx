@@ -1159,7 +1159,7 @@ export default function App() {
     );
   };
 
-  // Post-CV-Import Mandatory Onboarding Flow: extract CV data, auto-save profile, ask only missing questions
+  // Post-CV-Import Auto-Sync: save ALL extracted CV information directly into the user's profile & backend workspace
   const handleCvImported = (importedCv: CvDocument) => {
     const { mergedProfile, detectedFromCvKeys } = extractProfileFieldsFromCv(
       importedCv,
@@ -1167,25 +1167,58 @@ export default function App() {
     );
     handleSaveProfile(mergedProfile);
     setDetectedFromCvKeys(detectedFromCvKeys);
-    const check = evaluateFrontendProfileCompleteness(mergedProfile);
-    if (check.isMandatoryComplete) {
-      showNotice(
-        lang === 'fr'
-          ? check.completionMessageFr
-          : check.completionMessageEn
-      );
-      analyzeCandidateProfileApi({
-        profile: mergedProfile,
-        cv: importedCv,
+
+    const nextCvs = [
+      importedCv,
+      ...cvVersionsRef.current.filter((c) => c.id !== importedCv.id && !isLegacyDemoCv(c)),
+    ];
+
+    // Flush immediately to server SQLite workspace so Campaigns recognize the registered CV right away
+    if (authUser && !blockedAccount) {
+      syncFirebaseDirectoryProfile({
+        fullName: mergedProfile.fullName || authUser.displayName || '',
+        accountRole,
         lang: langRef.current,
-        deepAi: Boolean(entitlements?.isPremium),
-      })
-        .then((res) => {
-          handleSaveProfile({ ...mergedProfile, profileAnalysis: res.analysis });
-        })
-        .catch(() => {});
+        discoverable,
+        gdprConsent,
+        companyName,
+        companyWebsite,
+        profile: mergedProfile,
+        cvs: nextCvs,
+        applications: applicationsRef.current,
+        watchlist: watchlistRef.current,
+      }).catch(() => {});
+    } else if (passwordUser?.emailVerified && !blockedAccount) {
+      saveServerWorkspace({
+        profile: mergedProfile,
+        cvs: nextCvs,
+        applications: applicationsRef.current,
+        watchlist: watchlistRef.current,
+        accountRole,
+        lang: langRef.current,
+        discoverable,
+        gdprConsent,
+        companyName,
+        companyWebsite,
+      }).catch(() => {});
     }
-    setOnboardingOpen(true);
+
+    showNotice(
+      langRef.current === 'fr'
+        ? 'CV importé : toutes les informations de votre CV ont été enregistrées dans votre profil.'
+        : 'CV imported: all information from your CV has been saved to your profile.'
+    );
+
+    analyzeCandidateProfileApi({
+      profile: mergedProfile,
+      cv: importedCv,
+      lang: langRef.current,
+      deepAi: Boolean(entitlements?.isPremium),
+    })
+      .then((res) => {
+        handleSaveProfile({ ...mergedProfile, profileAnalysis: res.analysis });
+      })
+      .catch(() => {});
   };
 
   const handleRefreshApplicationsFromServer = () => {
@@ -2067,6 +2100,7 @@ export default function App() {
                 onSaveProfile={handleSaveProfileStrict}
                 onRequireSignIn={handleOpenLoginModal}
                 onUpgradePlan={() => setActiveTab('account')}
+                onOpenCvImport={() => setActiveTab('cv')}
                 onOpenApplyModal={(target) => setApplicationModalTarget(target)}
                 onNotify={showNotice}
                 onRefreshApplications={handleRefreshApplicationsFromServer}

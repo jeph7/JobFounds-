@@ -8509,9 +8509,19 @@ export function countUserMonthlyUsageMetrics(userId: string): {
   searchesThisMonth: number;
   aiActionsThisMonth: number;
   activeCampaigns: number;
+  coverLettersThisMonth: number;
+  cvGenerationsThisMonth: number;
 } {
   const cleanUid = clampStr(userId, 128);
-  if (!cleanUid) return { searchesThisMonth: 0, aiActionsThisMonth: 0, activeCampaigns: 0 };
+  if (!cleanUid) {
+    return {
+      searchesThisMonth: 0,
+      aiActionsThisMonth: 0,
+      activeCampaigns: 0,
+      coverLettersThisMonth: 0,
+      cvGenerationsThisMonth: 0,
+    };
+  }
   const db = getEngineDb();
   const monthStart = getCurrentMonthStartIso();
 
@@ -8523,10 +8533,24 @@ export function countUserMonthlyUsageMetrics(userId: string): {
     .prepare("SELECT COUNT(*) AS cnt FROM ai_usage_logs WHERE uid = ? AND status = 'ok' AND created_at >= ?")
     .get(cleanUid, monthStart) as { cnt?: number } | undefined;
 
+  const coverRow = db
+    .prepare(
+      "SELECT COUNT(*) AS cnt FROM ai_usage_logs WHERE uid = ? AND status = 'ok' AND endpoint IN ('cv:cover_letter', 'career:outreach') AND created_at >= ?"
+    )
+    .get(cleanUid, monthStart) as { cnt?: number } | undefined;
+
+  const cvGenRow = db
+    .prepare(
+      "SELECT COUNT(*) AS cnt FROM ai_usage_logs WHERE uid = ? AND status = 'ok' AND endpoint = 'cv:generate' AND created_at >= ?"
+    )
+    .get(cleanUid, monthStart) as { cnt?: number } | undefined;
+
   return {
     searchesThisMonth: Number(runsRow?.cnt || 0),
     aiActionsThisMonth: Number(aiRow?.cnt || 0),
     activeCampaigns: countUserActiveCampaigns(cleanUid),
+    coverLettersThisMonth: Number(coverRow?.cnt || 0),
+    cvGenerationsThisMonth: Number(cvGenRow?.cnt || 0),
   };
 }
 

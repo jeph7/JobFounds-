@@ -298,7 +298,7 @@ export function ProfileOnboardingWizard({
                     type="text"
                     value={profile.currentTitle || ''}
                     onChange={(e) => patchProfile({ currentTitle: e.target.value })}
-                    placeholder={L(lang, 'Ex. Développeur Full-Stack, Comptable, Chef de projet…', 'e.g. Full-Stack Engineer, Accountant, Project Manager…')}
+                    placeholder={L(lang, 'Votre titre ou poste actuel…', 'Your current title or role…')}
                     className="w-full px-3 py-2 text-xs border border-jf-border rounded-lg"
                   />
                 </div>
@@ -316,7 +316,7 @@ export function ProfileOnboardingWizard({
                     type="text"
                     value={profile.targetRole || ''}
                     onChange={(e) => patchProfile({ targetRole: e.target.value })}
-                    placeholder={L(lang, 'Ex. Ingénieur Cloud, Responsable Marketing, Infirmier…', 'e.g. Cloud Engineer, Marketing Manager, Nurse…')}
+                    placeholder={L(lang, 'Le poste que vous recherchez…', 'The role you are looking for…')}
                     className="w-full px-3 py-2 text-xs border border-jf-border rounded-lg"
                   />
                 </div>
@@ -333,7 +333,7 @@ export function ProfileOnboardingWizard({
                   type="text"
                   value={(profile.targetSectors || []).join(', ')}
                   onChange={(e) => patchProfile({ targetSectors: parseCsvList(e.target.value) })}
-                  placeholder={L(lang, 'Ex. Technologie, Finance, Santé, Énergie, Industrie…', 'e.g. Technology, Finance, Healthcare, Energy…')}
+                  placeholder={L(lang, 'Vos secteurs d’activité souhaités…', 'Your target sectors…')}
                   className="w-full px-3 py-2 text-xs border border-jf-border rounded-lg"
                 />
               </div>
@@ -371,7 +371,7 @@ export function ProfileOnboardingWizard({
                     rows={2}
                     value={(profile.skills || []).join(', ')}
                     onChange={(e) => patchProfile({ skills: parseCsvList(e.target.value) })}
-                    placeholder={L(lang, 'Ex. React, Node.js, Gestion de projet, Excel avancé, Analyse financière…', 'e.g. React, Node.js, Project Management, Financial Analysis…')}
+                    placeholder={L(lang, 'Saisir vos compétences clés…', 'Enter your key skills…')}
                     className="w-full px-3 py-2 text-xs border border-jf-border rounded-lg"
                   />
                 </div>
@@ -431,7 +431,7 @@ export function ProfileOnboardingWizard({
                     onChange={(e) =>
                       patchProfile({ highestDegree: e.target.value, educationLevel: e.target.value })
                     }
-                    placeholder={L(lang, 'Ex. Master Informatique (Bac+5), Licence Gestion, BTS…', 'e.g. Master in Computer Science, Bachelor in Business…')}
+                    placeholder={L(lang, 'Votre diplôme ou niveau d’études…', 'Your highest degree or qualification…')}
                     className="w-full px-3 py-2 text-xs border border-jf-border rounded-lg"
                   />
                 </div>
@@ -466,7 +466,7 @@ export function ProfileOnboardingWizard({
                   type="text"
                   value={(profile.certifications || []).join(', ')}
                   onChange={(e) => patchProfile({ certifications: parseCsvList(e.target.value) })}
-                  placeholder={L(lang, 'Ex. AWS Solutions Architect, PMP, CFA…', 'e.g. AWS Solutions Architect, PMP, CFA…')}
+                  placeholder={L(lang, 'Certifications, permis ou licences…', 'Certifications, permits, or licenses…')}
                   className="w-full px-3 py-2 text-xs border border-jf-border rounded-lg"
                 />
               </div>

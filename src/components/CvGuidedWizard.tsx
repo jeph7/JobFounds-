@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowLeft, ArrowRight, Check, Loader2, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Loader2, Lock, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   CvCertification,
   CvDocument,
@@ -16,12 +16,16 @@ interface CvGuidedWizardProps {
   lang: Lang;
   onComplete: (cv: CvDocument) => void;
   onCancel: () => void;
+  canUseProTemplates?: boolean;
+  onUpgradePlan?: () => void;
 }
 
 export const CvGuidedWizard: React.FC<CvGuidedWizardProps> = ({
   lang,
   onComplete,
   onCancel,
+  canUseProTemplates = true,
+  onUpgradePlan,
 }) => {
   const isFr = lang === 'fr';
   const [step, setStep] = useState(0);
@@ -245,7 +249,7 @@ export const CvGuidedWizard: React.FC<CvGuidedWizardProps> = ({
             <input
               value={headline}
               onChange={(e) => setHeadline(e.target.value)}
-              placeholder={isFr ? 'Ex: Ingénieur Logiciel Full-Stack · TypeScript & Cloud' : 'e.g. Full-Stack Software Engineer · TypeScript & Cloud'}
+              placeholder={isFr ? 'Votre titre professionnel ou poste visé…' : 'Your professional headline or target role…'}
               className="w-full rounded-xl border border-[#D5E4F2] px-3 py-2 text-sm text-[#06132F] focus:border-[#287BC7] focus:outline-none"
             />
           </div>
@@ -472,7 +476,7 @@ export const CvGuidedWizard: React.FC<CvGuidedWizardProps> = ({
               rows={3}
               value={skillsText}
               onChange={(e) => setSkillsText(e.target.value)}
-              placeholder={isFr ? 'Ex: Excel avancé, SAP, Comptabilité IFRS, Gestion de trésorerie' : 'e.g. Python, SQL, AWS, Financial Modeling'}
+              placeholder={isFr ? 'Vos compétences clés (séparées par des virgules)…' : 'Your key skills (comma-separated)…'}
               className="w-full rounded-xl border border-[#D5E4F2] px-3 py-2 text-sm"
             />
           </div>
@@ -638,28 +642,46 @@ export const CvGuidedWizard: React.FC<CvGuidedWizardProps> = ({
               : 'Pick your starting CV template (you can switch anytime in the editor):'}
           </p>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {CV_TEMPLATES.map((tpl) => (
-              <button
-                key={tpl.id}
-                type="button"
-                onClick={() => setTemplate(tpl.id)}
-                className={`rounded-xl border p-3 text-left transition-colors ${
-                  template === tpl.id
-                    ? 'border-[#287BC7] bg-[#F0F7FF]'
-                    : 'border-[#D5E4F2] bg-white hover:bg-[#F8FBFE]'
-                }`}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-[#06132F]">
-                    {isFr ? tpl.nameFr : tpl.nameEn}
-                  </span>
-                  {template === tpl.id && <Check className="h-3.5 w-3.5 text-[#287BC7]" />}
-                </div>
-                <p className="mt-1 text-[11px] text-[#556E91]">
-                  {isFr ? tpl.atsLabelFr : tpl.atsLabelEn}
-                </p>
-              </button>
-            ))}
+            {CV_TEMPLATES.map((tpl) => {
+              const locked = tpl.categoryGroup !== 'general' && !canUseProTemplates;
+              return (
+                <button
+                  key={tpl.id}
+                  type="button"
+                  onClick={() => {
+                    if (locked) {
+                      onUpgradePlan?.();
+                      return;
+                    }
+                    setTemplate(tpl.id);
+                  }}
+                  className={`rounded-xl border p-3 text-left transition-colors ${
+                    template === tpl.id
+                      ? 'border-[#287BC7] bg-[#F0F7FF]'
+                      : locked
+                      ? 'border-[#E6EEF6] bg-[#F8FBFE] opacity-85 hover:border-[#C5D8EC]'
+                      : 'border-[#D5E4F2] bg-white hover:bg-[#F8FBFE]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#06132F]">
+                      {isFr ? tpl.nameFr : tpl.nameEn}
+                    </span>
+                    {template === tpl.id ? (
+                      <Check className="h-3.5 w-3.5 text-[#287BC7]" />
+                    ) : locked ? (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#1F385C]">
+                        <Lock className="h-3 w-3" />
+                        Premium
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="mt-1 text-[11px] text-[#556E91]">
+                    {isFr ? tpl.atsLabelFr : tpl.atsLabelEn}
+                  </p>
+                </button>
+              );
+            })}
           </div>
         </div>
       )}

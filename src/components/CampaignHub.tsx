@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Briefcase,
   Edit3,
+  FileUp,
   Loader2,
   Lock,
   Pause,
@@ -15,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { CandidateProfile, CvDocument, Lang } from '../types';
+import { hasSubstantiveRegisteredCv } from '../utils/profileCompleteness';
 import {
   BillingEntitlements,
   CampaignActivityLogEntry,
@@ -45,6 +47,7 @@ interface CampaignHubProps {
   onSaveProfile?: (nextProfile: CandidateProfile) => Promise<void> | void;
   onRequireSignIn: () => void;
   onUpgradePlan: () => void;
+  onOpenCvImport?: () => void;
   onOpenApplyModal?: (target: ApplicationModalTarget) => void;
   onNotify: (msg: string) => void;
   onRefreshApplications?: () => void;
@@ -97,10 +100,23 @@ export function CampaignHub({
   onSaveProfile,
   onRequireSignIn,
   onUpgradePlan,
+  onOpenCvImport,
   onNotify,
   onRefreshApplications,
 }: CampaignHubProps) {
   const isFr = lang === 'fr';
+  const realCvVersions = useMemo(
+    () => cvVersions.filter((cv) => hasSubstantiveRegisteredCv(cv)),
+    [cvVersions]
+  );
+  const hasRegisteredCv = realCvVersions.length > 0;
+  const effectiveActiveCvId = useMemo(
+    () =>
+      realCvVersions.some((cv) => cv.id === activeCvId)
+        ? activeCvId
+        : realCvVersions[0]?.id || '',
+    [realCvVersions, activeCvId]
+  );
 
   const [dashboard, setDashboard] = useState<JobBoostDashboardResponse | null>(null);
   const [campaigns, setCampaigns] = useState<CampaignRecord[]>([]);
@@ -156,10 +172,21 @@ export function CampaignHub({
 
   useEffect(() => {
     if (openCreateSignal > 0 && signedIn) {
+      if (!hasRegisteredCv) {
+        setFormOpen(false);
+        return;
+      }
       setEditingCampaign(null);
       setFormOpen(true);
     }
-  }, [openCreateSignal, signedIn]);
+  }, [openCreateSignal, signedIn, hasRegisteredCv]);
+
+  useEffect(() => {
+    if (!hasRegisteredCv && formOpen) {
+      setFormOpen(false);
+      setEditingCampaign(null);
+    }
+  }, [hasRegisteredCv, formOpen]);
 
   useEffect(() => {
     if (refreshSignal > 0 && signedIn) {
@@ -172,16 +199,32 @@ export function CampaignHub({
       onRequireSignIn();
       return;
     }
+    if (!hasRegisteredCv) {
+      onOpenCvImport?.();
+      return;
+    }
     setEditingCampaign(null);
     setFormOpen(true);
   };
 
   const handleOpenEditForm = (campaign: CampaignRecord) => {
+    if (!hasRegisteredCv) {
+      onOpenCvImport?.();
+      return;
+    }
     setEditingCampaign(campaign);
     setFormOpen(true);
   };
 
   const handleRunCampaign = async (campaignId: string) => {
+    if (!hasRegisteredCv) {
+      setErrorBanner(
+        isFr
+          ? 'Importez d’abord votre CV dans CV Boost avant de lancer une campagne.'
+          : 'Import your CV in CV Boost first before launching a campaign.'
+      );
+      return;
+    }
     setRunningCampaignId(campaignId);
     setErrorBanner(null);
     try {
@@ -369,6 +412,46 @@ export function CampaignHub({
     );
   }
 
+  // Strict prerequisite gate: a real imported CV is required before creating or launching campaigns
+  if (!hasRegisteredCv) {
+    return (
+      <section className="max-w-xl mx-auto py-8 sm:py-14">
+        <div className="bg-white border border-jf-border rounded-3xl p-8 sm:p-10 text-center space-y-5 shadow-[0_12px_32px_-20px_rgba(11,18,32,0.12)]">
+          <div className="w-12 h-12 rounded-2xl bg-jf-soft border border-jf-sky flex items-center justify-center mx-auto">
+            <FileUp className="w-5 h-5 text-jf-blue" />
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-jf-blue">
+              JOB-BOOST
+            </p>
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-jf-navy tracking-tight">
+              {isFr
+                ? 'Importez votre CV pour lancer une campagne'
+                : 'Import your CV to launch a campaign'}
+            </h1>
+            <p className="text-sm text-slate-600 max-w-md mx-auto leading-relaxed">
+              {isFr
+                ? 'Chaque campagne analyse vos compétences, votre métier et votre expérience enregistrés dans votre CV afin de cibler les offres correspondantes.'
+                : 'Each campaign analyzes the skills, role, and experience saved from your CV to match relevant opportunities.'}
+            </p>
+          </div>
+
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={() => onOpenCvImport?.()}
+              className="px-6 py-3 text-sm font-semibold text-white gop-grad-btn rounded-xl inline-flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+            >
+              <FileUp className="w-4 h-4 shrink-0" />
+              <span>{isFr ? 'Importer mon CV' : 'Import my CV'}</span>
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
+
   // Focused multi-step campaign creation / edit form
   if (formOpen) {
     return (
@@ -390,8 +473,8 @@ export function CampaignHub({
           key={editingCampaign?.id || 'create_new_campaign'}
           lang={lang}
           profile={profile}
-          cvVersions={cvVersions}
-          activeCvId={activeCvId}
+          cvVersions={realCvVersions}
+          activeCvId={effectiveActiveCvId}
           globalExclusions={exclusions}
           editingCampaign={editingCampaign}
           canUseAutoCampaign={canUseAutoCampaign}
