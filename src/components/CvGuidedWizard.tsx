@@ -643,23 +643,14 @@ export const CvGuidedWizard: React.FC<CvGuidedWizardProps> = ({
           </p>
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
             {CV_TEMPLATES.map((tpl) => {
-              const locked = tpl.categoryGroup !== 'general' && !canUseProTemplates;
               return (
                 <button
                   key={tpl.id}
                   type="button"
-                  onClick={() => {
-                    if (locked) {
-                      onUpgradePlan?.();
-                      return;
-                    }
-                    setTemplate(tpl.id);
-                  }}
-                  className={`rounded-xl border p-3 text-left transition-colors ${
+                  onClick={() => setTemplate(tpl.id)}
+                  className={`rounded-xl border p-3 text-left transition-colors cursor-pointer ${
                     template === tpl.id
                       ? 'border-[#287BC7] bg-[#F0F7FF]'
-                      : locked
-                      ? 'border-[#E6EEF6] bg-[#F8FBFE] opacity-85 hover:border-[#C5D8EC]'
                       : 'border-[#D5E4F2] bg-white hover:bg-[#F8FBFE]'
                   }`}
                 >
@@ -667,14 +658,7 @@ export const CvGuidedWizard: React.FC<CvGuidedWizardProps> = ({
                     <span className="text-xs font-bold text-[#06132F]">
                       {isFr ? tpl.nameFr : tpl.nameEn}
                     </span>
-                    {template === tpl.id ? (
-                      <Check className="h-3.5 w-3.5 text-[#287BC7]" />
-                    ) : locked ? (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#1F385C]">
-                        <Lock className="h-3 w-3" />
-                        Premium
-                      </span>
-                    ) : null}
+                    {template === tpl.id && <Check className="h-3.5 w-3.5 text-[#287BC7]" />}
                   </div>
                   <p className="mt-1 text-[11px] text-[#556E91]">
                     {isFr ? tpl.atsLabelFr : tpl.atsLabelEn}

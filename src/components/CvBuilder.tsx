@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowDownUp,
   ArrowLeft,
+  Camera,
   Check,
   ChevronDown,
   CopyPlus,
@@ -12,13 +13,13 @@ import {
   FileUp,
   LayoutGrid,
   Loader2,
-  Lock,
   Palette,
   Plus,
   Search,
   ShieldCheck,
   Trash2,
   UploadCloud,
+  X,
 } from 'lucide-react';
 import {
   CvApplicationStatus,
@@ -44,7 +45,9 @@ import {
   CV_LAYOUT_OPTIONS,
   CV_TEMPLATES,
   CvTemplateDefinition,
+  loadCvPhoto,
   resolveCvTemplate,
+  saveCvPhoto,
 } from '../data/cvTemplates';
 import { hasSubstantiveRegisteredCv } from '../utils/profileCompleteness';
 import {
@@ -182,6 +185,40 @@ async function prepareImageForOcrUpload(
   return { base64Data: rawBase64, mimeType: origMime, fileName: file.name };
 }
 
+async function resizePortraitPhoto(file: File): Promise<string> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('read_failed'));
+    reader.readAsDataURL(file);
+  });
+
+  if (typeof document === 'undefined') return dataUrl;
+
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error('decode_failed'));
+    el.src = dataUrl;
+  });
+
+  const size = 320;
+  const side = Math.min(img.width || size, img.height || size);
+  const sx = Math.max(0, Math.round(((img.width || size) - side) / 2));
+  const sy = Math.max(0, Math.round(((img.height || size) - side) / 2));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return dataUrl;
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.fillRect(0, 0, size, size);
+  ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
+  return canvas.toDataURL('image/jpeg', 0.88);
+}
+
 const CV_STATUS_META: Array<{
   id: CvApplicationStatus;
   labelFr: string;
@@ -241,6 +278,7 @@ export function CvBuilder({
   const [styleBarOpen, setStyleBarOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
   const prevHasRealCvRef = useRef<boolean>(hasRealCv);
 
   // Enforce mandatory import gate: lock to import when empty, and auto-open editor as soon as the first real CV arrives
@@ -415,10 +453,6 @@ export function CvBuilder({
 
   const handleApplyTemplate = (tpl: CvTemplateDefinition) => {
     if (!currentCv) return;
-    if (tpl.categoryGroup !== 'general' && !canUseProTemplates) {
-      onUpgradePlan?.();
-      return;
-    }
     // Strictly preserve ALL user data when changing template
     patchCurrentCv({
       template: tpl.id,
@@ -427,6 +461,24 @@ export function CvBuilder({
       layout: tpl.defaultLayout,
     });
     setView('editor');
+  };
+
+  const handlePhotoUpload = async (file: File) => {
+    if (!currentCv) return;
+    if (!file.type.startsWith('image/')) return;
+    try {
+      const croppedUrl = await resizePortraitPhoto(file);
+      saveCvPhoto(currentCv.id, croppedUrl);
+      patchCurrentCv({ photoUrl: croppedUrl });
+    } catch {
+      // Ignore unreadable image files
+    }
+  };
+
+  const handleRemovePhoto = () => {
+    if (!currentCv) return;
+    saveCvPhoto(currentCv.id, null);
+    patchCurrentCv({ photoUrl: undefined });
   };
 
   const createImportedCvDocument = (
@@ -1110,7 +1162,11 @@ export function CvBuilder({
                     className="relative h-56 overflow-hidden rounded-t-2xl bg-jf-ice border-b border-jf-border cursor-pointer"
                   >
                     <div className="pointer-events-none origin-top-left scale-[0.42] w-[238%] select-none">
-                      <CvDocumentRenderer cv={cv} lang={lang} miniature />
+                      <CvDocumentRenderer
+                        cv={{ ...cv, photoUrl: cv.photoUrl || loadCvPhoto(cv.id) }}
+                        lang={lang}
+                        miniature
+                      />
                     </div>
                     <div className="absolute inset-0 bg-gradient-to-t from-jf-navy/35 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
                       <span className="px-3.5 py-2 rounded-xl bg-white/95 text-jf-navy text-xs font-semibold shadow-sm">
@@ -1211,6 +1267,11 @@ export function CvBuilder({
 
   if (!currentCv) return null;
 
+  const currentCvWithPhoto: CvDocument = {
+    ...currentCv,
+    photoUrl: currentCv.photoUrl || loadCvPhoto(currentCv.id),
+  };
+
   return (
     <div className="space-y-5">
       {/* Top Executive Header & Primary Action Bar */}
@@ -1240,7 +1301,7 @@ export function CvBuilder({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => exportCvAsPdf(currentCv, lang)}
+              onClick={() => exportCvAsPdf(currentCvWithPhoto, lang)}
               className="inline-flex items-center gap-1.5 rounded-xl bg-jf-navy px-3.5 py-2 text-xs font-semibold text-white hover:bg-jf-dark whitespace-nowrap cursor-pointer"
             >
               <Download className="h-3.5 w-3.5" />
@@ -1353,8 +1414,8 @@ export function CvBuilder({
       {view === 'templates' && (
         <CvTemplateGallery
           lang={lang}
-          currentCv={currentCv}
-          canUseProTemplates={canUseProTemplates}
+          currentCv={currentCvWithPhoto}
+          canUseProTemplates={true}
           onUpgradePlan={onUpgradePlan}
           onSelectTemplate={handleApplyTemplate}
         />
@@ -1400,7 +1461,6 @@ export function CvBuilder({
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                   {recommendedTemplates.map((tpl) => {
                     const isActive = activeTemplateDef.id === tpl.id;
-                    const locked = tpl.categoryGroup !== 'general' && !canUseProTemplates;
                     return (
                       <button
                         key={tpl.id}
@@ -1416,14 +1476,10 @@ export function CvBuilder({
                           <span className="text-xs font-bold text-[#06132F] truncate">
                             {isFr ? tpl.nameFr : tpl.nameEn}
                           </span>
-                          {isActive ? (
-                            <Check className="h-3.5 w-3.5 text-[#287BC7] shrink-0" />
-                          ) : locked ? (
-                            <Lock className="h-3 w-3 text-[#556E91] shrink-0" />
-                          ) : null}
+                          {isActive && <Check className="h-3.5 w-3.5 text-[#287BC7] shrink-0" />}
                         </div>
                         <div className="mt-0.5 text-[10px] text-[#556E91] truncate">
-                          {locked ? 'Premium' : isFr ? tpl.atsLabelFr : tpl.atsLabelEn}
+                          {isFr ? tpl.atsLabelFr : tpl.atsLabelEn}
                         </div>
                       </button>
                     );
@@ -1501,6 +1557,77 @@ export function CvBuilder({
               <h3 className="text-sm font-bold text-[#06132F]">
                 {isFr ? '1. Identité & coordonnées' : '1. Identity & Contact'}
               </h3>
+
+              {/* Portrait Photo Uploader for photo-enabled templates */}
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E6EEF6] bg-[#F8FBFE] px-3.5 py-2.5">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="h-12 w-12 rounded-full overflow-hidden border border-[#D5E4F2] bg-white flex items-center justify-center shrink-0">
+                    {currentCvWithPhoto.photoUrl ? (
+                      <img
+                        src={currentCvWithPhoto.photoUrl}
+                        alt={currentCv.fullName || 'Photo'}
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <Camera className="h-5 w-5 text-[#7EAEE0]" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#06132F]">
+                      {isFr ? 'Photo de profil' : 'Profile photo'}
+                    </div>
+                    <div className="text-[11px] text-[#556E91]">
+                      {activeTemplateDef.hasPhoto
+                        ? isFr
+                          ? 'Affichée sur ce modèle (JPG, PNG ou WEBP).'
+                          : 'Displayed on this template (JPG, PNG, or WEBP).'
+                        : isFr
+                        ? 'Ce modèle est sans photo (format ATS) ; votre photo sera conservée pour les autres modèles.'
+                        : 'This template is photo-free (ATS); your photo is saved for photo-enabled models.'}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={photoInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file) void handlePhotoUpload(file);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => photoInputRef.current?.click()}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#D5E4F2] bg-white px-3 py-1.5 text-xs font-semibold text-[#06132F] hover:bg-[#F0F7FF] whitespace-nowrap cursor-pointer"
+                  >
+                    <Camera className="h-3.5 w-3.5 text-[#287BC7]" />
+                    {currentCvWithPhoto.photoUrl
+                      ? isFr
+                        ? 'Changer'
+                        : 'Change'
+                      : isFr
+                      ? 'Ajouter une photo'
+                      : 'Add photo'}
+                  </button>
+                  {currentCvWithPhoto.photoUrl && (
+                    <button
+                      type="button"
+                      onClick={handleRemovePhoto}
+                      title={isFr ? 'Retirer la photo' : 'Remove photo'}
+                      className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      {isFr ? 'Retirer' : 'Remove'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-[#556E91]">
@@ -1889,7 +2016,7 @@ export function CvBuilder({
                   {isFr ? activeTemplateDef.nameFr : activeTemplateDef.nameEn}
                 </span>
               </div>
-              <CvDocumentRenderer cv={currentCv} lang={lang} />
+              <CvDocumentRenderer cv={currentCvWithPhoto} lang={lang} />
             </div>
           </div>
         </div>

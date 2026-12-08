@@ -287,6 +287,7 @@ export interface CvDocument {
   fontFamily?: CvFontFamily;
   layout?: CvLayoutMode;
   fullName: string;
+  photoUrl?: string;
   headline: string;
   email: string;
   phone: string;
