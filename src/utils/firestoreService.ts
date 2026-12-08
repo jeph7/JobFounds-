@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -541,6 +542,92 @@ export async function deleteUserCv(uid: string, cvId: string): Promise<void> {
   const path = `users/${uid}/cvs/${id}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'cvs', id));
+    await deleteDoc(doc(db, 'users', uid, 'cvPhotos', id)).catch(() => {});
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+const VALID_CV_PHOTO_RE = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+export async function loadUserCvPhotos(uid: string): Promise<Record<string, string>> {
+  const path = `users/${uid}/cvPhotos`;
+  try {
+    const q = query(
+      collection(db, 'users', uid, 'cvPhotos'),
+      where('ownerId', '==', uid),
+      limit(30)
+    );
+    const snap = await getDocs(q);
+    const result: Record<string, string> = {};
+    for (const d of snap.docs) {
+      const data = d.data() as any;
+      if (typeof data.photoDataUrl === 'string' && VALID_CV_PHOTO_RE.test(data.photoDataUrl)) {
+        result[data.id || d.id] = data.photoDataUrl;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export async function saveUserCvPhoto(
+  uid: string,
+  cvId: string,
+  photoDataUrl: string
+): Promise<void> {
+  const id = cleanId(cvId);
+  const trimmed = photoDataUrl.trim();
+  if (trimmed.length < 30 || trimmed.length > 36000 || !VALID_CV_PHOTO_RE.test(trimmed)) {
+    return;
+  }
+  const path = `users/${uid}/cvPhotos/${id}`;
+  const ref = doc(db, 'users', uid, 'cvPhotos', id);
+  try {
+    const userRef = doc(db, 'users', uid);
+    const userSnap = await getDoc(userRef);
+    if (!userSnap.exists()) {
+      await setDoc(userRef, {
+        uid,
+        email: cap(auth.currentUser?.email || '', 200) || 'member@jobfounds.local',
+        fullName: cap(auth.currentUser?.displayName || '', 120) || 'JOBFOUNDS Member',
+        accountRole: 'candidate',
+        lang: 'fr',
+        discoverable: false,
+        gdprConsent: true,
+        companyName: '',
+        companyWebsite: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        photoDataUrl: trimmed,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id,
+        ownerId: uid,
+        photoDataUrl: trimmed,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteUserCvPhoto(uid: string, cvId: string): Promise<void> {
+  const id = cleanId(cvId);
+  const path = `users/${uid}/cvPhotos/${id}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'cvPhotos', id));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }

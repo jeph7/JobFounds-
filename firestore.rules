@@ -156,6 +156,24 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidCvPhoto(data, userId, cvId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'photoDataUrl', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'photoDataUrl', 'createdAt', 'updatedAt'
+        ])
+        && data.id == cvId
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.photoDataUrl is string
+        && data.photoDataUrl.size() >= 30
+        && data.photoDataUrl.size() <= 36000
+        && data.photoDataUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidApplication(data, userId, appId) {
       return data.keys().hasAll([
           'id', 'ownerId', 'role', 'company', 'location',
@@ -427,6 +445,42 @@ service cloud.firestore {
                 'summary', 'experiences', 'education', 'skills', 'softSkills',
                 'languages', 'certifications', 'projects', 'otherInfo',
                 'updatedDate', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isValidId(userId) && isValidId(cvId) && (isVerifiedOwner(userId) || isAdmin());
+      }
+
+      // 1a-bis. Private Compact CV Portrait Photos (isolated from frequent CV text edits)
+      match /cvPhotos/{cvId} {
+        allow get: if isValidId(userId) && isValidId(cvId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+
+        allow create: if isVerifiedOwner(userId)
+          && isNotBlockedUser()
+          && isValidId(userId)
+          && isValidId(cvId)
+          && isValidCvPhoto(incoming(), userId, cvId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(cvId)
+          && isValidCvPhoto(incoming(), userId, cvId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (
+              isVerifiedOwner(userId) &&
+              isNotBlockedUser() &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'photoDataUrl', 'updatedAt'
               ])
             )
           );

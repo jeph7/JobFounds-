@@ -88,6 +88,23 @@
       },
       "required": ["id", "ownerId", "versionName", "template", "fullName", "createdAt", "updatedAt"]
     },
+    "CvPhoto": {
+      "title": "CvPhoto",
+      "description": "Compact compressed portrait thumbnail synced per CV version in an isolated subcollection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "photoDataUrl": {
+          "type": "string",
+          "maxLength": 36000,
+          "pattern": "^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$"
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "photoDataUrl", "createdAt", "updatedAt"]
+    },
     "TrackedApplication": {
       "title": "TrackedApplication",
       "description": "Private candidate recruitment CRM record tracking 10 lifecycle statuses, contact, CV used, authorization gate, responses, and follow-ups.",
@@ -261,6 +278,10 @@
     "/users/{userId}/cvs/{cvId}": {
       "schema": { "$ref": "#/entities/UserCv" },
       "description": "User's private CV versions."
+    },
+    "/users/{userId}/cvPhotos/{cvId}": {
+      "schema": { "$ref": "#/entities/CvPhoto" },
+      "description": "User's private compressed CV portrait photos synced across devices."
     },
     "/users/{userId}/applications/{appId}": {
       "schema": { "$ref": "#/entities/TrackedApplication" },

@@ -6,8 +6,11 @@ import {
   Camera,
   Check,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   CopyPlus,
   Download,
+  Eye,
   FileCheck2,
   FileText,
   FileUp,
@@ -15,6 +18,7 @@ import {
   Loader2,
   Palette,
   Plus,
+  RotateCcw,
   Search,
   ShieldCheck,
   Trash2,
@@ -61,7 +65,13 @@ import {
   utf8ToBase64,
 } from '../utils/fileParser';
 import { CvDocumentRenderer } from './CvDocumentRenderer';
-import { CvTemplateGallery } from './CvTemplateGallery';
+import { CvTemplatesLibrary } from './CvTemplatesLibrary';
+import { auth } from '../firebase';
+import {
+  deleteUserCvPhoto,
+  loadUserCvPhotos,
+  saveUserCvPhoto,
+} from '../utils/firestoreService';
 
 interface CvBuilderProps {
   lang: Lang;
@@ -202,7 +212,7 @@ async function resizePortraitPhoto(file: File): Promise<string> {
     el.src = dataUrl;
   });
 
-  const size = 320;
+  const size = 220;
   const side = Math.min(img.width || size, img.height || size);
   const sx = Math.max(0, Math.round(((img.width || size) - side) / 2));
   const sy = Math.max(0, Math.round(((img.height || size) - side) / 2));
@@ -216,7 +226,20 @@ async function resizePortraitPhoto(file: File): Promise<string> {
   ctx.fillStyle = '#FFFFFF';
   ctx.fillRect(0, 0, size, size);
   ctx.drawImage(img, sx, sy, side, side, 0, 0, size, size);
-  return canvas.toDataURL('image/jpeg', 0.88);
+
+  let out = canvas.toDataURL('image/jpeg', 0.84);
+  if (out.length > 34_000) {
+    out = canvas.toDataURL('image/jpeg', 0.68);
+  }
+  if (out.length > 34_000) {
+    canvas.width = 176;
+    canvas.height = 176;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, 176, 176);
+    ctx.drawImage(img, sx, sy, side, side, 0, 0, 176, 176);
+    out = canvas.toDataURL('image/jpeg', 0.66);
+  }
+  return out;
 }
 
 const CV_STATUS_META: Array<{
@@ -274,12 +297,39 @@ export function CvBuilder({
   const [importStatusText, setImportStatusText] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
   const [extractionReport, setExtractionReport] = useState<CvExtractionReportClient | null>(null);
+  const [exportingPdf, setExportingPdf] = useState(false);
   const [exportingWord, setExportingWord] = useState(false);
   const [styleBarOpen, setStyleBarOpen] = useState(false);
+  const [previewTemplate, setPreviewTemplate] = useState<CvTemplateDefinition | null>(null);
+  const [liveStripOpen, setLiveStripOpen] = useState(true);
+  const [cloudPhotos, setCloudPhotos] = useState<Record<string, string>>({});
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const livePreviewRef = useRef<HTMLDivElement | null>(null);
   const prevHasRealCvRef = useRef<boolean>(hasRealCv);
+
+  // Sync compact CV portrait photos from Firestore once per signed-in session
+  useEffect(() => {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return;
+    let active = true;
+    loadUserCvPhotos(uid).then((photos) => {
+      if (!active || Object.keys(photos).length === 0) return;
+      for (const [cvId, url] of Object.entries(photos)) {
+        saveCvPhoto(cvId, url);
+      }
+      setCloudPhotos((prev) => ({ ...prev, ...photos }));
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeVersionId]);
+
+  // Reset transient template preview when switching CV versions
+  useEffect(() => {
+    setPreviewTemplate(null);
+  }, [currentCv?.id]);
 
   // Enforce mandatory import gate: lock to import when empty, and auto-open editor as soon as the first real CV arrives
   useEffect(() => {
@@ -453,14 +503,26 @@ export function CvBuilder({
 
   const handleApplyTemplate = (tpl: CvTemplateDefinition) => {
     if (!currentCv) return;
-    // Strictly preserve ALL user data when changing template
+    // Strictly preserve ALL user data when transforming the active CvDocument structure
     patchCurrentCv({
       template: tpl.id,
       accentColor: tpl.defaultAccent,
       fontFamily: tpl.defaultFont,
       layout: tpl.defaultLayout,
     });
+    setPreviewTemplate(null);
     setView('editor');
+  };
+
+  const stepPreviewTemplate = (delta: number) => {
+    const currentId = previewTemplate?.id ?? activeTemplateDef.id;
+    const currentIdx = Math.max(
+      0,
+      CV_TEMPLATES.findIndex((t) => t.id === currentId)
+    );
+    const nextIdx = (currentIdx + delta + CV_TEMPLATES.length) % CV_TEMPLATES.length;
+    const nextTpl = CV_TEMPLATES[nextIdx];
+    setPreviewTemplate(nextTpl.id === activeTemplateDef.id ? null : nextTpl);
   };
 
   const handlePhotoUpload = async (file: File) => {
@@ -469,7 +531,12 @@ export function CvBuilder({
     try {
       const croppedUrl = await resizePortraitPhoto(file);
       saveCvPhoto(currentCv.id, croppedUrl);
+      setCloudPhotos((prev) => ({ ...prev, [currentCv.id]: croppedUrl }));
       patchCurrentCv({ photoUrl: croppedUrl });
+      const uid = auth.currentUser?.uid;
+      if (uid) {
+        saveUserCvPhoto(uid, currentCv.id, croppedUrl).catch(() => {});
+      }
     } catch {
       // Ignore unreadable image files
     }
@@ -478,7 +545,16 @@ export function CvBuilder({
   const handleRemovePhoto = () => {
     if (!currentCv) return;
     saveCvPhoto(currentCv.id, null);
+    setCloudPhotos((prev) => {
+      const next = { ...prev };
+      delete next[currentCv.id];
+      return next;
+    });
     patchCurrentCv({ photoUrl: undefined });
+    const uid = auth.currentUser?.uid;
+    if (uid) {
+      deleteUserCvPhoto(uid, currentCv.id).catch(() => {});
+    }
   };
 
   const createImportedCvDocument = (
@@ -795,11 +871,51 @@ export function CvBuilder({
     }
   };
 
+  const handleExportPdf = async () => {
+    if (!currentCv) return;
+    setExportingPdf(true);
+    try {
+      const resolvedPhoto =
+        currentCv.photoUrl || cloudPhotos[currentCv.id] || loadCvPhoto(currentCv.id);
+      const exportDoc: CvDocument = previewTemplate
+        ? {
+            ...currentCv,
+            photoUrl: resolvedPhoto,
+            template: previewTemplate.id,
+            accentColor: previewTemplate.defaultAccent,
+            fontFamily: previewTemplate.defaultFont,
+            layout: previewTemplate.defaultLayout,
+          }
+        : {
+            ...currentCv,
+            photoUrl: resolvedPhoto,
+          };
+      await exportCvAsPdf(exportDoc, lang, livePreviewRef.current);
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
   const handleExportWord = async () => {
     if (!currentCv) return;
     setExportingWord(true);
     try {
-      await exportCvAsWord(currentCv, lang);
+      const resolvedPhoto =
+        currentCv.photoUrl || cloudPhotos[currentCv.id] || loadCvPhoto(currentCv.id);
+      const exportDoc: CvDocument = previewTemplate
+        ? {
+            ...currentCv,
+            photoUrl: resolvedPhoto,
+            template: previewTemplate.id,
+            accentColor: previewTemplate.defaultAccent,
+            fontFamily: previewTemplate.defaultFont,
+            layout: previewTemplate.defaultLayout,
+          }
+        : {
+            ...currentCv,
+            photoUrl: resolvedPhoto,
+          };
+      await exportCvAsWord(exportDoc, lang);
     } finally {
       setExportingWord(false);
     }
@@ -1269,8 +1385,17 @@ export function CvBuilder({
 
   const currentCvWithPhoto: CvDocument = {
     ...currentCv,
-    photoUrl: currentCv.photoUrl || loadCvPhoto(currentCv.id),
+    photoUrl: currentCv.photoUrl || cloudPhotos[currentCv.id] || loadCvPhoto(currentCv.id),
   };
+
+  const displayedTemplateDef = previewTemplate ?? activeTemplateDef;
+  const displayedTemplateIndex = Math.max(
+    0,
+    CV_TEMPLATES.findIndex((t) => t.id === displayedTemplateDef.id)
+  );
+  const isPreviewingAlternate = Boolean(
+    previewTemplate && previewTemplate.id !== activeTemplateDef.id
+  );
 
   return (
     <div className="space-y-5">
@@ -1301,10 +1426,11 @@ export function CvBuilder({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => exportCvAsPdf(currentCvWithPhoto, lang)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-jf-navy px-3.5 py-2 text-xs font-semibold text-white hover:bg-jf-dark whitespace-nowrap cursor-pointer"
+              disabled={exportingPdf}
+              onClick={handleExportPdf}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-jf-navy px-3.5 py-2 text-xs font-semibold text-white hover:bg-jf-dark whitespace-nowrap disabled:opacity-60 cursor-pointer"
             >
-              <Download className="h-3.5 w-3.5" />
+              {exportingPdf ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
               {isFr ? 'Exporter PDF' : 'Export PDF'}
             </button>
             <button
@@ -1410,14 +1536,15 @@ export function CvBuilder({
       {/* VIEW 1: IMPORT ANOTHER CV */}
       {view === 'import' && renderImportPanel(false)}
 
-      {/* VIEW 2: 13-CATEGORY TEMPLATE GALLERY */}
+      {/* VIEW 2: 13-TEMPLATE LIBRARY WITH REAL-TIME A4 PREVIEW */}
       {view === 'templates' && (
-        <CvTemplateGallery
+        <CvTemplatesLibrary
           lang={lang}
           currentCv={currentCvWithPhoto}
-          canUseProTemplates={true}
-          onUpgradePlan={onUpgradePlan}
+          previewTemplateId={previewTemplate?.id ?? null}
+          onPreviewTemplate={setPreviewTemplate}
           onSelectTemplate={handleApplyTemplate}
+          variant="full"
         />
       )}
 
@@ -2004,19 +2131,129 @@ export function CvBuilder({
             </div>
           </div>
 
-          {/* Right 6 cols: Sticky Live A4 Document Preview */}
+          {/* Right 6 cols: Sticky Live A4 Document Preview + Instant 13-Template Switcher */}
           <div className="xl:col-span-6">
             <div className="sticky top-4 space-y-3">
-              <div className="flex items-center justify-between rounded-xl border border-[#D5E4F2] bg-[#F8FBFE] px-4 py-2.5 text-xs">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-[#06132F]">
-                  <ShieldCheck className="h-4 w-4 text-emerald-600" />
-                  {isFr ? 'Aperçu A4 en temps réel' : 'Live A4 Document Preview'}
-                </span>
-                <span className="text-[#556E91]">
-                  {isFr ? activeTemplateDef.nameFr : activeTemplateDef.nameEn}
-                </span>
+              {/* Real-Time Preview Header & 13-Model Switcher Bar */}
+              <div className="rounded-2xl border border-[#D5E4F2] bg-white p-3.5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {isPreviewingAlternate ? (
+                      <Eye className="h-4 w-4 text-[#287BC7] shrink-0" />
+                    ) : (
+                      <ShieldCheck className="h-4 w-4 text-emerald-600 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#06132F] truncate">
+                        {isPreviewingAlternate
+                          ? isFr
+                            ? `Aperçu en direct : ${displayedTemplateDef.nameFr}`
+                            : `Live Preview: ${displayedTemplateDef.nameEn}`
+                          : isFr
+                          ? `Aperçu A4 en temps réel · ${activeTemplateDef.nameFr}`
+                          : `Live A4 Preview · ${activeTemplateDef.nameEn}`}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Instant Prev / Next 13-Model Stepper + Filmstrip Toggle */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => stepPreviewTemplate(-1)}
+                      aria-label={isFr ? 'Modèle précédent' : 'Previous template'}
+                      className="rounded-lg border border-[#D5E4F2] bg-[#F8FBFE] p-1.5 text-[#1F385C] hover:bg-[#EAF2FA] cursor-pointer"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                    </button>
+                    <span className="min-w-[44px] text-center text-[11px] font-semibold text-[#06132F] tabular-nums">
+                      {displayedTemplateIndex + 1} / {CV_TEMPLATES.length}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => stepPreviewTemplate(1)}
+                      aria-label={isFr ? 'Modèle suivant' : 'Next template'}
+                      className="rounded-lg border border-[#D5E4F2] bg-[#F8FBFE] p-1.5 text-[#1F385C] hover:bg-[#EAF2FA] cursor-pointer"
+                    >
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLiveStripOpen((v) => !v)}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        liveStripOpen
+                          ? 'bg-[#06132F] text-white'
+                          : 'border border-[#D5E4F2] bg-white text-[#1F385C] hover:bg-[#F5F9FD]'
+                      }`}
+                    >
+                      <LayoutGrid className="h-3 w-3" />
+                      {isFr ? '13 modèles' : '13 templates'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Confirmation Bar when Previewing a Different Template Before Finalizing */}
+                {isPreviewingAlternate && previewTemplate && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#BFD8F5] bg-[#F0F7FF] px-3 py-2 text-xs">
+                    <div className="flex items-center gap-2 text-[#06132F] min-w-0">
+                      <span
+                        className="h-2.5 w-2.5 rounded-full shrink-0"
+                        style={{ backgroundColor: previewTemplate.defaultAccent }}
+                      />
+                      <span className="truncate font-medium">
+                        {isFr
+                          ? `Prévisualisation non enregistrée — ${previewTemplate.nameFr}`
+                          : `Unsaved preview — ${previewTemplate.nameEn}`}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewTemplate(null)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#C5D8EC] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#1F385C] hover:bg-[#F8FBFE] whitespace-nowrap cursor-pointer"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        {isFr ? 'Annuler' : 'Revert'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleApplyTemplate(previewTemplate)}
+                        className="inline-flex items-center gap-1 rounded-lg bg-[#06132F] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#102B52] whitespace-nowrap cursor-pointer"
+                      >
+                        <Check className="h-3 w-3" />
+                        {isFr ? 'Finaliser ce modèle' : 'Finalize template'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Collapsible 13-Miniature Live Filmstrip */}
+                {liveStripOpen && (
+                  <div className="border-t border-[#E6EEF6] pt-2.5">
+                    <CvTemplatesLibrary
+                      lang={lang}
+                      currentCv={currentCvWithPhoto}
+                      previewTemplateId={displayedTemplateDef.id}
+                      onPreviewTemplate={(tpl) =>
+                        setPreviewTemplate(tpl && tpl.id !== activeTemplateDef.id ? tpl : null)
+                      }
+                      onSelectTemplate={handleApplyTemplate}
+                      variant="strip"
+                    />
+                  </div>
+                )}
               </div>
-              <CvDocumentRenderer cv={currentCvWithPhoto} lang={lang} />
+
+              <div ref={livePreviewRef}>
+                <CvDocumentRenderer
+                  cv={currentCvWithPhoto}
+                  lang={lang}
+                  templateOverride={previewTemplate ? previewTemplate.id : undefined}
+                  accentOverride={previewTemplate ? previewTemplate.defaultAccent : undefined}
+                  fontOverride={previewTemplate ? previewTemplate.defaultFont : undefined}
+                  layoutOverride={previewTemplate ? previewTemplate.defaultLayout : undefined}
+                />
+              </div>
             </div>
           </div>
         </div>
