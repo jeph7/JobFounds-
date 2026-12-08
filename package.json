@@ -60,7 +60,7 @@
   },
   "overrides": {
     "@grpc/grpc-js": "^1.14.7",
-    "minimatch": "^11.0.9",
+    "minimatch": "^11.0.10",
     "glob": "^14.0.6",
     "websocket-driver": "^0.8.3",
     "flatted": "^3.5.0",
@@ -68,7 +68,7 @@
   },
   "resolutions": {
     "@grpc/grpc-js": "^1.14.7",
-    "minimatch": "^11.0.9",
+    "minimatch": "^11.0.10",
     "glob": "^14.0.6",
     "websocket-driver": "^0.8.3",
     "flatted": "^3.5.0",

@@ -11,6 +11,7 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
+  initializeFirestore,
 } from 'firebase/firestore';
 import firebaseConfigFile from '../firebase-applet-config.json';
 
@@ -25,12 +26,25 @@ const firebaseConfig = {
 };
 const firestoreDatabaseId =
   (env.VITE_FIREBASE_DATABASE_ID || '').trim() ||
-  (firebaseConfigFile as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  firebaseConfigFile.firestoreDatabaseId ||
   '(default)';
 
 const app = initializeApp(firebaseConfig);
-export const db =
-  firestoreDatabaseId === '(default)' ? getFirestore(app) : getFirestore(app, firestoreDatabaseId);
+
+function createFirestoreInstance() {
+  const settings = { experimentalForceLongPolling: true };
+  try {
+    return firestoreDatabaseId === '(default)'
+      ? initializeFirestore(app, settings)
+      : initializeFirestore(app, settings, firestoreDatabaseId);
+  } catch {
+    return firestoreDatabaseId === '(default)'
+      ? getFirestore(app)
+      : getFirestore(app, firestoreDatabaseId);
+  }
+}
+
+export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 
