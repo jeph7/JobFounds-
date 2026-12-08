@@ -65,7 +65,73 @@ interface CvBuilderProps {
 type CvWorkspaceView = 'library' | 'editor' | 'templates' | 'import';
 
 const ACCEPTED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.txt', '.png', '.jpg', '.jpeg', '.webp'];
+const ACCEPTED_MIMES = new Set([
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'text/plain',
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+]);
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+function readFileAsBase64(file: File, errMsg: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const idx = result.indexOf(',');
+      resolve(idx >= 0 ? result.slice(idx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error(errMsg));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function prepareImageForOcrUpload(
+  file: File,
+  readErrMsg: string
+): Promise<{ base64Data: string; mimeType: string; fileName: string }> {
+  const rawBase64 = await readFileAsBase64(file, readErrMsg);
+  const origMime = file.type || (file.name.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg');
+  // Downscale large smartphone photos / high-DPI PNGs (> 850KB) to max 1800px crisp JPEG for fast reliable OCR
+  if (file.size <= 850 * 1024 || typeof document === 'undefined') {
+    return { base64Data: rawBase64, mimeType: origMime, fileName: file.name };
+  }
+  try {
+    const dataUrl = `data:${origMime};base64,${rawBase64}`;
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('decode_failed'));
+      el.src = dataUrl;
+    });
+    const maxDim = 1800;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const targetW = Math.max(1, Math.round(img.width * scale));
+    const targetH = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return { base64Data: rawBase64, mimeType: origMime, fileName: file.name };
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fillRect(0, 0, targetW, targetH);
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const compressedUrl = canvas.toDataURL('image/jpeg', 0.88);
+    const idx = compressedUrl.indexOf(',');
+    const compressedB64 = idx >= 0 ? compressedUrl.slice(idx + 1) : rawBase64;
+    if (compressedB64.length > 0 && compressedB64.length < rawBase64.length) {
+      const normalizedName = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+      return { base64Data: compressedB64, mimeType: 'image/jpeg', fileName: normalizedName };
+    }
+  } catch {
+    // Fall back to original bytes if Canvas decode is unsupported
+  }
+  return { base64Data: rawBase64, mimeType: origMime, fileName: file.name };
+}
 
 const CV_STATUS_META: Array<{
   id: CvApplicationStatus;
@@ -357,8 +423,10 @@ export function CvBuilder({
     setExtractionReport(null);
 
     const lower = file.name.toLowerCase();
+    const lowerMime = (file.type || '').toLowerCase();
     const validExt = ACCEPTED_EXTENSIONS.some((ext) => lower.endsWith(ext));
-    if (!validExt) {
+    const validMime = ACCEPTED_MIMES.has(lowerMime);
+    if (!validExt && !validMime) {
       setImportError(
         isFr
           ? `Format non pris en charge (« ${file.name} »). Importez un fichier PDF, DOC, DOCX, TXT ou image (JPG, PNG, WEBP).`
@@ -383,21 +451,30 @@ export function CvBuilder({
 
     setUploading(true);
     try {
-      const base64Data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = String(reader.result || '');
-          const idx = result.indexOf(',');
-          resolve(idx >= 0 ? result.slice(idx + 1) : result);
-        };
-        reader.onerror = () =>
-          reject(new Error(isFr ? 'Impossible de lire le fichier local.' : 'Failed to read local file.'));
-        reader.readAsDataURL(file);
-      });
+      const readErrMsg = isFr ? 'Impossible de lire le fichier local.' : 'Failed to read local file.';
+      const isImageFile =
+        lowerMime.startsWith('image/') ||
+        lower.endsWith('.png') ||
+        lower.endsWith('.jpg') ||
+        lower.endsWith('.jpeg') ||
+        lower.endsWith('.webp');
+
+      let uploadFileName = file.name;
+      let uploadMimeType = file.type || '';
+      let base64Data: string;
+
+      if (isImageFile) {
+        const prepared = await prepareImageForOcrUpload(file, readErrMsg);
+        base64Data = prepared.base64Data;
+        uploadMimeType = prepared.mimeType;
+        uploadFileName = prepared.fileName;
+      } else {
+        base64Data = await readFileAsBase64(file, readErrMsg);
+      }
 
       const parsed = await importCvFile({
-        fileName: file.name,
-        mimeType: file.type || '',
+        fileName: uploadFileName,
+        mimeType: uploadMimeType,
         base64Data,
         lang,
       });
@@ -515,8 +592,8 @@ export function CvBuilder({
           </h1>
           <p className="text-sm text-[#556E91] max-w-2xl">
             {isFr
-              ? 'Déposez votre CV existant (PDF, DOC, DOCX ou TXT). JOBFOUNDS enregistre automatiquement vos informations dans votre profil et vous propose les meilleurs modèles pour le mettre en valeur.'
-              : 'Upload your existing CV (PDF, DOC, DOCX, or TXT). JOBFOUNDS automatically saves your details into your profile and suggests the best templates to elevate it.'}
+              ? 'Déposez votre CV existant (PDF, DOC, DOCX, TXT, JPG ou PNG). JOBFOUNDS extrait automatiquement toutes vos informations dans votre profil et vous propose les meilleurs modèles pour le mettre en valeur.'
+              : 'Upload your existing CV (PDF, DOC, DOCX, TXT, JPG, or PNG). JOBFOUNDS automatically extracts your details into your profile and suggests the best templates to elevate it.'}
           </p>
         </div>
       )}
@@ -529,8 +606,8 @@ export function CvBuilder({
             </h3>
             <p className="mt-1 text-xs text-[#556E91]">
               {isFr
-                ? 'Formats pris en charge : PDF · DOC · DOCX · TXT (max 10 Mo). Toutes vos informations seront extraites et enregistrées dans votre profil.'
-                : 'Supported formats: PDF · DOC · DOCX · TXT (max 10 MB). All your details will be extracted and saved to your profile.'}
+                ? 'Formats pris en charge : PDF · DOC · DOCX · TXT · JPG · PNG · WEBP (max 10 Mo). Toutes vos informations seront extraites et enregistrées dans votre profil.'
+                : 'Supported formats: PDF · DOC · DOCX · TXT · JPG · PNG · WEBP (max 10 MB). All your details will be extracted and saved to your profile.'}
             </p>
           </div>
 

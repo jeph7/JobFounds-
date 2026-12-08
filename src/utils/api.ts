@@ -268,19 +268,36 @@ async function requestJson<T>(
   extraHeaders?: Record<string, string>
 ): Promise<T> {
   const headers = { ...(await getAuthHeaders()), ...(extraHeaders || {}) };
-  const res = await fetch(url, {
-    method,
-    credentials: 'same-origin',
-    cache: method === 'GET' ? 'no-store' : undefined,
-    headers,
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method,
+      credentials: 'same-origin',
+      cache: method === 'GET' ? 'no-store' : undefined,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : '';
+    if (/failed to fetch|networkerror|load failed|network request failed/i.test(rawMsg)) {
+      throw new Error(
+        'Connexion au serveur interrompue ou délai dépassé. Vérifiez votre connexion et réessayez.'
+      );
+    }
+    throw err instanceof Error ? err : new Error('Erreur réseau lors de la communication avec le serveur.');
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 || data?.code === 'AUTH_REQUIRED') {
       throw new Error(
         data?.error ||
           'Connexion requise : veuillez vous connecter avec votre compte JOBFOUNDS pour utiliser cette fonctionnalité.'
+      );
+    }
+    if (res.status === 413) {
+      throw new Error(
+        data?.error ||
+          'Le fichier envoyé est trop volumineux (limite : 10 Mo). Compressez-le puis réessayez.'
       );
     }
     throw new Error(data?.error || `Request failed (${res.status})`);

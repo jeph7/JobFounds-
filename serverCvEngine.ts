@@ -1,8 +1,10 @@
 import zlib from 'node:zlib';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import mammoth from 'mammoth';
+import { extractText as extractPdfJsText, getDocumentProxy } from 'unpdf';
 import { clampStr } from './serverSecurity.ts';
 
+const FAST_AI_MODEL = 'gemini-3.1-flash-lite';
 const FALLBACK_AI_MODEL = 'gemini-3.1-flash-lite';
 
 export interface ParsedCvPayload {
@@ -241,7 +243,9 @@ function stripRtfToText(raw: string): string {
 export function extractTextFromLegacyDocBuffer(buffer: Buffer): string {
   const headAscii = buffer.subarray(0, 64).toString('latin1');
   if (headAscii.trimStart().startsWith('{\\rtf')) {
-    return stripRtfToText(buffer.toString('latin1'));
+    const utf8Text = buffer.toString('utf8');
+    const rawRtf = utf8Text.includes('\uFFFD') ? buffer.toString('latin1') : utf8Text;
+    return stripRtfToText(rawRtf);
   }
   if (headAscii.includes('<?xml') || /<html/i.test(headAscii)) {
     return buffer
@@ -513,6 +517,34 @@ export function extractBasicTextFromPdfBuffer(buffer: Buffer): string {
 }
 
 /**
+ * Extracts real Unicode text from modern PDFs (Word, Canva, Google Docs, LibreOffice,
+ * Chrome Print-to-PDF, CIDFont/ToUnicode CMaps) via serverless PDF.js (`unpdf`),
+ * falling back to our stream-inflating extractor if needed.
+ */
+export async function extractPdfTextRobust(buffer: Buffer): Promise<string> {
+  try {
+    const doc = await getDocumentProxy(new Uint8Array(buffer));
+    try {
+      const result = await extractPdfJsText(doc, { mergePages: true });
+      const text = (typeof result?.text === 'string' ? result.text : '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\u0000/g, '')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
+      if (text.replace(/\s+/g, '').length >= 25) {
+        return text;
+      }
+    } finally {
+      await doc.cleanup?.().catch(() => {});
+    }
+  } catch {
+    // Fall back to low-level stream extractor below
+  }
+  return extractBasicTextFromPdfBuffer(buffer);
+}
+
+/**
  * Validates file format, size, and binary magic bytes strictly.
  * Throws CvImportValidationError with user-friendly message on invalid, corrupted, or oversized files.
  */
@@ -598,6 +630,60 @@ export async function validateAndExtractCvFile(params: {
     imageMime = 'image/webp';
   }
 
+  // Also detect binary signatures so mobile uploads without file extensions or with generic MIME types still work
+  const sigIsPdf = buffer.subarray(0, 1024).toString('latin1').includes('%PDF-');
+  const sigIsPng =
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 &&
+    buffer[1] === 0x50 &&
+    buffer[2] === 0x4e &&
+    buffer[3] === 0x47;
+  const sigIsJpeg =
+    buffer.length >= 3 &&
+    buffer[0] === 0xff &&
+    buffer[1] === 0xd8 &&
+    buffer[2] === 0xff;
+  const sigIsWebp =
+    buffer.length >= 12 &&
+    buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buffer.subarray(8, 12).toString('ascii') === 'WEBP';
+  const sigIsZip =
+    buffer.length >= 4 &&
+    buffer[0] === 0x50 &&
+    buffer[1] === 0x4b &&
+    buffer[2] === 0x03 &&
+    buffer[3] === 0x04;
+  const sigIsOle2 =
+    buffer.length >= 4 &&
+    buffer[0] === 0xd0 &&
+    buffer[1] === 0xcf &&
+    buffer[2] === 0x11 &&
+    buffer[3] === 0xe0;
+
+  if (!format) {
+    if (sigIsPdf) {
+      format = 'pdf';
+    } else if (sigIsPng) {
+      format = 'image';
+      imageMime = 'image/png';
+    } else if (sigIsJpeg) {
+      format = 'image';
+      imageMime = 'image/jpeg';
+    } else if (sigIsWebp) {
+      format = 'image';
+      imageMime = 'image/webp';
+    } else if (sigIsZip) {
+      format = 'docx';
+    } else if (sigIsOle2) {
+      format = 'doc';
+    }
+  }
+
+  // Handle misnamed files seamlessly (e.g. a .doc file that is actually a .docx ZIP archive, or a .jpg that is actually PNG)
+  if (format === 'doc' && sigIsZip) {
+    format = 'docx';
+  }
+
   if (!format) {
     throw new CvImportValidationError(
       'UNSUPPORTED_FORMAT',
@@ -609,22 +695,7 @@ export async function validateAndExtractCvFile(params: {
   }
 
   if (format === 'image') {
-    const isPng =
-      buffer.length >= 8 &&
-      buffer[0] === 0x89 &&
-      buffer[1] === 0x50 &&
-      buffer[2] === 0x4e &&
-      buffer[3] === 0x47;
-    const isJpeg =
-      buffer.length >= 3 &&
-      buffer[0] === 0xff &&
-      buffer[1] === 0xd8 &&
-      buffer[2] === 0xff;
-    const isWebp =
-      buffer.length >= 12 &&
-      buffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
-      buffer.subarray(8, 12).toString('ascii') === 'WEBP';
-    if (!isPng && !isJpeg && !isWebp) {
+    if (!sigIsPng && !sigIsJpeg && !sigIsWebp) {
       throw new CvImportValidationError(
         'CORRUPTED_IMAGE',
         fr
@@ -633,14 +704,14 @@ export async function validateAndExtractCvFile(params: {
         422
       );
     }
-    const resolvedMime: 'image/png' | 'image/jpeg' | 'image/webp' = isPng
+    const resolvedMime: 'image/png' | 'image/jpeg' | 'image/webp' = sigIsPng
       ? 'image/png'
-      : isWebp
+      : sigIsWebp
         ? 'image/webp'
         : 'image/jpeg';
     return {
       format: 'image',
-      imageMime: imageMime || resolvedMime,
+      imageMime: resolvedMime,
       buffer,
       extractedText: '',
       sizeBytes: buffer.length,
@@ -648,8 +719,7 @@ export async function validateAndExtractCvFile(params: {
   }
 
   if (format === 'pdf') {
-    const headerSlice = buffer.subarray(0, 1024).toString('latin1');
-    if (!headerSlice.includes('%PDF-')) {
+    if (!sigIsPdf) {
       throw new CvImportValidationError(
         'CORRUPTED_PDF',
         fr
@@ -658,19 +728,19 @@ export async function validateAndExtractCvFile(params: {
         422
       );
     }
-    const basicText = extractBasicTextFromPdfBuffer(buffer);
-    return { format: 'pdf', buffer, extractedText: basicText, sizeBytes: buffer.length };
+    const pdfText = await extractPdfTextRobust(buffer);
+    return { format: 'pdf', buffer, extractedText: pdfText, sizeBytes: buffer.length };
   }
 
   if (format === 'docx') {
-    // DOCX must be a valid ZIP archive starting with PK\x03\x04
-    const isZip =
-      buffer.length >= 4 &&
-      buffer[0] === 0x50 &&
-      buffer[1] === 0x4b &&
-      buffer[2] === 0x03 &&
-      buffer[3] === 0x04;
-    if (!isZip) {
+    if (!sigIsZip) {
+      // Sometimes users rename a legacy .doc or RTF file to .docx
+      if (sigIsOle2 || buffer.subarray(0, 32).toString('latin1').trimStart().startsWith('{\\rtf')) {
+        const legacyText = extractTextFromLegacyDocBuffer(buffer);
+        if (legacyText.replace(/\s+/g, '').length >= 25) {
+          return { format: 'doc', buffer, extractedText: legacyText, sizeBytes: buffer.length };
+        }
+      }
       throw new CvImportValidationError(
         'CORRUPTED_DOCX',
         fr
@@ -779,7 +849,12 @@ export function parseCvTextDeterministically(rawText: string): ParsedCvPayload {
       headline = l;
       continue;
     }
-    if (!location && /(paris|lyon|marseille|montréal|montreal|toronto|london|londres|bruxelles|genève|zurich|berlin|madrid|new york|san francisco|canada|france|suisse|belgique|usa|uk|germany|remote)/i.test(l)) {
+    if (
+      !location &&
+      /(paris|lyon|marseille|montréal|montreal|québec|quebec|toronto|ottawa|london|londres|bruxelles|genève|zurich|berlin|madrid|new york|miami|boston|san francisco|port-au-prince|cap-haïtien|cap-haitien|pétion-ville|petion-ville|delmas|haïti|haiti|dakar|abidjan|casablanca|rabat|tunis|alger|douala|yaoundé|kinshasa|santo domingo|canada|france|suisse|belgique|usa|uk|germany|remote|télétravail)/i.test(
+        l
+      )
+    ) {
       const parts = l.split(/[|·•]/).map((p) => p.trim()).filter((p) => !contactNoise.test(p));
       if (parts[0]) location = parts[0].slice(0, 120);
     }
@@ -1086,9 +1161,46 @@ export function buildExtractionReport(params: {
   };
 }
 
+async function callGeminiWithTimeout(
+  ai: GoogleGenAI,
+  params: { model: string; contents: any; config?: Record<string, any> },
+  timeoutMs: number
+) {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error(`AI request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+
+  const mergedConfig: Record<string, any> = {
+    ...(params.config || {}),
+    abortSignal: controller.signal,
+  };
+  // Gemini 4 defaults to ThinkingLevel.HIGH (60-110s latency); use LOW for fast structured extraction
+  if (params.model.startsWith('gemini-4-') && !mergedConfig.thinkingConfig) {
+    mergedConfig.thinkingConfig = { thinkingLevel: ThinkingLevel.LOW };
+  }
+
+  try {
+    return await Promise.race([
+      ai.models.generateContent({
+        model: params.model,
+        contents: params.contents,
+        config: mergedConfig,
+      }),
+      timeoutPromise,
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
- * Full real import pipeline for PDF, DOCX, DOC, and TXT files.
- * Never reports fake success when file content cannot be read or structured.
+ * Full real import pipeline for PDF, DOCX, DOC, TXT, and image (JPG, PNG, WEBP) files.
+ * Never hangs past proxy timeouts and never reports fake success when content cannot be read.
  */
 export async function processImportedCvFile(params: {
   fileName: string;
@@ -1106,32 +1218,56 @@ export async function processImportedCvFile(params: {
 
   let parsed: ParsedCvPayload | null = null;
   let method: CvExtractionReport['extractionMethod'] = 'deterministic_parser';
+  let aiAttemptedAndFailed = false;
 
   const cleanB64 = params.base64Data.includes(',')
     ? params.base64Data.slice(params.base64Data.indexOf(',') + 1)
     : params.base64Data;
 
-  // Attempt Gemini structured extraction first (with automatic fallback model on transient 503/429)
+  const hasRichLocalText =
+    validated.extractedText.replace(/\s+/g, '').length >= 80;
+  const requiresMultimodalOcr =
+    validated.format === 'image' ||
+    (validated.format === 'pdf' && !hasRichLocalText);
+
+  // Attempt fast-first Gemini structured extraction with strict per-call timeouts
+  // Primary: gemini-3.1-flash-lite (2-5s latency); Fallback: params.model (gemini-4-hydrogen LOW)
   if (params.getAiClient) {
     try {
       const ai = params.getAiClient();
-      const callWithFallback = async (contents: any, config: any) => {
-        try {
-          return await ai.models.generateContent({ model: params.model, contents, config });
-        } catch {
-          if (params.model !== FALLBACK_AI_MODEL) {
-            return await ai.models.generateContent({ model: FALLBACK_AI_MODEL, contents, config });
+      const modelOrder = Array.from(
+        new Set([FAST_AI_MODEL, params.model || FALLBACK_AI_MODEL].filter(Boolean))
+      );
+
+      const callFastWithFallback = async (
+        contents: any,
+        config: Record<string, any>,
+        primaryTimeoutMs: number,
+        fallbackTimeoutMs: number
+      ) => {
+        let lastErr: unknown = null;
+        for (let i = 0; i < modelOrder.length; i++) {
+          const modelName = modelOrder[i];
+          const timeoutMs = i === 0 ? primaryTimeoutMs : fallbackTimeoutMs;
+          try {
+            return await callGeminiWithTimeout(
+              ai,
+              { model: modelName, contents, config },
+              timeoutMs
+            );
+          } catch (err) {
+            lastErr = err;
           }
-          throw new Error('AI model unavailable');
         }
+        throw lastErr instanceof Error ? lastErr : new Error('AI extraction unavailable');
       };
 
-      if (validated.format === 'pdf' || validated.format === 'image') {
+      if (requiresMultimodalOcr) {
         const inlineMime =
           validated.format === 'image'
-            ? (validated as any).imageMime || 'image/jpeg'
+            ? validated.imageMime || 'image/jpeg'
             : 'application/pdf';
-        const response = await callWithFallback(
+        const response = await callFastWithFallback(
           {
             parts: [
               {
@@ -1152,7 +1288,9 @@ export async function processImportedCvFile(params: {
             systemInstruction: integrityRule,
             responseMimeType: 'application/json',
             responseSchema: EXPANDED_CV_PARSE_SCHEMA,
-          }
+          },
+          22_000,
+          16_000
         );
         const rawJson = parseJsonSafe<any>(response.text);
         if (rawJson) {
@@ -1160,13 +1298,15 @@ export async function processImportedCvFile(params: {
           method = validated.format === 'image' ? 'gemini_image_ocr' : 'gemini_pdf_multimodal';
         }
       } else {
-        const response = await callWithFallback(
+        const response = await callFastWithFallback(
           `Extract ALL structured CV information faithfully from this extracted document text: fullName, headline, email, phone, location, linkedin, summary, experiences, education, technical skills, personal softSkills, languages, certifications, projects, and otherInfo. Preserve the original language and exact facts without inventing anything.\n\nDOCUMENT TEXT:\n${validated.extractedText.slice(0, 32000)}`,
           {
             systemInstruction: integrityRule,
             responseMimeType: 'application/json',
             responseSchema: EXPANDED_CV_PARSE_SCHEMA,
-          }
+          },
+          15_000,
+          12_000
         );
         const rawJson = parseJsonSafe<any>(response.text);
         if (rawJson) {
@@ -1174,12 +1314,15 @@ export async function processImportedCvFile(params: {
           method = 'gemini_structured';
         }
       }
-    } catch (err) {
-      warnings.push(
-        fr
-          ? 'Extraction IA indisponible sur cette requête — analyse structurée locale appliquée sur le texte réel extrait.'
-          : 'AI extraction unavailable for this request — local structured parser applied on real extracted text.'
-      );
+    } catch {
+      aiAttemptedAndFailed = true;
+      if (!requiresMultimodalOcr) {
+        warnings.push(
+          fr
+            ? 'Service IA temporairement surchargé — analyse structurée locale appliquée directement sur le texte réel extrait.'
+            : 'AI service temporarily busy — local structured parser applied directly to the real extracted text.'
+        );
+      }
     }
   }
 
@@ -1192,11 +1335,20 @@ export async function processImportedCvFile(params: {
   }
 
   if (!parsed || !hasSubstantiveCvContent(parsed)) {
+    if (requiresMultimodalOcr && aiAttemptedAndFailed) {
+      throw new CvImportValidationError(
+        'OCR_SERVICE_BUSY',
+        fr
+          ? 'Le moteur OCR (lecture photo/PDF scanné) est momentanément surchargé. Réessayez dans quelques secondes ou importez votre CV en PDF texte, DOCX ou TXT.'
+          : 'The OCR engine (photo/scanned PDF reader) is momentarily busy. Please retry in a few seconds or upload a text-based PDF, DOCX, or TXT file.',
+        503
+      );
+    }
     throw new CvImportValidationError(
       'UNREADABLE_CONTENT',
       fr
-        ? 'Impossible d’extraire des informations exploitables de ce fichier (PDF scanné sans texte, fichier protégé ou contenu non reconnu). Vérifiez le document ou importez un fichier DOCX / TXT / PDF texte.'
-        : 'Could not extract readable CV information from this file (scanned image PDF, password-protected, or unrecognized content). Please try a text-based PDF, DOCX, or TXT file.',
+        ? 'Impossible d’extraire des informations exploitables de ce fichier (image floue, document protégé ou contenu non reconnu comme CV). Vérifiez le document et réessayez.'
+        : 'Could not extract readable CV information from this file (blurry image, password-protected file, or content not recognized as a resume). Please check the file and retry.',
       422
     );
   }
@@ -1286,17 +1438,17 @@ ${offerText}`;
       };
       let response;
       try {
-        response = await ai.models.generateContent({
-          model: params.model,
-          contents: promptContents,
-          config: reqConfig,
-        });
+        response = await callGeminiWithTimeout(
+          ai,
+          { model: FAST_AI_MODEL, contents: promptContents, config: reqConfig },
+          15_000
+        );
       } catch {
-        response = await ai.models.generateContent({
-          model: FALLBACK_AI_MODEL,
-          contents: promptContents,
-          config: reqConfig,
-        });
+        response = await callGeminiWithTimeout(
+          ai,
+          { model: params.model, contents: promptContents, config: reqConfig },
+          14_000
+        );
       }
       const parsed = parseJsonSafe<any>(response.text);
       if (parsed && typeof parsed.atsScore === 'number') {

@@ -4,7 +4,7 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   CvImportValidationError,
   EXPANDED_CV_PARSE_SCHEMA,
@@ -117,6 +117,7 @@ function getAiClient(): GoogleGenAI {
   return new GoogleGenAI({
     apiKey,
     httpOptions: {
+      timeout: 25_000,
       headers: {
         'User-Agent': 'aistudio-build',
       },
@@ -287,9 +288,9 @@ export function createJobfoundsExpressApp(options: {
   // Real 1x1 open-tracking pixel for transmitted Resend application emails (opaque 192-bit token)
   app.get('/api/track/email-open/:token', emailTrackLimiter, createEmailOpenPixelHandler());
 
-  // Isolate 16MB payload limit strictly to CV uploads and application document attachments; keep all other routes capped at 256KB
-  app.use('/api/cv/import-file', express.json({ limit: '16mb' }));
-  app.use('/api/applications/submit', express.json({ limit: '16mb' }));
+  // Isolate 20MB payload limit strictly to CV uploads and application document attachments (10MB binary ≈ 13.5MB base64 JSON); keep all other routes capped at 256KB
+  app.use('/api/cv/import-file', express.json({ limit: '20mb' }));
+  app.use('/api/applications/submit', express.json({ limit: '20mb' }));
   app.use(express.json({ limit: '256kb' }));
 
   // Verify optional Firebase ID tokens on all /api/* requests
@@ -1117,8 +1118,8 @@ Return ONLY a valid JSON object:
     }
   });
 
-  // MODULE 4 — REAL PDF / DOCX / DOC / TXT CV IMPORT (STRICT VALIDATION & HONEST EXTRACTION)
-  app.post('/api/cv/import-file', uploadLimiter, async (req, res) => {
+  // MODULE 4 — REAL PDF / DOCX / DOC / TXT / IMAGE CV IMPORT (STRICT VALIDATION & HONEST EXTRACTION)
+  app.post('/api/cv/import-file', async (req, res) => {
     try {
       const { fileName = '', mimeType = '', base64Data = '', lang = 'fr' } = req.body ?? {};
       const { cv, report } = await processImportedCvFile({
@@ -1177,9 +1178,17 @@ Return ONLY a valid JSON object:
         };
         let response;
         try {
-          response = await ai.models.generateContent({ model: MODEL, contents, config });
+          response = await ai.models.generateContent({
+            model: FALLBACK_MODEL,
+            contents,
+            config,
+          });
         } catch {
-          response = await ai.models.generateContent({ model: FALLBACK_MODEL, contents, config });
+          response = await ai.models.generateContent({
+            model: MODEL,
+            contents,
+            config: { ...config, thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } },
+          });
         }
         const parsed = normalizeParsedCv(parseJsonFromText(response.text));
         res.json({
