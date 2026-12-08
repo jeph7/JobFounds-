@@ -954,11 +954,6 @@ export function LandingPage({
                 {isFr ? 'Sans stress.' : 'Stress-free.'}
               </span>
             </h1>
-            <p className="text-[15.5px] sm:text-[17px] text-[#4A5568] max-w-[660px] mx-auto leading-relaxed">
-              {isFr
-                ? 'Quatre modules essentiels réunis : Job-Boost, CV Boost, Job Board vérifié et Coach Entretien.'
-                : 'Four essential modules unified in one calm workspace: Job-Boost, CV Boost, Verified Job Board, and Interview Coach.'}
-            </p>
 
             {/* Exact Reference Floating Search Card (.scard) */}
             <form
@@ -1664,8 +1659,8 @@ export function LandingPage({
                 </h2>
                 <p className="text-[15px] leading-[1.7] text-white/75 max-w-[540px]">
                   {isFr
-                    ? 'Recevez nos guides pratiques sur les CV ATS, les visas de travail, le télétravail international et les nouveautés JOBFOUNDS. Zéro spam, désinscription en un clic.'
-                    : 'Get practical guides on ATS resumes, work visas, remote hiring, and JOBFOUNDS updates. No spam, unsubscribe in one click.'}
+                    ? 'Recevez nos guides pratiques sur les CV ATS, les visas de travail, le télétravail international et les nouveautés JOBFOUNDS.'
+                    : 'Get practical guides on ATS resumes, work visas, remote hiring, and JOBFOUNDS updates.'}
                 </p>
               </div>
 
@@ -1728,7 +1723,7 @@ export function LandingPage({
       {/* ===================================================================== */}
       <footer className="gop-footer-top bg-[#0B1220] text-white pt-[60px] sm:pt-[68px] pb-8 px-[18px] sm:px-[26px]">
         <div className="max-w-[1160px] mx-auto">
-          <div className="grid grid-cols-2 md:grid-cols-5 gap-8 sm:gap-10 mb-9">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-8 sm:gap-10 mb-9">
             {/* Brand Column */}
             <div className="col-span-2 space-y-3">
               <p className="font-display text-[20px] font-extrabold tracking-[-0.03em] text-white">
@@ -1773,35 +1768,6 @@ export function LandingPage({
                   <Mail className="w-4 h-4" />
                 </a>
               </div>
-            </div>
-
-            {/* 4 Core Modules */}
-            <div>
-              <h4 className="text-[11px] font-bold uppercase tracking-[0.13em] text-white/60 mb-4">
-                {isFr ? 'Plateforme (4 modules)' : 'Platform (4 Modules)'}
-              </h4>
-              <ul className="space-y-2.5 text-sm">
-                <li>
-                  <button type="button" onClick={() => onNavigate('matching')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    Job-Boost
-                  </button>
-                </li>
-                <li>
-                  <button type="button" onClick={() => onNavigate('cv')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    CV Boost
-                  </button>
-                </li>
-                <li>
-                  <button type="button" onClick={() => onNavigate('jobs')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    Job Board
-                  </button>
-                </li>
-                <li>
-                  <button type="button" onClick={() => onNavigate('career', 'interview')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    {isFr ? 'Entretien' : 'Interview Coach'}
-                  </button>
-                </li>
-              </ul>
             </div>
 
             {/* Entreprises & Ressources */}
@@ -1850,11 +1816,6 @@ export function LandingPage({
                   </button>
                 </li>
                 <li>
-                  <button type="button" onClick={() => setInfoModal('privacy')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    {isFr ? 'Confidentialité & RGPD' : 'Privacy & GDPR'}
-                  </button>
-                </li>
-                <li>
                   <button type="button" onClick={() => setInfoModal('cgv')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
                     {isFr ? 'CGV & Résiliation' : 'Terms of Sale'}
                   </button>
@@ -1862,11 +1823,6 @@ export function LandingPage({
                 <li>
                   <button type="button" onClick={() => setInfoModal('legal')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
                     {isFr ? 'Mentions légales' : 'Legal Notice'}
-                  </button>
-                </li>
-                <li>
-                  <button type="button" onClick={() => setInfoModal('limits')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    {isFr ? 'Limites du service' : 'Service Limitations'}
                   </button>
                 </li>
               </ul>

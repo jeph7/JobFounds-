@@ -24,6 +24,7 @@ import {
   isSourceEnabled,
   listActiveCampaignsDueForBackgroundRefresh,
   listActiveCandidateSubscriptions,
+  listAdminRoleRecords,
   listAllActiveCareerJobs,
   listCompanies,
   listEnabledAutoApplyUsers,
@@ -939,6 +940,7 @@ async function sendTransactionalEmailIfConfigured(params: {
   subject: string;
   text: string;
   actionUrl?: string;
+  replyTo?: string;
 }): Promise<{ emailSent: boolean; emailReason: string; messageId?: string }> {
   const apiKey = readWorkerEnv('RESEND_API_KEY');
   const from =
@@ -954,19 +956,23 @@ async function sendTransactionalEmailIfConfigured(params: {
     return { emailSent: false, emailReason: 'Email source paused by administrator' };
   }
   try {
+    const payload: Record<string, any> = {
+      from,
+      to: [params.to],
+      subject: params.subject,
+      text: params.text,
+      html: buildBrandedEmailHtml(params),
+    };
+    if (params.replyTo && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(params.replyTo.trim())) {
+      payload.reply_to = params.replyTo.trim();
+    }
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        from,
-        to: [params.to],
-        subject: params.subject,
-        text: params.text,
-        html: buildBrandedEmailHtml(params),
-      }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
       const errText = await res.text();
@@ -997,6 +1003,88 @@ export async function sendTestResendEmail(toEmail: string): Promise<{
     actionUrl: process.env.APP_URL || '',
   });
   return { ...res, config };
+}
+
+export async function notifyOwnerOfNewsletterSubscriber(params: {
+  subscriberEmail: string;
+  lang: string;
+  source: string;
+  totalSubscribers: number;
+}): Promise<{ notified: boolean; recipients: string[]; sentCount: number; reason: string }> {
+  const cleanSubscriber = params.subscriberEmail.trim().toLowerCase();
+  const explicitRaw = readWorkerEnv('NEWSLETTER_NOTIFY_EMAIL');
+  const recipientSet = new Set<string>();
+
+  if (explicitRaw) {
+    for (const part of explicitRaw.split(/[,;\s]+/)) {
+      const e = part.trim().toLowerCase();
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) recipientSet.add(e);
+    }
+  } else {
+    try {
+      for (const adm of listAdminRoleRecords()) {
+        const e = String(adm.email || '').trim().toLowerCase();
+        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) recipientSet.add(e);
+      }
+    } catch {
+      // fallback below
+    }
+    recipientSet.add('guerrierjephly@gmail.com');
+  }
+
+  const recipients = Array.from(recipientSet).slice(0, 5);
+  if (recipients.length === 0) {
+    return { notified: false, recipients: [], sentCount: 0, reason: 'No owner notification email configured.' };
+  }
+
+  const when = new Date().toLocaleString('fr-FR', { timeZone: 'UTC' });
+  const subject = `[JOBFOUNDS] Nouvel abonné newsletter : ${cleanSubscriber}`;
+  const text = [
+    `Une nouvelle personne vient de s'inscrire pour rester informée sur JOBFOUNDS :`,
+    ``,
+    `Adresse e-mail : ${cleanSubscriber}`,
+    `Langue : ${params.lang || 'fr'}`,
+    `Source : ${params.source || 'homepage'}`,
+    `Date (UTC) : ${when}`,
+    `Total d'abonnés enregistrés : ${params.totalSubscribers}`,
+    ``,
+    `Astuce : vous pouvez répondre directement à cet e-mail pour écrire à ${cleanSubscriber}.`,
+  ].join('\n');
+
+  let sentCount = 0;
+  let lastReason = '';
+  for (const to of recipients) {
+    const res = await sendTransactionalEmailIfConfigured({
+      to,
+      replyTo: cleanSubscriber,
+      subject,
+      text,
+      actionUrl: process.env.APP_URL || '',
+    });
+    if (res.emailSent) sentCount++;
+    lastReason = res.emailReason;
+  }
+
+  writeAuditLog({
+    actorUid: 'newsletter',
+    actorRole: 'system',
+    action: 'newsletter_owner_notified',
+    targetType: 'newsletter',
+    targetId: cleanSubscriber,
+    details: {
+      recipients,
+      sentCount,
+      reason: lastReason,
+      totalSubscribers: params.totalSubscribers,
+    },
+  });
+
+  return {
+    notified: sentCount > 0,
+    recipients,
+    sentCount,
+    reason: lastReason || (sentCount > 0 ? 'Delivered' : 'Failed'),
+  };
 }
 
 export async function dispatchNotificationsForCandidate(

@@ -66,6 +66,7 @@ import {
   reviewSignalAdmin,
   setSourceEnabled,
   type SourceConfigRecord,
+  listNewsletterSubscribers,
   subscribeNewsletterEmail,
   updateCampaign,
   updateCampaignOpportunityStatus,
@@ -110,6 +111,7 @@ import {
   drainDuePacedApplications,
   getResendConfigStatus,
   type IntelligenceMatchItem,
+  notifyOwnerOfNewsletterSubscriber,
   runCronBatch,
   runWorkerTick,
   scanCompanySignals,
@@ -2377,10 +2379,27 @@ export function createIntelligenceRouter() {
         parsed.data.lang,
         parsed.data.source
       );
-      res.json(result);
+      if (!result.alreadySubscribed) {
+        void notifyOwnerOfNewsletterSubscriber({
+          subscriberEmail: result.email,
+          lang: parsed.data.lang,
+          source: parsed.data.source,
+          totalSubscribers: result.totalSubscribers,
+        }).catch(() => {});
+      }
+      res.json({
+        subscribed: result.subscribed,
+        alreadySubscribed: result.alreadySubscribed,
+        email: result.email,
+      });
     } catch {
       res.status(500).json({ error: 'Impossible d’enregistrer votre inscription pour le moment.' });
     }
+  });
+
+  router.get('/admin/newsletter/subscribers', requireAdminAuth, standardLimiter, (_req, res) => {
+    const subscribers = listNewsletterSubscribers(500);
+    res.json({ total: subscribers.length, subscribers });
   });
 
   // ===========================================================================

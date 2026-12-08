@@ -1,7 +1,5 @@
-import { useEffect, useState } from 'react';
 import {
   Briefcase,
-  Cloud,
   FileText,
   Lock,
   LogIn,
@@ -10,42 +8,13 @@ import {
   Radar,
   Settings,
   Shield,
-  User,
   X,
 } from 'lucide-react';
 import { CandidateProfile, Lang, WorkspaceTab } from '../types';
 import { SUPPORTED_LANGUAGES, t } from '../i18n';
-import { PWAInstallButton } from './PWAInstallButton';
 import { BrandLogo } from './ui';
 
 export type CoreModuleId = 'job_boost' | 'cv_boost' | 'job_board' | 'entretien';
-
-function isSafeAvatarSrc(raw?: string): boolean {
-  const val = (raw || '').trim();
-  if (!val) return false;
-  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(val)) {
-    return val.length <= 360_000;
-  }
-  try {
-    const parsed = new URL(val);
-    return parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
-function getProfileInitials(name?: string, email?: string | null): string {
-  const source = (name || '').trim();
-  if (source) {
-    const parts = source.split(/\s+/).filter(Boolean);
-    if (parts.length >= 2) {
-      return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-    }
-    return source.slice(0, 2).toUpperCase();
-  }
-  const mailPrefix = (email || '').split('@')[0]?.trim() || '';
-  return mailPrefix ? mailPrefix.slice(0, 2).toUpperCase() : '';
-}
 
 export function resolveCoreModule(
   activeTab: WorkspaceTab,
@@ -93,7 +62,6 @@ export function Sidebar({
   onSelectTab,
   lang,
   onToggleLang,
-  profile,
   trackedCount,
   alertCount,
   signedInEmail,
@@ -102,16 +70,9 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
 }: SidebarProps) {
-  const [imgError, setImgError] = useState(false);
   const tr = t(lang);
   const isFr = lang === 'fr';
   const activeCore = resolveCoreModule(activeTab, careerSubTab);
-  const safeAvatar = !imgError && isSafeAvatarSrc(profile.avatarUrl) ? profile.avatarUrl?.trim() : '';
-  const initials = getProfileInitials(profile.fullName, signedInEmail);
-
-  useEffect(() => {
-    setImgError(false);
-  }, [profile.avatarUrl]);
 
   const coreModules: Array<{
     key: CoreModuleId;
@@ -293,42 +254,9 @@ export function Sidebar({
         </div>
       </nav>
 
-      {/* Account, PWA Install & 6-Language Switcher */}
+      {/* Sign-in (guest) & 6-Language Switcher */}
       <div className="p-4 border-t border-[#E4E9F2] space-y-3 shrink-0 bg-[#F6F9FE]/70">
-        {signedInEmail ? (
-          <button
-            type="button"
-            onClick={() => handleNav('settings')}
-            className="w-full flex items-center gap-3 p-2.5 rounded-[14px] bg-white border border-[#E4E9F2] hover:border-[#DCE7FF] hover:shadow-sm transition-all text-left cursor-pointer"
-          >
-            {safeAvatar ? (
-              <img
-                src={safeAvatar}
-                alt={profile.fullName || signedInEmail}
-                referrerPolicy="no-referrer"
-                onError={() => setImgError(true)}
-                className="w-9 h-9 rounded-full object-cover border border-[#DCE7FF] shrink-0"
-              />
-            ) : (
-              <div className="w-9 h-9 rounded-full bg-[#EEF4FF] border border-[#DCE7FF] flex items-center justify-center shrink-0">
-                {initials ? (
-                  <span className="text-xs font-bold text-[#1D4ED8]">{initials}</span>
-                ) : (
-                  <User className="w-4 h-4 text-[#2563EB]" />
-                )}
-              </div>
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-[#0B1220] truncate">
-                {profile.fullName || signedInEmail}
-              </div>
-              <div className="text-[11px] text-[#1D4ED8] inline-flex items-center gap-1 truncate">
-                <Cloud className="w-3 h-3 shrink-0" />
-                <span className="truncate">{tr.common.cloudSynced}</span>
-              </div>
-            </div>
-          </button>
-        ) : (
+        {!signedInEmail && (
           <button
             type="button"
             onClick={onSignIn}
@@ -339,9 +267,7 @@ export function Sidebar({
           </button>
         )}
 
-        <PWAInstallButton lang={lang} variant="light" />
-
-        <div className="pt-2 border-t border-[#E4E9F2]">
+        <div>
           <select
             value={lang}
             onChange={(e) => onToggleLang(e.target.value as Lang)}

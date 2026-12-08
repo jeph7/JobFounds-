@@ -2267,58 +2267,6 @@ export default function App() {
             )}
           </Suspense>
 
-          {/* Discreet secondary module links below clean hub views so all tools remain 1 click away without cluttering the top */}
-          {isWarmCanvasHub && activeTab === 'matching' && jobBoostMode === 'campaigns' && (
-            <div className="mt-10 pt-5 border-t border-jf-border flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setJobBoostMode('matching');
-                    setActiveTab('matching');
-                  }}
-                  className="hover:text-jf-blue transition-colors cursor-pointer"
-                >
-                  {lang === 'fr' ? 'Recommandations ciblées' : 'Targeted Recommendations'}
-                </button>
-                <span aria-hidden="true" className="text-slate-300">·</span>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('companies')}
-                  className="hover:text-jf-blue transition-colors cursor-pointer"
-                >
-                  {lang === 'fr' ? 'Entreprises qui recrutent' : 'Hiring Companies'}
-                </button>
-                <span aria-hidden="true" className="text-slate-300">·</span>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('watchlist')}
-                  className="hover:text-jf-blue transition-colors cursor-pointer"
-                >
-                  {lang === 'fr' ? 'Alertes & Suivi' : 'Alerts & Radar'}
-                </button>
-              </div>
-              {entitlements?.quotas && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('account')}
-                  className="hover:text-jf-blue transition-colors cursor-pointer tabular-nums"
-                >
-                  {lang === 'fr' ? 'Auto-Apply : ' : 'Auto-Apply: '}
-                  {entitlements.quotas.monthlyAutoLimit < 0
-                    ? lang === 'fr'
-                      ? 'Illimité'
-                      : 'Unlimited'
-                    : entitlements.quotas.monthlyAutoLimit === 0
-                      ? lang === 'fr'
-                        ? 'Offre payante'
-                        : 'Paid plan'
-                      : `${entitlements.quotas.remainingAuto ?? 0}/${entitlements.quotas.monthlyAutoLimit}`}
-                </button>
-              )}
-            </div>
-          )}
-
           {isWarmCanvasHub && activeTab === 'cv' && (
             <div className="mt-10 pt-5 border-t border-jf-border flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
               <button

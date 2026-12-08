@@ -5909,7 +5909,7 @@ export function subscribeNewsletterEmail(
   rawEmail: string,
   lang = 'en',
   source = 'homepage'
-): { subscribed: boolean; alreadySubscribed: boolean; email: string } {
+): { subscribed: boolean; alreadySubscribed: boolean; email: string; totalSubscribers: number } {
   const email = rawEmail.trim().toLowerCase();
   const safeLang = clampStr(lang, 8) || 'en';
   const safeSource = clampStr(source, 40) || 'homepage';
@@ -5918,13 +5918,48 @@ export function subscribeNewsletterEmail(
     .prepare('SELECT email FROM newsletter_subscribers WHERE email = ? LIMIT 1')
     .get(email) as { email?: string } | undefined;
   if (existing?.email) {
-    return { subscribed: true, alreadySubscribed: true, email };
+    const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM newsletter_subscribers').get() as { cnt?: number };
+    return {
+      subscribed: true,
+      alreadySubscribed: true,
+      email,
+      totalSubscribers: Number(countRow?.cnt || 1),
+    };
   }
   db.prepare(
     `INSERT INTO newsletter_subscribers (email, lang, source, created_at)
      VALUES (?, ?, ?, ?)`
   ).run(email, safeLang, safeSource, new Date().toISOString());
-  return { subscribed: true, alreadySubscribed: false, email };
+  const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM newsletter_subscribers').get() as { cnt?: number };
+  return {
+    subscribed: true,
+    alreadySubscribed: false,
+    email,
+    totalSubscribers: Number(countRow?.cnt || 1),
+  };
+}
+
+export function listNewsletterSubscribers(limit = 200): Array<{
+  email: string;
+  lang: string;
+  source: string;
+  createdAt: string;
+}> {
+  const db = getEngineDb();
+  const rows = db
+    .prepare('SELECT email, lang, source, created_at FROM newsletter_subscribers ORDER BY created_at DESC LIMIT ?')
+    .all(Math.min(1000, Math.max(1, limit))) as Array<{
+    email: string;
+    lang: string;
+    source: string;
+    created_at: string;
+  }>;
+  return rows.map((r) => ({
+    email: r.email,
+    lang: r.lang,
+    source: r.source,
+    createdAt: r.created_at,
+  }));
 }
 
 // =============================================================================
