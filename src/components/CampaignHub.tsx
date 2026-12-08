@@ -2,7 +2,14 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Briefcase,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  ClipboardList,
+  Clock,
+  Copy,
   Edit3,
+  ExternalLink,
   FileUp,
   Loader2,
   Lock,
@@ -20,9 +27,11 @@ import { hasSubstantiveRegisteredCv } from '../utils/profileCompleteness';
 import {
   BillingEntitlements,
   CampaignActivityLogEntry,
+  CampaignOpportunityRecord,
   CampaignRecord,
   createCampaignApi,
   deleteCampaignApi,
+  fetchCampaignOpportunities,
   fetchJobBoostDashboard,
   JobBoostBadge,
   JobBoostDashboardResponse,
@@ -101,6 +110,7 @@ export function CampaignHub({
   onRequireSignIn,
   onUpgradePlan,
   onOpenCvImport,
+  onOpenApplyModal,
   onNotify,
   onRefreshApplications,
 }: CampaignHubProps) {
@@ -139,9 +149,16 @@ export function CampaignHub({
   } | null>(null);
 
   const [activityCampaignFilter, setActivityCampaignFilter] = useState<string>('all');
+  const [expandedCampaignId, setExpandedCampaignId] = useState<string | null>(null);
+  const [campaignOppsById, setCampaignOppsById] = useState<Record<string, CampaignOpportunityRecord[]>>({});
+  const [loadingOppsForId, setLoadingOppsForId] = useState<string | null>(null);
+  const [copiedAnswerKey, setCopiedAnswerKey] = useState<string | null>(null);
 
   const effectiveEntitlements = liveEntitlements || entitlements;
   const canUseAutoCampaign = Boolean(effectiveEntitlements?.isPremium || effectiveEntitlements?.isAdmin);
+  const queuedPacedCount = dashboard?.pacing?.queuedCount || 0;
+  const nextScheduledSendAt = dashboard?.pacing?.nextScheduledSendAt || null;
+  const perCampaignQueued = dashboard?.pacing?.perCampaignQueued || {};
 
   const loadDashboardData = useCallback(async () => {
     if (!signedIn) return;
@@ -193,6 +210,53 @@ export function CampaignHub({
       void loadDashboardData();
     }
   }, [refreshSignal, signedIn, loadDashboardData]);
+
+  // Politely refresh dashboard every 20s while paced applications are queued so progress updates live
+  useEffect(() => {
+    if (!signedIn || queuedPacedCount <= 0) return;
+    const timer = window.setInterval(() => {
+      void loadDashboardData();
+      if (expandedCampaignId) {
+        fetchCampaignOpportunities(expandedCampaignId, { limit: 30 })
+          .then((res) => {
+            setCampaignOppsById((prev) => ({ ...prev, [expandedCampaignId]: res.opportunities || [] }));
+          })
+          .catch(() => {});
+      }
+    }, 20_000);
+    return () => window.clearInterval(timer);
+  }, [signedIn, queuedPacedCount, loadDashboardData, expandedCampaignId]);
+
+  const handleToggleExpandCampaign = async (campaignId: string) => {
+    if (!canUseAutoCampaign) return;
+    if (expandedCampaignId === campaignId) {
+      setExpandedCampaignId(null);
+      return;
+    }
+    setExpandedCampaignId(campaignId);
+    setLoadingOppsForId(campaignId);
+    try {
+      const res = await fetchCampaignOpportunities(campaignId, { limit: 30 });
+      setCampaignOppsById((prev) => ({ ...prev, [campaignId]: res.opportunities || [] }));
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error
+          ? err.message
+          : isFr
+            ? 'Impossible de charger les offres de cette campagne.'
+            : 'Unable to load offers for this campaign.'
+      );
+    } finally {
+      setLoadingOppsForId(null);
+    }
+  };
+
+  const handleCopyAnswer = (key: string, text: string) => {
+    if (!text) return;
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedAnswerKey(key);
+    window.setTimeout(() => setCopiedAnswerKey((prev) => (prev === key ? null : prev)), 1800);
+  };
 
   const handleOpenCreateForm = () => {
     if (!signedIn) {
@@ -247,10 +311,22 @@ export function CampaignHub({
         });
       } else {
         setPremiumGateView(null);
+        const queuedNow = typeof (res as any).queuedPacedCount === 'number' ? (res as any).queuedPacedCount : 0;
+        if (expandedCampaignId === campaignId) {
+          fetchCampaignOpportunities(campaignId, { limit: 30 })
+            .then((oppRes) => {
+              setCampaignOppsById((prev) => ({ ...prev, [campaignId]: oppRes.opportunities || [] }));
+            })
+            .catch(() => {});
+        }
         onNotify(
           isFr
-            ? `${sentCount} envoyé(s) · ${totalFound} offre(s)`
-            : `${sentCount} sent · ${totalFound} offer(s)`
+            ? queuedNow > 0
+              ? `${sentCount} envoyé(s) · ${queuedNow} programmé(s) en envoi progressif (1 toutes les 2–3 min)`
+              : `${sentCount} envoyé(s) · ${totalFound} offre(s)`
+            : queuedNow > 0
+              ? `${sentCount} sent · ${queuedNow} queued for paced sending (every 2–3 min)`
+              : `${sentCount} sent · ${totalFound} offer(s)`
         );
       }
     } catch (err) {
@@ -585,6 +661,41 @@ export function CampaignHub({
         </div>
       )}
 
+      {/* Calm Human-Paced Sending Queue Banner */}
+      {queuedPacedCount > 0 && (
+        <div className="p-4 rounded-2xl bg-sky-50/90 border border-sky-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-white border border-sky-200 flex items-center justify-center shrink-0 text-jf-blue">
+              <Clock className="w-4 h-4" />
+            </div>
+            <div className="space-y-0.5">
+              <p className="text-xs font-bold text-jf-navy">
+                {isFr
+                  ? `Envoi progressif actif : ${queuedPacedCount} candidature(s) programmée(s)`
+                  : `Paced sending active: ${queuedPacedCount} application(s) scheduled`}
+              </p>
+              <p className="text-[11px] text-slate-600">
+                {isFr
+                  ? `JOBFOUNDS prend le temps d’inspecter chaque formulaire employeur, de répondre aux questions et d’envoyer 1 candidature toutes les 2 à 3 minutes (max 1 par entreprise).${
+                      nextScheduledSendAt ? ` Prochain envoi vers ${formatDateTime(nextScheduledSendAt, true)}.` : ''
+                    }`
+                  : `JOBFOUNDS inspects each employer form, answers screening questions, and sends 1 application every 2–3 minutes (max 1 per company).${
+                      nextScheduledSendAt ? ` Next send around ${formatDateTime(nextScheduledSendAt, false)}.` : ''
+                    }`}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadDashboardData()}
+            className="px-3 py-1.5 text-[11px] font-semibold text-jf-blue bg-white border border-sky-200 hover:border-jf-blue rounded-lg inline-flex items-center gap-1.5 self-start sm:self-center shrink-0 cursor-pointer"
+          >
+            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+            <span>{isFr ? 'Actualiser' : 'Refresh'}</span>
+          </button>
+        </div>
+      )}
+
       {/* 1–3. Primary Real Numeric Stat Cards: CE MOIS-CI · ENVOYÉS · OUVERTS */}
       <section aria-label={isFr ? 'Statistiques Job-Boost' : 'Job-Boost statistics'}>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -890,10 +1001,218 @@ export function CampaignHub({
                       </div>
                     </div>
 
-                    {cmp.lastRunAt && (
-                      <p className="text-[11px] text-slate-400 tabular-nums">
-                        {formatDateTime(cmp.lastRunAt, isFr)}
-                      </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 tabular-nums">
+                        {cmp.lastRunAt && <span>{formatDateTime(cmp.lastRunAt, isFr)}</span>}
+                        {(perCampaignQueued[cmp.id] || 0) > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 font-semibold">
+                            <Clock className="w-3 h-3" />
+                            {isFr
+                              ? `${perCampaignQueued[cmp.id]} en file progressive`
+                              : `${perCampaignQueued[cmp.id]} scheduled`}
+                          </span>
+                        )}
+                      </div>
+
+                      {canUseAutoCampaign && offersCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleToggleExpandCampaign(cmp.id);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold text-jf-blue hover:text-jf-navy bg-jf-ice border border-jf-border rounded-lg cursor-pointer"
+                        >
+                          <ClipboardList className="w-3.5 h-3.5" />
+                          <span>
+                            {isFr ? 'Offres & formulaires' : 'Offers & forms'}
+                          </span>
+                          {expandedCampaignId === cmp.id ? (
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          ) : (
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Expandable Offers & Pre-Filled Form Questions Drawer */}
+                    {canUseAutoCampaign && expandedCampaignId === cmp.id && (
+                      <div
+                        className="pt-3 border-t border-slate-100 space-y-2.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        {loadingOppsForId === cmp.id ? (
+                          <div className="py-5 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>{isFr ? 'Chargement des offres...' : 'Loading offers...'}</span>
+                          </div>
+                        ) : (campaignOppsById[cmp.id] || []).length === 0 ? (
+                          <p className="text-xs text-slate-400 py-2">
+                            {isFr ? 'Aucune offre enregistrée pour le moment.' : 'No offers recorded yet.'}
+                          </p>
+                        ) : (
+                          <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+                            {(campaignOppsById[cmp.id] || []).slice(0, 15).map((opp) => {
+                              const answers = opp.formAnswers || [];
+                              const statusBadge =
+                                opp.status === 'sent' || opp.status === 'confirmed'
+                                  ? {
+                                      cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+                                      label:
+                                        opp.deliveryMethod === 'ats_form'
+                                          ? isFr
+                                            ? 'Formulaire ATS envoyé'
+                                            : 'ATS form submitted'
+                                          : isFr
+                                            ? 'Envoyé'
+                                            : 'Sent',
+                                    }
+                                  : opp.status === 'pending_apply'
+                                    ? {
+                                        cls: 'bg-sky-50 text-sky-700 border-sky-200',
+                                        label: opp.scheduledSendAt
+                                          ? `${isFr ? 'Programmé' : 'Scheduled'} ${new Date(
+                                              opp.scheduledSendAt
+                                            ).toLocaleTimeString(isFr ? 'fr-FR' : 'en-US', {
+                                              hour: '2-digit',
+                                              minute: '2-digit',
+                                            })}`
+                                          : isFr
+                                            ? 'En file progressive'
+                                            : 'Queued',
+                                      }
+                                    : opp.status === 'action_required'
+                                      ? {
+                                          cls: 'bg-amber-50 text-amber-800 border-amber-200',
+                                          label:
+                                            answers.length > 0
+                                              ? isFr
+                                                ? `Formulaire pré-rempli (${answers.length} Q)`
+                                                : `Pre-filled (${answers.length} Q)`
+                                              : isFr
+                                                ? 'Portail employeur requis'
+                                                : 'Portal required',
+                                        }
+                                      : {
+                                          cls: 'bg-slate-100 text-slate-600 border-slate-200',
+                                          label: `${opp.matchScore}%`,
+                                        };
+
+                              return (
+                                <div
+                                  key={opp.id}
+                                  className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2"
+                                >
+                                  <div className="flex flex-wrap items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <p className="text-xs font-bold text-jf-navy truncate">
+                                        {opp.roleTitle}
+                                      </p>
+                                      <p className="text-[11px] text-slate-500 truncate">
+                                        {opp.companyName}
+                                        {opp.location ? ` · ${opp.location}` : ''} · {opp.matchScore}%
+                                      </p>
+                                    </div>
+                                    <span
+                                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border whitespace-nowrap ${statusBadge.cls}`}
+                                    >
+                                      {statusBadge.label}
+                                    </span>
+                                  </div>
+
+                                  {answers.length > 0 && (
+                                    <div className="rounded-lg bg-white border border-slate-200 p-2.5 space-y-2">
+                                      <p className="text-[10px] font-bold uppercase tracking-wider text-jf-blue">
+                                        {isFr
+                                          ? `Réponses préparées pour le formulaire (${answers.length})`
+                                          : `Pre-filled form answers (${answers.length})`}
+                                      </p>
+                                      <div className="space-y-1.5">
+                                        {answers.slice(0, 6).map((qa, qIdx) => {
+                                          const copyKey = `${opp.id}_${qIdx}`;
+                                          return (
+                                            <div
+                                              key={qa.questionId || copyKey}
+                                              className="flex items-start justify-between gap-2 text-[11px] border-t border-slate-100 pt-1.5 first:border-t-0 first:pt-0"
+                                            >
+                                              <div className="min-w-0">
+                                                <p className="font-semibold text-slate-700 leading-snug">
+                                                  {qa.label}
+                                                </p>
+                                                <p className="text-slate-600 leading-snug mt-0.5 break-words">
+                                                  {qa.answer}
+                                                </p>
+                                              </div>
+                                              <button
+                                                type="button"
+                                                onClick={() => handleCopyAnswer(copyKey, qa.answer)}
+                                                className="p-1 text-slate-400 hover:text-jf-blue shrink-0 cursor-pointer"
+                                                title={isFr ? 'Copier la réponse' : 'Copy answer'}
+                                              >
+                                                {copiedAnswerKey === copyKey ? (
+                                                  <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                                ) : (
+                                                  <Copy className="w-3.5 h-3.5" />
+                                                )}
+                                              </button>
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  )}
+
+                                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                                    {onOpenApplyModal && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onOpenApplyModal({
+                                            companyId: opp.companyId || undefined,
+                                            companyName: opp.companyName,
+                                            roleTitle: opp.roleTitle,
+                                            location: opp.location || opp.country || '',
+                                            opportunityType:
+                                              opp.engineSource === 'hidden_discovery'
+                                                ? 'hidden_opportunity'
+                                                : 'published_job',
+                                            officialUrl: opp.officialUrl || undefined,
+                                            sourceName: opp.sourceName,
+                                            publishedDate: opp.publishedDate,
+                                            salaryRange: opp.salaryRange,
+                                            description: opp.description,
+                                            inferredSkills: opp.skills,
+                                            campaignId: cmp.id,
+                                            campaignOpportunityId: opp.id,
+                                          })
+                                        }
+                                        className="px-2.5 py-1 text-[11px] font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <ClipboardList className="w-3 h-3" />
+                                        <span>
+                                          {isFr ? 'Inspecter / Remplir formulaire' : 'Inspect / Fill form'}
+                                        </span>
+                                      </button>
+                                    )}
+                                    {opp.officialUrl && (
+                                      <a
+                                        href={opp.officialUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-200 hover:border-slate-400 rounded-lg inline-flex items-center gap-1"
+                                      >
+                                        <span>{isFr ? 'Formulaire officiel' : 'Official form'}</span>
+                                        <ExternalLink className="w-3 h-3" />
+                                      </a>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
                 );

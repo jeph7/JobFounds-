@@ -102,14 +102,24 @@ export interface JobAvailabilityCheck {
 export type ApplicationSubmissionChannel =
   | 'resend_email'
   | 'official_portal'
-  | 'jobfounds_direct';
+  | 'jobfounds_direct'
+  | 'ats_form';
 
 export type ApplicationDeliveryStatus =
   | 'transmitted_email'
   | 'transmitted_jobfounds_portal'
+  | 'transmitted_ats_form'
   | 'awaiting_portal_confirmation'
   | 'portal_confirmed_by_user'
   | 'failed';
+
+export interface StoredFormQuestionAnswer {
+  questionId: string;
+  label: string;
+  answer: string;
+  required?: boolean;
+  source?: string;
+}
 
 export interface ApplicationAttachmentInput {
   filename: string;
@@ -147,6 +157,7 @@ export interface ApplicationSubmissionRecord {
   coverLetterFull?: string;
   cvVersionName: string;
   attachments: Array<{ filename: string; contentType: string; sizeBytes: number }>;
+  formAnswers?: StoredFormQuestionAnswer[];
   explicitAuthorization: boolean;
   authorizationTimestamp: string;
   transmitted: boolean;

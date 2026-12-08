@@ -1072,6 +1072,70 @@ export function checkJobAvailability(url: string) {
   });
 }
 
+export interface EmployerFormQuestion {
+  id: string;
+  fieldName: string;
+  label: string;
+  description?: string;
+  inputType: 'text' | 'textarea' | 'select' | 'multi_select' | 'boolean' | 'number' | 'url' | 'file';
+  required: boolean;
+  options: Array<{ label: string; value: string }>;
+  isStandardField: boolean;
+}
+
+export interface AnsweredFormQuestion {
+  id: string;
+  fieldName: string;
+  label: string;
+  inputType: 'text' | 'textarea' | 'select' | 'multi_select' | 'boolean' | 'number' | 'url' | 'file';
+  required: boolean;
+  answer: string;
+  selectedOptionValue?: string;
+  options?: Array<{ label: string; value: string }>;
+  source: 'profile_cv' | 'ai_grounded' | 'user_edited';
+}
+
+export interface InspectedEmployerForm {
+  officialUrl: string;
+  applyUrl: string;
+  provider:
+    | 'greenhouse'
+    | 'lever'
+    | 'ashby'
+    | 'recruitee'
+    | 'workable'
+    | 'smartrecruiters'
+    | 'workday'
+    | 'generic_html'
+    | 'unknown';
+  providerLabel: string;
+  boardToken: string;
+  jobId: string;
+  formDetected: boolean;
+  directSubmitSupported: boolean;
+  captchaDetected: boolean;
+  loginRequired: boolean;
+  questions: EmployerFormQuestion[];
+  screeningQuestionCount: number;
+  summaryNote: string;
+  inspectedAt: string;
+}
+
+export function inspectEmployerFormApi(payload: {
+  officialUrl: string;
+  roleTitle?: string;
+  companyName?: string;
+  jobDescription?: string;
+  campaignId?: string;
+  campaignOpportunityId?: string;
+  coverLetter?: string;
+}) {
+  return requestJson<{
+    form: InspectedEmployerForm;
+    answers: AnsweredFormQuestion[];
+  }>('POST', '/api/applications/inspect-form', payload);
+}
+
 export function submitRealApplication(payload: {
   applicationId?: string;
   companyId?: string;
@@ -1090,7 +1154,10 @@ export function submitRealApplication(payload: {
   coverLetter: string;
   cvVersionName?: string;
   candidateName?: string;
+  candidatePhone?: string;
+  candidateLinkedin?: string;
   attachments?: ApplicationAttachmentInput[];
+  formAnswers?: AnsweredFormQuestion[];
   explicitAuthorization: true;
 }) {
   return requestJson<{
@@ -1100,6 +1167,8 @@ export function submitRealApplication(payload: {
     message: string;
     nextStepUrl?: string;
     mxVerified?: boolean;
+    requiresHumanPortal?: boolean;
+    answeredQuestions?: AnsweredFormQuestion[];
     availabilityCheck?: JobAvailabilityCheck | null;
   }>('POST', '/api/applications/submit', payload);
 }
@@ -1877,6 +1946,14 @@ export interface CampaignOpportunityRecord {
   deliveryMethod: string;
   errorMessage: string;
   openedAt?: string | null;
+  formAnswers?: Array<{
+    questionId: string;
+    label: string;
+    answer: string;
+    required?: boolean;
+    source?: string;
+  }>;
+  scheduledSendAt?: string | null;
   events: CampaignOpportunityEvent[];
   discoveredAt: string;
   updatedAt: string;
@@ -2016,6 +2093,11 @@ export interface JobBoostDashboardResponse {
     interviewsCount: number;
     offersCount: number;
     monthKey: string;
+  };
+  pacing?: {
+    queuedCount: number;
+    nextScheduledSendAt: string | null;
+    perCampaignQueued: Record<string, number>;
   };
   badges: JobBoostBadge[];
   activityLog: CampaignActivityLogEntry[];
@@ -2179,7 +2261,7 @@ export function runCampaignNowApi(campaignId: string, allowWebSearch = true) {
 
 export function fetchCampaignOpportunities(
   campaignId: string,
-  filters?: { engineSource?: string; status?: string }
+  filters?: { engineSource?: string; status?: string; limit?: number }
 ) {
   const qs = new URLSearchParams();
   if (filters?.engineSource && filters.engineSource !== 'all') {
@@ -2187,6 +2269,9 @@ export function fetchCampaignOpportunities(
   }
   if (filters?.status && filters.status !== 'all') {
     qs.set('status', filters.status);
+  }
+  if (filters?.limit && filters.limit > 0) {
+    qs.set('limit', String(filters.limit));
   }
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return requestJson<{

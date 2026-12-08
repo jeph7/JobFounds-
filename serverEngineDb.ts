@@ -57,7 +57,8 @@ export type BackgroundJobType =
   | 'evaluate_candidate_matches'
   | 'dispatch_notifications'
   | 'run_candidate_auto_apply'
-  | 'run_campaign_cycle';
+  | 'run_campaign_cycle'
+  | 'dispatch_campaign_application';
 
 export interface CompanyRecord {
   id: string;
@@ -164,14 +165,24 @@ export interface HrContactRecord {
 export type ApplicationSubmissionChannel =
   | 'resend_email'
   | 'official_portal'
-  | 'jobfounds_direct';
+  | 'jobfounds_direct'
+  | 'ats_form';
 
 export type ApplicationDeliveryStatus =
   | 'transmitted_email'
   | 'transmitted_jobfounds_portal'
+  | 'transmitted_ats_form'
   | 'awaiting_portal_confirmation'
   | 'portal_confirmed_by_user'
   | 'failed';
+
+export interface StoredFormQuestionAnswer {
+  questionId: string;
+  label: string;
+  answer: string;
+  required?: boolean;
+  source?: string;
+}
 
 export type EmployerApplicationStatus =
   | 'received'
@@ -202,6 +213,7 @@ export interface ApplicationSubmissionRecord {
   coverLetterFull: string;
   cvVersionName: string;
   attachments: Array<{ filename: string; contentType: string; sizeBytes: number }>;
+  formAnswers?: StoredFormQuestionAnswer[];
   explicitAuthorization: boolean;
   authorizationTimestamp: string;
   transmitted: boolean;
@@ -1249,6 +1261,8 @@ export function getEngineDb(): DatabaseSync {
   ensureCampOppCol('match_tier', "TEXT NOT NULL DEFAULT 'low'");
   ensureCampOppCol('match_reasons_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureCampOppCol('opened_at', 'TEXT');
+  ensureCampOppCol('form_answers_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureCampOppCol('scheduled_send_at', 'TEXT');
 
   const subCols = new Set(
     (db.prepare('PRAGMA table_info(application_submissions)').all() as Array<{ name: string }>).map(
@@ -1266,6 +1280,9 @@ export function getEngineDb(): DatabaseSync {
   }
   if (!subCols.has('tracking_token')) {
     db.exec("ALTER TABLE application_submissions ADD COLUMN tracking_token TEXT NOT NULL DEFAULT ''");
+  }
+  if (!subCols.has('form_answers_json')) {
+    db.exec("ALTER TABLE application_submissions ADD COLUMN form_answers_json TEXT NOT NULL DEFAULT '[]'");
   }
 
   // Safe idempotent cleanup of legacy technical wording in stored activity logs
@@ -2558,6 +2575,53 @@ export function claimNextDueJob(): BackgroundJobRecord | null {
   return claimed ? mapBgJobRow(claimed) : null;
 }
 
+export function getNextQueuedPacedDispatchTime(): string | null {
+  const db = getEngineDb();
+  const row = db
+    .prepare(`
+      SELECT MIN(next_run_at) AS next_at
+      FROM background_jobs
+      WHERE status = 'queued' AND job_type = 'dispatch_campaign_application'
+    `)
+    .get() as { next_at?: string | null } | undefined;
+  return row?.next_at ? String(row.next_at) : null;
+}
+
+export function claimNextDuePacedDispatchJob(userId?: string): BackgroundJobRecord | null {
+  const db = getEngineDb();
+  const now = new Date().toISOString();
+  const rows = db
+    .prepare(`
+      SELECT * FROM background_jobs
+      WHERE status = 'queued' AND job_type = 'dispatch_campaign_application' AND next_run_at <= ?
+      ORDER BY next_run_at ASC
+      LIMIT 20
+    `)
+    .all(now) as any[];
+
+  const cleanUid = String(userId || '').trim();
+  const candidate = cleanUid
+    ? rows.find((r) => {
+        const payload = safeJsonParse<Record<string, any>>(r.payload_json, {});
+        return String(payload?.userId || '').trim() === cleanUid;
+      })
+    : rows[0];
+
+  if (!candidate) return null;
+
+  const res = db
+    .prepare(`
+      UPDATE background_jobs
+      SET status = 'running', attempts = attempts + 1, started_at = ?
+      WHERE id = ? AND status = 'queued'
+    `)
+    .run(now, candidate.id);
+  if (res.changes === 0) return null;
+
+  const claimed = db.prepare('SELECT * FROM background_jobs WHERE id = ?').get(candidate.id) as any;
+  return claimed ? mapBgJobRow(claimed) : null;
+}
+
 export function completeBackgroundJob(jobId: string, result: Record<string, any>): void {
   const db = getEngineDb();
   db.prepare(`
@@ -2989,6 +3053,7 @@ function mapApplicationSubmissionRow(r: any): ApplicationSubmissionRecord {
       r.attachments_json,
       []
     ),
+    formAnswers: safeJsonParse<StoredFormQuestionAnswer[]>(r.form_answers_json, []),
     explicitAuthorization: Boolean(r.explicit_authorization),
     authorizationTimestamp: r.authorization_timestamp,
     transmitted: Boolean(r.transmitted),
@@ -3029,6 +3094,7 @@ export function createApplicationSubmission(input: {
   cvVersionName?: string;
   attachments?: Array<{ filename: string; contentType: string; sizeBytes: number }>;
   attachmentsData?: Array<{ filename: string; contentType: string; base64Content: string }>;
+  formAnswers?: StoredFormQuestionAnswer[];
   explicitAuthorization: boolean;
   authorizationTimestamp: string;
   transmitted: boolean;
@@ -3043,16 +3109,25 @@ export function createApplicationSubmission(input: {
   const now = new Date().toISOString();
   const safeSource = input.submissionSource === 'auto_apply' ? 'auto_apply' : 'manual';
   const safeToken = clampStr(input.trackingToken || '', 96);
+  const safeFormAnswers = Array.isArray(input.formAnswers)
+    ? input.formAnswers.slice(0, 30).map((a) => ({
+        questionId: clampStr(a.questionId || '', 120),
+        label: clampStr(a.label || '', 260),
+        answer: clampStr(a.answer || '', 1600),
+        required: Boolean(a.required),
+        source: clampStr(a.source || '', 40),
+      }))
+    : [];
   db.prepare(`
     INSERT INTO application_submissions (
       id, user_id, recruiter_id, candidate_name, candidate_email,
       application_id, company_id, company_name, role_title,
       opportunity_type, classification, channel, recipient_email, recipient_name,
       official_url, subject, cover_letter_preview, cover_letter_full, cv_version_name,
-      attachments_json, attachments_data_json,
+      attachments_json, attachments_data_json, form_answers_json,
       explicit_authorization, authorization_timestamp, transmitted, delivery_status,
       provider_message_id, tracking_token, employer_status, error_message, submission_source, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?)
   `).run(
     id,
     clampStr(input.userId, 128),
@@ -3075,6 +3150,7 @@ export function createApplicationSubmission(input: {
     clampStr(input.cvVersionName || '', 160),
     JSON.stringify((input.attachments || []).slice(0, 5)),
     JSON.stringify((input.attachmentsData || []).slice(0, 3)),
+    JSON.stringify(safeFormAnswers),
     input.explicitAuthorization ? 1 : 0,
     clampStr(input.authorizationTimestamp, 64),
     input.transmitted ? 1 : 0,
@@ -5234,6 +5310,72 @@ export function hasUserAppliedToOffer(params: {
   return { duplicate: false };
 }
 
+/**
+ * Anti-spam company-level cooldown guard:
+ * Prevents sending multiple automated applications to the same company or the same recipient inbox
+ * within `withinDays` (default 30 days).
+ */
+export function hasUserAppliedToCompanyRecently(params: {
+  userId: string;
+  companyName: string;
+  recipientEmail?: string;
+  withinDays?: number;
+}): { recent: boolean; existingId?: string; createdAt?: string; reason?: string } {
+  const db = getEngineDb();
+  const uid = clampStr(params.userId, 128);
+  const companyNorm = normalizeCanonicalName(params.companyName || '');
+  const emailNorm = clampStr(params.recipientEmail || '', 200).trim().toLowerCase();
+  if (!uid) return { recent: false };
+
+  const days = Math.max(1, Math.min(180, params.withinDays ?? 30));
+  const cutoffIso = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+
+  if (emailNorm && emailNorm.includes('@')) {
+    const byEmail = db
+      .prepare(
+        `SELECT id, created_at FROM application_submissions
+         WHERE user_id = ?
+           AND LOWER(TRIM(recipient_email)) = ?
+           AND transmitted = 1
+           AND created_at >= ?
+         ORDER BY created_at DESC LIMIT 1`
+      )
+      .get(uid, emailNorm, cutoffIso) as { id: string; created_at: string } | undefined;
+    if (byEmail) {
+      return {
+        recent: true,
+        existingId: byEmail.id,
+        createdAt: byEmail.created_at,
+        reason: `Un e-mail a déjà été envoyé à ${emailNorm} il y a moins de ${days} jours.`,
+      };
+    }
+  }
+
+  if (companyNorm) {
+    const rows = db
+      .prepare(
+        `SELECT id, company_name, created_at FROM application_submissions
+         WHERE user_id = ?
+           AND transmitted = 1
+           AND created_at >= ?
+         ORDER BY created_at DESC LIMIT 200`
+      )
+      .all(uid, cutoffIso) as Array<{ id: string; company_name: string; created_at: string }>;
+    for (const r of rows) {
+      if (normalizeCanonicalName(r.company_name || '') === companyNorm) {
+        return {
+          recent: true,
+          existingId: r.id,
+          createdAt: r.created_at,
+          reason: `Une candidature a déjà été transmise à ${r.company_name} au cours des ${days} derniers jours.`,
+        };
+      }
+    }
+  }
+
+  return { recent: false };
+}
+
 export interface AutoApplySettingsRecord {
   uid: string;
   enabled: boolean;
@@ -6505,6 +6647,8 @@ export interface CampaignOpportunityRecord {
   deliveryMethod: string;
   errorMessage: string;
   openedAt: string | null;
+  formAnswers: StoredFormQuestionAnswer[];
+  scheduledSendAt: string | null;
   events: CampaignOpportunityEvent[];
   discoveredAt: string;
   updatedAt: string;
@@ -6597,6 +6741,11 @@ export interface JobBoostDashboardOverview {
     interviewsCount: number;
     offersCount: number;
     monthKey: string;
+  };
+  pacing?: {
+    queuedCount: number;
+    nextScheduledSendAt: string | null;
+    perCampaignQueued: Record<string, number>;
   };
   badges: JobBoostBadgeRecord[];
   activityLog: CampaignActivityLogRecord[];
@@ -6761,6 +6910,8 @@ function mapCampaignOpportunityRow(row: any): CampaignOpportunityRecord {
     deliveryMethod: String(row.delivery_method || ''),
     errorMessage: String(row.error_message || ''),
     openedAt: row.opened_at ? String(row.opened_at) : null,
+    formAnswers: safeJsonParse<StoredFormQuestionAnswer[]>(row.form_answers_json, []),
+    scheduledSendAt: row.scheduled_send_at ? String(row.scheduled_send_at) : null,
     events,
     discoveredAt: String(row.discovered_at || ''),
     updatedAt: String(row.updated_at || ''),
@@ -7333,6 +7484,8 @@ export function upsertCampaignOpportunity(input: {
   coverLetterPreview?: string;
   deliveryMethod?: string;
   errorMessage?: string;
+  formAnswers?: StoredFormQuestionAnswer[];
+  scheduledSendAt?: string | null;
   eventNote?: string;
 }): { record: CampaignOpportunityRecord; inserted: boolean } {
   const db = getEngineDb();
@@ -7341,6 +7494,15 @@ export function upsertCampaignOpportunity(input: {
   const clampedScore = Math.min(100, Math.max(0, Math.round(input.matchScore)));
   const computedTier: CampaignMatchTier = input.matchTier || classifyMatchTier(clampedScore);
   const cleanReasons = (input.matchReasons || []).map((r) => clampStr(r, 120)).filter(Boolean).slice(0, 10);
+  const cleanFormAnswers = Array.isArray(input.formAnswers)
+    ? input.formAnswers.slice(0, 30).map((a) => ({
+        questionId: clampStr(a.questionId || '', 120),
+        label: clampStr(a.label || '', 260),
+        answer: clampStr(a.answer || '', 1600),
+        required: Boolean(a.required),
+        source: clampStr(a.source || '', 40),
+      }))
+    : undefined;
 
   const existing = db
     .prepare('SELECT * FROM campaign_opportunities WHERE campaign_id = ? AND dedup_hash = ? LIMIT 1')
@@ -7378,12 +7540,19 @@ export function upsertCampaignOpportunity(input: {
 
     const nextScore = clampedScore;
     const nextTier = classifyMatchTier(nextScore);
+    const nextFormAnswers = cleanFormAnswers && cleanFormAnswers.length > 0 ? cleanFormAnswers : prev.formAnswers;
+    const nextScheduledSendAt =
+      input.scheduledSendAt !== undefined
+        ? input.scheduledSendAt
+        : nextStatus === 'pending_apply'
+          ? prev.scheduledSendAt
+          : null;
 
     db.prepare(
       `UPDATE campaign_opportunities SET
         match_score = ?, match_tier = ?, match_reasons_json = ?, status = ?, submission_id = ?,
         tailored_cv_note = ?, cover_letter_preview = ?, delivery_method = ?, error_message = ?,
-        events_json = ?, updated_at = ?
+        form_answers_json = ?, scheduled_send_at = ?, events_json = ?, updated_at = ?
        WHERE id = ?`
     ).run(
       nextScore,
@@ -7395,6 +7564,8 @@ export function upsertCampaignOpportunity(input: {
       input.coverLetterPreview ? clampStr(input.coverLetterPreview, 2500) : prev.coverLetterPreview,
       input.deliveryMethod || prev.deliveryMethod,
       input.errorMessage !== undefined ? clampStr(input.errorMessage, 400) : prev.errorMessage,
+      JSON.stringify(nextFormAnswers || []),
+      nextScheduledSendAt,
       JSON.stringify(events.slice(-20)),
       now,
       prev.id
@@ -7426,8 +7597,8 @@ export function upsertCampaignOpportunity(input: {
       salary_range, official_url, published_date, description, skills_json,
       match_score, match_tier, match_reasons_json, verification_status, dedup_hash,
       status, submission_id, tailored_cv_note, cover_letter_preview,
-      delivery_method, error_message, events_json, discovered_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      delivery_method, error_message, form_answers_json, scheduled_send_at, events_json, discovered_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     input.campaignId,
@@ -7457,6 +7628,8 @@ export function upsertCampaignOpportunity(input: {
     clampStr(input.coverLetterPreview || '', 2500),
     clampStr(input.deliveryMethod || '', 60),
     clampStr(input.errorMessage || '', 400),
+    JSON.stringify(cleanFormAnswers || []),
+    input.scheduledSendAt || null,
     JSON.stringify(initialEvents),
     now,
     now
@@ -7464,6 +7637,19 @@ export function upsertCampaignOpportunity(input: {
 
   const row = db.prepare('SELECT * FROM campaign_opportunities WHERE id = ?').get(id) as any;
   return { record: mapCampaignOpportunityRow(row), inserted: true };
+}
+
+export function getCampaignOpportunityById(
+  opportunityId: string,
+  userId?: string
+): CampaignOpportunityRecord | null {
+  const db = getEngineDb();
+  const row = userId
+    ? (db
+        .prepare('SELECT * FROM campaign_opportunities WHERE id = ? AND user_id = ? LIMIT 1')
+        .get(opportunityId, userId) as any)
+    : (db.prepare('SELECT * FROM campaign_opportunities WHERE id = ? LIMIT 1').get(opportunityId) as any);
+  return row ? mapCampaignOpportunityRow(row) : null;
 }
 
 export function listCampaignOpportunities(params: {
@@ -7505,6 +7691,12 @@ export function updateCampaignOpportunityStatus(params: {
   note?: string;
   submissionId?: string;
   markOpened?: boolean;
+  deliveryMethod?: string;
+  errorMessage?: string;
+  tailoredCvNote?: string;
+  coverLetterPreview?: string;
+  formAnswers?: StoredFormQuestionAnswer[];
+  scheduledSendAt?: string | null;
 }): CampaignOpportunityRecord | null {
   const db = getEngineDb();
   const row = db
@@ -7523,15 +7715,39 @@ export function updateCampaignOpportunityStatus(params: {
   const impliesOpened =
     params.markOpened || ['confirmed', 'reply_received', 'interview', 'offer'].includes(params.status);
   const nextOpenedAt = existing.openedAt || (impliesOpened ? now : null);
+  const nextFormAnswers =
+    Array.isArray(params.formAnswers) && params.formAnswers.length > 0
+      ? params.formAnswers.slice(0, 30).map((a) => ({
+          questionId: clampStr(a.questionId || '', 120),
+          label: clampStr(a.label || '', 260),
+          answer: clampStr(a.answer || '', 1600),
+          required: Boolean(a.required),
+          source: clampStr(a.source || '', 40),
+        }))
+      : existing.formAnswers;
+  const nextScheduled =
+    params.scheduledSendAt !== undefined
+      ? params.scheduledSendAt
+      : params.status === 'pending_apply'
+        ? existing.scheduledSendAt
+        : null;
 
   db.prepare(
     `UPDATE campaign_opportunities
-     SET status = ?, submission_id = ?, opened_at = ?, events_json = ?, updated_at = ?
+     SET status = ?, submission_id = ?, opened_at = ?, delivery_method = ?, error_message = ?,
+         tailored_cv_note = ?, cover_letter_preview = ?, form_answers_json = ?, scheduled_send_at = ?,
+         events_json = ?, updated_at = ?
      WHERE id = ? AND user_id = ?`
   ).run(
     params.status,
     params.submissionId || existing.submissionId,
     nextOpenedAt,
+    params.deliveryMethod !== undefined ? clampStr(params.deliveryMethod, 60) : existing.deliveryMethod,
+    params.errorMessage !== undefined ? clampStr(params.errorMessage, 400) : existing.errorMessage,
+    params.tailoredCvNote ? clampStr(params.tailoredCvNote, 600) : existing.tailoredCvNote,
+    params.coverLetterPreview ? clampStr(params.coverLetterPreview, 2500) : existing.coverLetterPreview,
+    JSON.stringify(nextFormAnswers || []),
+    nextScheduled,
     JSON.stringify(nextEvents),
     now,
     existing.id,
@@ -7694,6 +7910,7 @@ export function recordEmailTrackingEvent(params: {
   source: 'resend_webhook' | 'tracking_pixel';
   occurredAt?: string;
   detail?: string;
+  minElapsedSecondsForPixel?: number;
 }): EmailTrackingResult {
   const db = getEngineDb();
   const cleanMsgId = clampStr(params.providerMessageId || '', 160);
@@ -7737,6 +7954,28 @@ export function recordEmailTrackingEvent(params: {
   const now = params.occurredAt && !Number.isNaN(Date.parse(params.occurredAt))
     ? new Date(params.occurredAt).toISOString()
     : new Date().toISOString();
+
+  // Corporate email security scanners (Proofpoint, Mimecast, Defender, Barracuda, etc.)
+  // automatically prefetch images within seconds of delivery, causing false "opened" alerts.
+  if (
+    params.source === 'tracking_pixel' &&
+    params.eventType === 'opened' &&
+    row.created_at
+  ) {
+    const minSeconds = Math.max(0, params.minElapsedSecondsForPixel ?? 25);
+    const createdMs = Date.parse(String(row.created_at));
+    const eventMs = Date.parse(now);
+    if (Number.isFinite(createdMs) && Number.isFinite(eventMs) && eventMs - createdMs < minSeconds * 1000) {
+      return {
+        matched: false,
+        firstOpen: false,
+        submissionId: subId,
+        userId,
+        linkedCampaignIds: [],
+        eventType: params.eventType,
+      };
+    }
+  }
 
   const linkedOpps = db
     .prepare(
@@ -8228,10 +8467,10 @@ export function getUserJobBoostDashboard(userId: string): JobBoostDashboardOverv
   const subSummary = db
     .prepare(
       `SELECT
-        SUM(CASE WHEN transmitted = 1 OR delivery_status IN ('sent', 'confirmed_by_candidate', 'delivered_direct') THEN 1 ELSE 0 END) AS subSent,
-        SUM(CASE WHEN (transmitted = 1 OR delivery_status IN ('sent', 'confirmed_by_candidate', 'delivered_direct')) AND created_at >= ? THEN 1 ELSE 0 END) AS subMonthSent,
+        SUM(CASE WHEN transmitted = 1 OR delivery_status IN ('sent', 'confirmed_by_candidate', 'delivered_direct', 'transmitted_email', 'transmitted_jobfounds_portal', 'transmitted_ats_form', 'portal_confirmed_by_user') THEN 1 ELSE 0 END) AS subSent,
+        SUM(CASE WHEN (transmitted = 1 OR delivery_status IN ('sent', 'confirmed_by_candidate', 'delivered_direct', 'transmitted_email', 'transmitted_jobfounds_portal', 'transmitted_ats_form', 'portal_confirmed_by_user')) AND created_at >= ? THEN 1 ELSE 0 END) AS subMonthSent,
         SUM(CASE WHEN opened_at IS NOT NULL OR employer_status IN ('viewed', 'shortlisted', 'interview_scheduled', 'offer_received', 'message_received') THEN 1 ELSE 0 END) AS subOpened,
-        MIN(CASE WHEN transmitted = 1 OR delivery_status IN ('sent', 'confirmed_by_candidate', 'delivered_direct') THEN created_at END) AS firstSubSentAt,
+        MIN(CASE WHEN transmitted = 1 OR delivery_status IN ('sent', 'confirmed_by_candidate', 'delivered_direct', 'transmitted_email', 'transmitted_jobfounds_portal', 'transmitted_ats_form', 'portal_confirmed_by_user') THEN created_at END) AS firstSubSentAt,
         MIN(CASE WHEN opened_at IS NOT NULL OR employer_status IN ('viewed', 'shortlisted', 'interview_scheduled', 'offer_received', 'message_received') THEN COALESCE(opened_at, updated_at) END) AS firstSubOpenedAt
        FROM application_submissions
        WHERE user_id = ?
@@ -8250,6 +8489,8 @@ export function getUserJobBoostDashboard(userId: string): JobBoostDashboardOverv
        FROM campaign_runs WHERE user_id = ?`
     )
     .get(monthStart, cleanUid) as any;
+
+  const pacing = getUserPacedQueueSummary(cleanUid);
 
   const totalCampaigns = Number(campSummary?.totalCampaigns || 0);
   const activeCampaigns = Number(campSummary?.activeCampaigns || 0);
@@ -8357,8 +8598,47 @@ export function getUserJobBoostDashboard(userId: string): JobBoostDashboardOverv
       offersCount,
       monthKey,
     },
+    pacing,
     badges,
     activityLog,
+  };
+}
+
+export function getUserPacedQueueSummary(userId: string): {
+  queuedCount: number;
+  nextScheduledSendAt: string | null;
+  perCampaignQueued: Record<string, number>;
+} {
+  const cleanUid = clampStr(userId, 128);
+  if (!cleanUid) {
+    return { queuedCount: 0, nextScheduledSendAt: null, perCampaignQueued: {} };
+  }
+  const db = getEngineDb();
+  const oppRows = db
+    .prepare(
+      `SELECT campaign_id, scheduled_send_at
+       FROM campaign_opportunities
+       WHERE user_id = ? AND status = 'pending_apply'
+       ORDER BY COALESCE(scheduled_send_at, updated_at) ASC`
+    )
+    .all(cleanUid) as Array<{ campaign_id: string; scheduled_send_at: string | null }>;
+
+  const perCampaignQueued: Record<string, number> = {};
+  let nextScheduledSendAt: string | null = null;
+  for (const r of oppRows) {
+    const cid = String(r.campaign_id || '');
+    if (cid) {
+      perCampaignQueued[cid] = (perCampaignQueued[cid] || 0) + 1;
+    }
+    if (!nextScheduledSendAt && r.scheduled_send_at) {
+      nextScheduledSendAt = String(r.scheduled_send_at);
+    }
+  }
+
+  return {
+    queuedCount: oppRows.length,
+    nextScheduledSendAt,
+    perCampaignQueued,
   };
 }
 

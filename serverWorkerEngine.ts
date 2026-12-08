@@ -9,6 +9,7 @@ import {
   type NeedClassification,
   type SignalType,
   claimNextDueJob,
+  claimNextDuePacedDispatchJob,
   completeBackgroundJob,
   countQueuedBackgroundJobs,
   createNotification,
@@ -19,6 +20,7 @@ import {
   getBillingSubscription,
   getCompanyById,
   getDailyAiUsageSummary,
+  getNextQueuedPacedDispatchTime,
   isSourceEnabled,
   listActiveCampaignsDueForBackgroundRefresh,
   listActiveCandidateSubscriptions,
@@ -1223,7 +1225,33 @@ async function executeJob(job: BackgroundJobRecord): Promise<Record<string, any>
         apiDiscovered: res.run.apiDiscoveredCount,
         hiddenDiscovered: res.run.hiddenDiscoveredCount,
         sentCount: res.run.sentCount,
+        queuedPacedCount: res.queuedPacedCount,
         actionRequiredCount: res.run.actionRequiredCount,
+      };
+    }
+    case 'dispatch_campaign_application': {
+      const campaignId = String(job.payload.campaignId || '').trim();
+      const opportunityId = String(job.payload.opportunityId || '').trim();
+      const userId = String(job.payload.userId || '').trim();
+      if (!campaignId || !opportunityId || !userId) {
+        throw new Error('Missing campaignId, opportunityId, or userId for dispatch_campaign_application job.');
+      }
+      const { executeSingleCampaignApplication } = await import('./serverCampaignEngine.ts');
+      const res = await executeSingleCampaignApplication({
+        campaignId,
+        opportunityId,
+        userId,
+        candidateEmail: String(job.payload.candidateEmail || ''),
+        recipientEmailHint: String(job.payload.recipientEmailHint || ''),
+        recruiterIdHint: String(job.payload.recruiterIdHint || ''),
+        preferredChannelHint: String(job.payload.preferredChannelHint || ''),
+      });
+      return {
+        campaignId,
+        opportunityId,
+        outcome: res.outcome,
+        answeredQuestionsCount: res.answeredQuestionsCount,
+        message: res.message,
       };
     }
     default:
@@ -1578,19 +1606,95 @@ export async function runCronBatch(options?: {
   return summary;
 }
 
+let pacedDrainTimer: ReturnType<typeof setTimeout> | null = null;
+let pacedDrainRunning = false;
+
+/**
+ * Drains due paced campaign application jobs (`dispatch_campaign_application`) one by one
+ * respecting their exact scheduled timestamps. Safe to call from both timers and user dashboard polls.
+ */
+export async function drainDuePacedApplications(options?: {
+  userId?: string;
+  maxJobs?: number;
+}): Promise<{ processed: number; succeeded: number; failed: number }> {
+  if (pacedDrainRunning) {
+    return { processed: 0, succeeded: 0, failed: 0 };
+  }
+  pacedDrainRunning = true;
+  const maxJobs = Math.max(1, Math.min(3, options?.maxJobs ?? 1));
+  let processed = 0;
+  let succeeded = 0;
+  let failed = 0;
+
+  try {
+    for (let i = 0; i < maxJobs; i++) {
+      const job = claimNextDuePacedDispatchJob(options?.userId);
+      if (!job) break;
+      processed++;
+      try {
+        const result = await executeJob(job);
+        completeBackgroundJob(job.id, result);
+        succeeded++;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        failBackgroundJob(job, msg);
+        failed++;
+      }
+    }
+  } finally {
+    pacedDrainRunning = false;
+    schedulePacedDispatchDrain();
+  }
+
+  return { processed, succeeded, failed };
+}
+
+/**
+ * Schedules a single lightweight one-shot setTimeout for the next queued paced campaign send.
+ * Automatically stops (zero idle timers / zero CPU) when no paced sends remain in SQLite.
+ */
+export function schedulePacedDispatchDrain(): void {
+  if (pacedDrainTimer) {
+    clearTimeout(pacedDrainTimer);
+    pacedDrainTimer = null;
+  }
+  let nextAt: string | null = null;
+  try {
+    nextAt = getNextQueuedPacedDispatchTime();
+  } catch {
+    return;
+  }
+  if (!nextAt) return;
+
+  const targetMs = Date.parse(nextAt);
+  const rawDelay = Number.isFinite(targetMs) ? targetMs - Date.now() + 1000 : 2000;
+  const delayMs = Math.max(1500, Math.min(300_000, rawDelay));
+
+  pacedDrainTimer = setTimeout(() => {
+    pacedDrainTimer = null;
+    drainDuePacedApplications({ maxJobs: 1 }).catch((err) => {
+      console.error('[JOBFOUNDS Paced Dispatch] Error:', err);
+    });
+  }, delayMs);
+  pacedDrainTimer.unref?.();
+}
+
 export function startBackgroundWorkerLoop(): void {
   const mode = getWorkerMode();
   if (mode === 'cron') {
     // Still recover any stale running jobs on server boot, without spawning a permanent background interval
     const recovered = recoverStaleRunningJobs(25);
+    // Arm on-demand one-shot timer ONLY if paced campaign sends are already queued in SQLite
+    schedulePacedDispatchDrain();
     console.log(
-      `[JOBFOUNDS Worker] Running in Hostinger Unlimited CRON mode (no permanent daemon; recovered ${recovered.requeued} interrupted job(s)). Trigger via Hostinger Cron Job (npm run cron:tick or /api/cron/tick).`
+      `[JOBFOUNDS Worker] Running in CRON mode (recovered ${recovered.requeued} interrupted job(s); on-demand paced dispatch timer active when queue non-empty).`
     );
     return;
   }
   if (schedulerHandle) return;
   const intervalMs = Math.max(5000, Number(process.env.ENGINE_WORKER_INTERVAL_MS) || 15000);
   recoverStaleRunningJobs(25);
+  schedulePacedDispatchDrain();
   schedulerHandle = setInterval(() => {
     runWorkerTick(2).catch((err) => {
       console.error('[JOBFOUNDS Worker] Tick error:', err);

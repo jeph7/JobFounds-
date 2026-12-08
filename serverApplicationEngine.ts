@@ -6,6 +6,7 @@ import {
   type ApplicationSubmissionChannel,
   type ApplicationSubmissionRecord,
   type NeedClassification,
+  type StoredFormQuestionAnswer,
   createApplicationSubmission,
   createNotification,
   hasUserAppliedToOffer,
@@ -13,6 +14,12 @@ import {
   recordEmailTrackingEvent,
   recordSourceCall,
 } from './serverEngineDb.ts';
+import {
+  type AnsweredFormQuestion,
+  type InspectedEmployerForm,
+  attemptDirectAtsFormSubmission,
+  inspectEmployerApplicationForm,
+} from './serverAtsFormEngine.ts';
 import { verifyCorporateDomainMx } from './serverWorkerEngine.ts';
 import { getDeployVaultEnvValue } from './serverDeployEngine.ts';
 import { clampStr, isSafePublicHttpUrl, sanitizeHttpUrl } from './serverSecurity.ts';
@@ -152,6 +159,8 @@ export interface SubmitRealApplicationInput {
   recruiterId?: string;
   candidateName: string;
   candidateEmail: string;
+  candidatePhone?: string;
+  candidateLinkedin?: string;
   applicationId?: string;
   companyId?: string;
   companyName: string;
@@ -166,6 +175,8 @@ export interface SubmitRealApplicationInput {
   coverLetter: string;
   cvVersionName?: string;
   attachments?: ApplicationAttachmentPayload[];
+  formAnswers?: AnsweredFormQuestion[];
+  inspectedForm?: InspectedEmployerForm | null;
   explicitAuthorization: boolean;
   submissionSource?: 'manual' | 'auto_apply';
 }
@@ -177,7 +188,20 @@ export interface SubmitRealApplicationResult {
   message: string;
   nextStepUrl?: string;
   mxVerified?: boolean;
+  requiresHumanPortal?: boolean;
+  answeredQuestions?: StoredFormQuestionAnswer[];
   availabilityCheck?: LiveJobAvailabilityResult | null;
+}
+
+function toStoredFormAnswers(answers?: AnsweredFormQuestion[]): StoredFormQuestionAnswer[] {
+  if (!Array.isArray(answers) || answers.length === 0) return [];
+  return answers.map((a) => ({
+    questionId: a.id || (a as any).questionId || '',
+    label: a.label || '',
+    answer: a.answer || '',
+    required: Boolean(a.required),
+    source: a.source || 'profile_cv',
+  }));
 }
 
 export class DuplicateApplicationError extends Error {
@@ -814,6 +838,7 @@ export async function submitRealApplication(
         coverLetterFull: coverLetter,
         cvVersionName: input.cvVersionName,
         attachments: metadata,
+        formAnswers: toStoredFormAnswers(input.formAnswers),
         explicitAuthorization: true,
         authorizationTimestamp,
         transmitted: true,
@@ -937,6 +962,127 @@ export async function submitRealApplication(
     };
   }
 
+  // CHANNEL 2B: Direct Public ATS Form Submission (Recruitee / Workable public apply APIs)
+  // CRITICAL HONESTY RULE: Only marks `transmitted_ats_form` on real HTTP 200/201 from the ATS.
+  // For CAPTCHA/login-protected ATS (Greenhouse, Lever, Ashby, Workday, SmartRecruiters),
+  // records `awaiting_portal_confirmation` with all pre-filled screening answers saved for 1-click completion.
+  if (input.channel === 'ats_form') {
+    const officialUrl = sanitizeHttpUrl(input.officialUrl);
+    if (!officialUrl || !isSafePublicHttpUrl(officialUrl)) {
+      throw new Error('Aucun lien officiel valide vers le formulaire ATS de l’employeur n’est disponible.');
+    }
+
+    const inspected = input.inspectedForm || (await inspectEmployerApplicationForm(officialUrl));
+    const answers = Array.isArray(input.formAnswers) ? input.formAnswers : [];
+    const primaryAttachment = resendAttachments[0];
+
+    const atsResult = await attemptDirectAtsFormSubmission({
+      inspected,
+      answers,
+      candidateName: input.candidateName,
+      candidateEmail: input.candidateEmail,
+      candidatePhone: input.candidatePhone,
+      coverLetter,
+      pdfAttachment: primaryAttachment
+        ? {
+            filename: primaryAttachment.filename,
+            base64Content: primaryAttachment.content,
+          }
+        : null,
+      explicitAuthorization: true,
+    });
+
+    const storedAnswers = toStoredFormAnswers(answers);
+
+    if (atsResult.submitted) {
+      const atsSub = createApplicationSubmission({
+        userId: input.userId,
+        candidateName: input.candidateName,
+        candidateEmail: input.candidateEmail,
+        applicationId: input.applicationId,
+        companyId: input.companyId,
+        companyName,
+        roleTitle,
+        opportunityType: input.opportunityType,
+        classification: input.classification,
+        channel: 'ats_form',
+        recipientName: `${inspected.providerLabel} · ${companyName}`,
+        officialUrl: atsResult.applyUrl || officialUrl,
+        subject,
+        coverLetterPreview: coverLetter.slice(0, 1000),
+        coverLetterFull: coverLetter,
+        cvVersionName: input.cvVersionName,
+        attachments: metadata,
+        formAnswers: storedAnswers,
+        explicitAuthorization: true,
+        authorizationTimestamp,
+        transmitted: true,
+        deliveryStatus: 'transmitted_ats_form',
+        providerMessageId: atsResult.providerReferenceId || `ats_${inspected.provider}_${Date.now()}`,
+        submissionSource: input.submissionSource,
+      });
+
+      createNotification({
+        uid: input.userId,
+        type: 'application_update',
+        title: `Formulaire employeur soumis : ${roleTitle}`,
+        body: `Votre CV et vos réponses (${storedAnswers.length} question(s)) ont été transmis directement via le formulaire ${inspected.providerLabel} de ${companyName}.`,
+        companyId: input.companyId || '',
+        companyName,
+        classification: 'confirmed_job',
+        channelStatus: { inApp: true, emailSent: false, pushReady: false },
+        dedupKey: `ats_form_${atsSub.id}`,
+      });
+
+      return {
+        submission: atsSub,
+        transmitted: true,
+        deliveryStatus: 'transmitted_ats_form',
+        requiresHumanPortal: false,
+        answeredQuestions: storedAnswers,
+        nextStepUrl: atsResult.applyUrl || officialUrl,
+        message: atsResult.message,
+      };
+    }
+
+    const handoffSub = createApplicationSubmission({
+      userId: input.userId,
+      candidateName: input.candidateName,
+      candidateEmail: input.candidateEmail,
+      applicationId: input.applicationId,
+      companyId: input.companyId,
+      companyName,
+      roleTitle,
+      opportunityType: input.opportunityType,
+      classification: input.classification,
+      channel: 'official_portal',
+      recipientName: `${inspected.providerLabel} · ${companyName}`,
+      officialUrl: atsResult.applyUrl || officialUrl,
+      subject,
+      coverLetterPreview: coverLetter.slice(0, 1000),
+      coverLetterFull: coverLetter,
+      cvVersionName: input.cvVersionName,
+      attachments: metadata,
+      formAnswers: storedAnswers,
+      explicitAuthorization: true,
+      authorizationTimestamp,
+      transmitted: false,
+      deliveryStatus: 'awaiting_portal_confirmation',
+      errorMessage: atsResult.requiresHumanPortal ? '' : atsResult.message,
+      submissionSource: input.submissionSource,
+    });
+
+    return {
+      submission: handoffSub,
+      transmitted: false,
+      deliveryStatus: 'awaiting_portal_confirmation',
+      requiresHumanPortal: true,
+      answeredQuestions: storedAnswers,
+      nextStepUrl: atsResult.applyUrl || officialUrl,
+      message: atsResult.message,
+    };
+  }
+
   // CHANNEL 3: Official Employer Portal / ATS Handoff
   // CRITICAL HONESTY RULE: Never mark transmitted=true here! Record `awaiting_portal_confirmation`
   // until the candidate actually submits on the employer's official form and confirms.
@@ -1001,6 +1147,7 @@ export async function submitRealApplication(
     coverLetterFull: coverLetter,
     cvVersionName: input.cvVersionName,
     attachments: metadata,
+    formAnswers: toStoredFormAnswers(input.formAnswers),
     explicitAuthorization: true,
     authorizationTimestamp,
     transmitted: false,
@@ -1200,22 +1347,36 @@ export function createResendWebhookHandler() {
   };
 }
 
+const EMAIL_SCANNER_UA_PATTERN =
+  /(proofpoint|barracuda|mimecast|symantec|sophos|trendmicro|fortimail|ironport|fireeye|messagelabs|defender|safelinks|urlscan|virustotal|curl\/|wget\/|python-requests|go-http-client|headlesschrome|phantomjs|bot\b|crawler|spider)/i;
+
+export function isLikelyCorporateEmailScanner(userAgent: string): boolean {
+  const ua = String(userAgent || '').trim();
+  if (!ua) return true;
+  // Gmail proxies real user opens through GoogleImageProxy — allow it
+  if (/GoogleImageProxy/i.test(ua)) return false;
+  return EMAIL_SCANNER_UA_PATTERN.test(ua);
+}
+
 /**
  * Express handler for `GET /api/track/email-open/:token.gif`.
- * Validates a 48-char opaque hex token (192 bits of entropy), records the real open event
- * for transmitted submissions, and always returns a 1x1 transparent GIF with no-store headers.
+ * Validates a 48-char opaque hex token (192 bits of entropy), filters out known automated
+ * corporate email security scanners & instant (< 25s) prefetch hits, records genuine opens,
+ * and always returns a 1x1 transparent GIF with no-store headers.
  */
 export function createEmailOpenPixelHandler() {
   return (req: Request, res: Response) => {
     const rawParam = String(req.params?.token || '').trim().toLowerCase();
     const token = rawParam.endsWith('.gif') ? rawParam.slice(0, -4) : rawParam;
+    const ua = String(req.headers['user-agent'] || '');
 
-    if (/^[a-f0-9]{48}$/.test(token)) {
+    if (/^[a-f0-9]{48}$/.test(token) && !isLikelyCorporateEmailScanner(ua)) {
       try {
         recordEmailTrackingEvent({
           trackingToken: token,
           eventType: 'opened',
           source: 'tracking_pixel',
+          minElapsedSecondsForPixel: 25,
         });
       } catch (err) {
         console.warn('[EmailTrack] Pixel recording error:', err instanceof Error ? err.message : err);

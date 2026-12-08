@@ -81,12 +81,19 @@ import {
   verifyResendDomainStatus,
 } from './serverApplicationEngine.ts';
 import {
+  type AnsweredFormQuestion,
+  type CandidateFormContext,
+  generateScreeningQuestionAnswers,
+  inspectEmployerApplicationForm,
+} from './serverAtsFormEngine.ts';
+import {
   getUserEntitlements,
   requirePremiumPlan,
 } from './serverBillingEngine.ts';
 import {
   analyzeCampaignSearchProfile,
   findRegisteredUserCv,
+  hasSubstantiveServerCv,
   runDualEngineCampaignCycle,
 } from './serverCampaignEngine.ts';
 import {
@@ -100,11 +107,13 @@ import {
   discoverCompaniesMultiCountry,
   discoverVerifiedHrContacts,
   dispatchNotificationsForCandidate,
+  drainDuePacedApplications,
   getResendConfigStatus,
   type IntelligenceMatchItem,
   runCronBatch,
   runWorkerTick,
   scanCompanySignals,
+  schedulePacedDispatchDrain,
   sendTestResendEmail,
   syncGmailRecruiterReplies,
 } from './serverWorkerEngine.ts';
@@ -1353,6 +1362,34 @@ export function createIntelligenceRouter() {
     base64Content: z.string().min(4).max(6_000_000),
   });
 
+  const FormAnswerItemSchema = z.object({
+    id: z.string().trim().min(1).max(120).optional(),
+    questionId: z.string().trim().min(1).max(120).optional(),
+    fieldName: z.string().trim().max(120).optional().default(''),
+    label: z.string().trim().min(1).max(260),
+    inputType: z
+      .enum(['text', 'textarea', 'select', 'multi_select', 'boolean', 'number', 'url', 'file'])
+      .optional()
+      .default('text'),
+    answer: z.string().trim().max(1600),
+    selectedOptionValue: z.string().trim().max(260).optional(),
+    required: z.boolean().optional().default(false),
+    source: z
+      .enum(['profile_cv', 'ai_grounded', 'user_edited', 'profile_match', 'fallback'])
+      .optional()
+      .default('user_edited'),
+  });
+
+  const InspectEmployerFormSchema = z.object({
+    officialUrl: z.string().trim().min(8).max(800),
+    roleTitle: z.string().trim().max(180).optional().default(''),
+    companyName: z.string().trim().max(160).optional().default(''),
+    jobDescription: z.string().trim().max(4000).optional().default(''),
+    campaignId: z.string().trim().max(128).optional(),
+    campaignOpportunityId: z.string().trim().max(128).optional(),
+    coverLetter: z.string().trim().max(6000).optional().default(''),
+  });
+
   const ApplicationSubmitSchema = z.object({
     applicationId: z.string().max(128).optional(),
     companyId: z.string().max(128).optional(),
@@ -1366,7 +1403,7 @@ export function createIntelligenceRouter() {
       .enum(['confirmed_job', 'confirmed_hiring_need', 'probable_hiring_signal', 'potential_opportunity', ''])
       .optional()
       .default(''),
-    channel: z.enum(['resend_email', 'official_portal', 'jobfounds_direct']),
+    channel: z.enum(['resend_email', 'official_portal', 'jobfounds_direct', 'ats_form']),
     recipientEmail: z.string().trim().max(200).optional(),
     recipientName: z.string().trim().max(140).optional(),
     officialUrl: z.string().trim().max(600).optional(),
@@ -1374,7 +1411,10 @@ export function createIntelligenceRouter() {
     coverLetter: z.string().trim().min(20).max(10_000),
     cvVersionName: z.string().trim().max(160).optional(),
     candidateName: z.string().trim().min(1).max(140).optional(),
+    candidatePhone: z.string().trim().max(60).optional(),
+    candidateLinkedin: z.string().trim().max(200).optional(),
     attachments: z.array(ApplicationAttachmentSchema).max(3).optional(),
+    formAnswers: z.array(FormAnswerItemSchema).max(30).optional(),
     explicitAuthorization: z.literal(true),
   });
 
@@ -1406,6 +1446,97 @@ export function createIntelligenceRouter() {
       }
       const result = await checkLiveJobAvailability(parsed.data.url);
       res.json({ result });
+    }
+  );
+
+  router.post(
+    '/applications/inspect-form',
+    requireFirebaseAuth,
+    scanLimiter,
+    async (req: AuthedRequest, res) => {
+      const parsed = InspectEmployerFormSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Lien de formulaire employeur invalide.' });
+        return;
+      }
+
+      try {
+        const uid = req.authUser!.uid;
+        const inspected = await inspectEmployerApplicationForm(parsed.data.officialUrl);
+        const workspace = getUserWorkspaceData(uid);
+        const profile = workspace?.profile || {};
+        const cvs = Array.isArray(workspace?.cvs) ? workspace.cvs : [];
+        const selectedCv =
+          cvs.find((c: any) => hasSubstantiveServerCv(c)) || cvs[0] || null;
+
+        const linkedCampaign = parsed.data.campaignId ? getCampaignById(parsed.data.campaignId) : null;
+        const safeCampaign = linkedCampaign && linkedCampaign.userId === uid ? linkedCampaign : null;
+
+        const candidateCtx: CandidateFormContext = {
+          userId: uid,
+          candidateName: String(selectedCv?.fullName || profile?.fullName || req.authUser!.email || '').trim(),
+          candidateEmail: String(selectedCv?.email || profile?.email || req.authUser!.email || '').trim(),
+          candidatePhone: String(selectedCv?.phone || profile?.phone || '').trim(),
+          candidateLocation: String(selectedCv?.location || profile?.location || '').trim(),
+          linkedinUrl: String(selectedCv?.linkedin || profile?.linkedinUrl || '').trim(),
+          portfolioUrl: String(selectedCv?.portfolio || profile?.portfolioUrl || '').trim(),
+          profile,
+          cv: selectedCv,
+          campaign: safeCampaign
+            ? {
+                workAuthorization: safeCampaign.workAuthorization,
+                visaSponsorshipRequired: safeCampaign.visaSponsorshipRequired,
+                availability: safeCampaign.availability,
+                salaryMin: safeCampaign.salaryMin,
+                salaryMax: safeCampaign.salaryMax,
+                salaryCurrency: safeCampaign.salaryCurrency,
+                languages: safeCampaign.languages,
+                experienceLevel: safeCampaign.experienceLevel,
+                educationLevel: safeCampaign.educationLevel,
+                certifications: safeCampaign.certifications,
+              }
+            : null,
+        };
+
+        const answers: AnsweredFormQuestion[] =
+          inspected.questions.length > 0
+            ? await generateScreeningQuestionAnswers({
+                questions: inspected.questions,
+                ctx: candidateCtx,
+                target: {
+                  companyName: parsed.data.companyName || inspected.boardToken || 'Employeur',
+                  roleTitle: parsed.data.roleTitle || 'Poste ciblé',
+                  description: parsed.data.jobDescription,
+                },
+              })
+            : [];
+
+        if (safeCampaign && parsed.data.campaignOpportunityId && answers.length > 0) {
+          updateCampaignOpportunityStatus({
+            campaignId: safeCampaign.id,
+            opportunityId: parsed.data.campaignOpportunityId,
+            userId: uid,
+            status: 'action_required',
+            formAnswers: answers.map((a) => ({
+              questionId: a.id,
+              label: a.label,
+              answer: a.answer,
+              required: a.required,
+              source: a.source,
+            })),
+            note: `Formulaire ${inspected.providerLabel} analysé (${answers.length} question(s) pré-remplie(s)).`,
+          });
+        }
+
+        res.json({ form: inspected, answers });
+      } catch (err) {
+        res.status(400).json({
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Impossible d’analyser le formulaire de cette offre.',
+        });
+      }
     }
   );
 
@@ -1456,6 +1587,24 @@ export function createIntelligenceRouter() {
       }
 
       try {
+        const normalizedFormAnswers: AnsweredFormQuestion[] | undefined = Array.isArray(
+          parsed.data.formAnswers
+        )
+          ? parsed.data.formAnswers.map((a, idx) => ({
+              id: a.id || a.questionId || `q_${idx}`,
+              fieldName: a.fieldName || a.id || a.questionId || `q_${idx}`,
+              label: a.label,
+              inputType: a.inputType || 'text',
+              required: Boolean(a.required),
+              answer: a.answer,
+              selectedOptionValue: a.selectedOptionValue,
+              source:
+                a.source === 'profile_cv' || a.source === 'ai_grounded' || a.source === 'user_edited'
+                  ? a.source
+                  : 'user_edited',
+            }))
+          : undefined;
+
         const result = await submitRealApplication({
           userId: req.authUser!.uid,
           recruiterId: parsed.data.recruiterId,
@@ -1464,6 +1613,8 @@ export function createIntelligenceRouter() {
             req.authUser!.email ||
             'Candidat',
           candidateEmail: req.authUser!.email || '',
+          candidatePhone: parsed.data.candidatePhone,
+          candidateLinkedin: parsed.data.candidateLinkedin,
           applicationId: parsed.data.applicationId,
           companyId: parsed.data.companyId,
           companyName: parsed.data.companyName,
@@ -1478,6 +1629,7 @@ export function createIntelligenceRouter() {
           coverLetter: parsed.data.coverLetter,
           cvVersionName: parsed.data.cvVersionName,
           attachments: parsed.data.attachments,
+          formAnswers: normalizedFormAnswers,
           explicitAuthorization: parsed.data.explicitAuthorization,
           submissionSource: 'manual',
         });
@@ -1494,6 +1646,30 @@ export function createIntelligenceRouter() {
           transmitted: result.transmitted,
           channel: parsed.data.channel,
         });
+
+        if (
+          parsed.data.campaignId &&
+          parsed.data.campaignOpportunityId &&
+          normalizedFormAnswers &&
+          normalizedFormAnswers.length > 0
+        ) {
+          updateCampaignOpportunityStatus({
+            campaignId: parsed.data.campaignId,
+            opportunityId: parsed.data.campaignOpportunityId,
+            userId: req.authUser!.uid,
+            status: result.transmitted ? 'sent' : 'action_required',
+            submissionId: result.submission.id,
+            deliveryMethod: parsed.data.channel,
+            formAnswers: normalizedFormAnswers.map((a) => ({
+              questionId: a.id,
+              label: a.label,
+              answer: a.answer,
+              required: a.required,
+              source: a.source,
+            })),
+            note: result.message,
+          });
+        }
 
         writeAuditLog({
           actorUid: req.authUser!.uid,
@@ -2383,6 +2559,11 @@ export function createIntelligenceRouter() {
   router.get('/campaigns/dashboard', requireFirebaseAuth, standardLimiter, (req: AuthedRequest, res) => {
     const uid = req.authUser!.uid;
     const overview = getUserJobBoostDashboard(uid);
+    if ((overview.pacing?.queuedCount || 0) > 0) {
+      // Self-healing fallback: ensure due paced sends for this user drain even in cron/serverless environments
+      schedulePacedDispatchDrain();
+      void drainDuePacedApplications({ userId: uid, maxJobs: 1 }).catch(() => {});
+    }
     const campaigns = listUserCampaigns(uid);
     const exclusions = listUserExcludedCompanies(uid);
     const entitlements = getUserEntitlements(req.authUser);

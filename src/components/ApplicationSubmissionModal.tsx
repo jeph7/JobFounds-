@@ -2,7 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
+  Check,
   CheckCircle2,
+  ClipboardList,
   Clock,
   Copy,
   ExternalLink,
@@ -34,12 +36,15 @@ import {
   TrackedApplication,
 } from '../types';
 import {
+  type AnsweredFormQuestion,
   BillingEntitlements,
+  type InspectedEmployerForm,
   checkJobAvailability,
   confirmPortalApplicationSubmission,
   fetchIntelligenceContacts,
   findRecruiters,
   generateOutreach,
+  inspectEmployerFormApi,
   optimizeCv,
   submitRealApplication,
 } from '../utils/api';
@@ -181,6 +186,13 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
   // Availability check state
   const [availability, setAvailability] = useState<JobAvailabilityCheck | null>(null);
   const [checkingAvailability, setCheckingAvailability] = useState(false);
+
+  // Live Employer ATS Form Inspection & Screening Question Answers
+  const [inspectedForm, setInspectedForm] = useState<InspectedEmployerForm | null>(null);
+  const [formAnswers, setFormAnswers] = useState<AnsweredFormQuestion[]>([]);
+  const [inspectingForm, setInspectingForm] = useState(false);
+  const [inspectFormError, setInspectFormError] = useState<string | null>(null);
+  const [copiedFormAnswerId, setCopiedFormAnswerId] = useState<string | null>(null);
 
   // Verified HR contacts state
   const [hrContacts, setHrContacts] = useState<HrContactRecord[]>([]);
@@ -638,7 +650,7 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
       );
       return;
     }
-    if (channel === 'official_portal' && !target.officialUrl) {
+    if ((channel === 'official_portal' || channel === 'ats_form') && !target.officialUrl) {
       setSubmitError(
         isFr
           ? 'Aucun lien de portail employeur officiel disponible pour cette opportunité.'
@@ -681,11 +693,14 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
         coverLetter: coverLetter.trim(),
         cvVersionName: activeCv?.versionName,
         candidateName: profile.fullName || activeCv?.fullName || undefined,
+        candidatePhone: activeCv?.phone || undefined,
+        candidateLinkedin: activeCv?.linkedin || undefined,
         attachments: attachments.map(({ filename, contentType, base64Content }) => ({
           filename,
           contentType,
           base64Content,
         })),
+        formAnswers: formAnswers.length > 0 ? formAnswers : undefined,
         explicitAuthorization: true,
       });
 
@@ -816,6 +831,45 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
       setConfirmingPortal(false);
     }
   };
+
+  const handleInspectEmployerForm = async () => {
+    if (!target.officialUrl || !signedIn) return;
+    setInspectingForm(true);
+    setInspectFormError(null);
+    try {
+      const res = await inspectEmployerFormApi({
+        officialUrl: target.officialUrl,
+        roleTitle: target.roleTitle,
+        companyName: target.companyName,
+        jobDescription: target.description || '',
+        campaignId: target.campaignId,
+        campaignOpportunityId: target.campaignOpportunityId,
+        coverLetter: coverLetter || '',
+      });
+      setInspectedForm(res.form);
+      setFormAnswers(res.answers || []);
+      if (res.form.directSubmitSupported && !target.isEmployerDirect) {
+        setChannel('ats_form');
+      }
+    } catch (err) {
+      setInspectFormError(
+        err instanceof Error
+          ? err.message
+          : isFr
+            ? 'Impossible d’analyser le formulaire de cette offre.'
+            : 'Unable to inspect this employer form.'
+      );
+    } finally {
+      setInspectingForm(false);
+    }
+  };
+
+  useEffect(() => {
+    if (signedIn && target.officialUrl && !target.isEmployerDirect) {
+      void handleInspectEmployerForm();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signedIn, target.officialUrl]);
 
   const noReliableDirectChannel =
     !target.isEmployerDirect &&
@@ -1153,6 +1207,131 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
             </div>
           )}
 
+          {/* Live Employer ATS Form & Screening Questions Card */}
+          {target.officialUrl && !target.isEmployerDirect && (
+            <div className="rounded-lg border border-slate-200 bg-white p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <ClipboardList className="h-4 w-4 text-[#287BC7] shrink-0" />
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    {isFr
+                      ? 'Formulaire & Questions de l’employeur'
+                      : 'Employer Application Form & Screening Questions'}
+                  </h3>
+                  {inspectedForm && (
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
+                      {inspectedForm.providerLabel}
+                    </span>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleInspectEmployerForm()}
+                  disabled={inspectingForm || !signedIn}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  {inspectingForm ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#287BC7]" />
+                  ) : (
+                    <RefreshCw className="h-3.5 w-3.5 text-[#287BC7]" />
+                  )}
+                  {isFr ? 'Analyser le formulaire' : 'Inspect form'}
+                </button>
+              </div>
+
+              {inspectingForm && !inspectedForm && (
+                <p className="text-xs text-slate-500 flex items-center gap-2">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#287BC7]" />
+                  {isFr
+                    ? 'Inspection du formulaire officiel et pré-remplissage des questions depuis votre CV...'
+                    : 'Inspecting the official employer form and pre-filling screening questions from your CV...'}
+                </p>
+              )}
+
+              {inspectFormError && (
+                <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+                  {inspectFormError}
+                </p>
+              )}
+
+              {inspectedForm && (
+                <div
+                  className={`rounded-md border px-3 py-2 text-xs ${
+                    inspectedForm.directSubmitSupported
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                      : 'border-sky-200 bg-sky-50 text-sky-950'
+                  }`}
+                >
+                  {inspectedForm.summaryNote}
+                </div>
+              )}
+
+              {formAnswers.length > 0 ? (
+                <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1">
+                  {formAnswers.map((qa, idx) => (
+                    <div
+                      key={qa.id || idx}
+                      className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5 space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <label className="text-xs font-semibold text-slate-800 leading-snug">
+                          {qa.label}
+                          {qa.required && <span className="text-rose-600 ml-1">*</span>}
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(qa.answer).catch(() => {});
+                            setCopiedFormAnswerId(qa.id);
+                            window.setTimeout(
+                              () =>
+                                setCopiedFormAnswerId((prev) =>
+                                  prev === qa.id ? null : prev
+                                ),
+                              1800
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:text-[#287BC7] shrink-0"
+                        >
+                          {copiedFormAnswerId === qa.id ? (
+                            <>
+                              <Check className="h-3 w-3 text-emerald-600" />
+                              {isFr ? 'Copié' : 'Copied'}
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3 w-3" />
+                              {isFr ? 'Copier' : 'Copy'}
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      <textarea
+                        rows={qa.answer.length > 100 ? 3 : 2}
+                        value={qa.answer}
+                        onChange={(e) => {
+                          const nextVal = e.target.value;
+                          setFormAnswers((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, answer: nextVal, source: 'user_edited' } : item
+                            )
+                          );
+                        }}
+                        className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-[#287BC7] focus:outline-none"
+                      />
+                    </div>
+                  ))}
+                </div>
+              ) : inspectedForm && !inspectingForm ? (
+                <p className="text-xs text-slate-500">
+                  {isFr
+                    ? 'Aucune question supplémentaire détectée sur ce formulaire (seuls votre CV, nom, e-mail et lettre sont demandés).'
+                    : 'No extra screening questions detected on this form (only CV, contact details, and cover letter).'}
+                </p>
+              ) : null}
+            </div>
+          )}
+
           {/* Step 1: Verified Public HR Contacts & Submission Channel */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Channel Selector */}
@@ -1186,6 +1365,30 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                   </label>
                 )}
 
+                {target.officialUrl && inspectedForm?.directSubmitSupported && (
+                  <label className="flex items-start gap-2.5 rounded-md border border-emerald-300 bg-emerald-50/50 p-2.5 cursor-pointer hover:bg-emerald-50">
+                    <input
+                      type="radio"
+                      name="channel"
+                      checked={channel === 'ats_form'}
+                      onChange={() => setChannel('ats_form')}
+                      className="mt-0.5 accent-emerald-600"
+                    />
+                    <div className="text-xs">
+                      <div className="font-semibold text-emerald-950">
+                        {isFr
+                          ? `Remplissage & soumission directe ATS (${inspectedForm.providerLabel})`
+                          : `Direct ATS Form Fill & Submit (${inspectedForm.providerLabel})`}
+                      </div>
+                      <p className="text-emerald-800">
+                        {isFr
+                          ? `Envoie directement votre CV et vos ${formAnswers.length} réponse(s) au formulaire ${inspectedForm.providerLabel} de ${target.companyName}.`
+                          : `Submits your CV and ${formAnswers.length} answer(s) directly into ${target.companyName}'s ${inspectedForm.providerLabel} form.`}
+                      </p>
+                    </div>
+                  </label>
+                )}
+
                 {target.officialUrl && (
                   <label className="flex items-start gap-2.5 rounded-md border border-slate-200 p-2.5 cursor-pointer hover:bg-slate-50">
                     <input
@@ -1203,8 +1406,8 @@ export const ApplicationSubmissionModal: React.FC<ApplicationSubmissionModalProp
                       </div>
                       <p className="text-slate-600">
                         {isFr
-                          ? 'Prépare votre dossier + lien officiel vérifié, puis enregistre la confirmation une fois soumise.'
-                          : 'Prepares your dossier and verified official link, then records confirmation once submitted.'}
+                          ? 'Prépare votre dossier + réponses pré-remplies + lien officiel vérifié, puis enregistre la confirmation une fois soumise.'
+                          : 'Prepares your dossier, pre-filled answers and verified official link, then records confirmation once submitted.'}
                       </p>
                     </div>
                   </label>
