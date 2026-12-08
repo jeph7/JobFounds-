@@ -109,6 +109,7 @@ export async function ensureUserAccount(params: {
 
     await setDoc(ref, {
       ...newAccount,
+      profile: sanitizeCandidateProfileForFirestore(params.defaultProfile),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -414,10 +415,88 @@ export async function saveUserCv(uid: string, cv: CvDocument): Promise<void> {
   const path = `users/${uid}/cvs/${id}`;
   const ref = doc(db, 'users', uid, 'cvs', id);
   try {
+    // Ensure parent users/{uid} document exists so Firestore create rule `exists(.../users/$(userId))` never fails
+    const userRef = doc(db, 'users', uid);
+    const userSnap = await getDoc(userRef);
+    if (!userSnap.exists()) {
+      await setDoc(userRef, {
+        uid,
+        email: cap(auth.currentUser?.email || '', 200) || 'member@jobfounds.local',
+        fullName: cap(auth.currentUser?.displayName || cv.fullName || '', 120) || 'JOBFOUNDS Member',
+        accountRole: 'candidate',
+        lang: 'fr',
+        discoverable: false,
+        gdprConsent: true,
+        companyName: '',
+        companyWebsite: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const cleanExperiences = (Array.isArray(cv.experiences) ? cv.experiences : [])
+      .slice(0, 25)
+      .filter((e) => e && typeof e === 'object')
+      .map((e, idx) => ({
+        id: cap(String((e as any).id || `exp_${idx + 1}`), 60),
+        role: cap(String((e as any).role || ''), 160),
+        company: cap(String((e as any).company || ''), 160),
+        location: cap(String((e as any).location || ''), 140),
+        period: cap(String((e as any).period || ''), 80),
+        highlights: capList(
+          Array.isArray((e as any).highlights) ? (e as any).highlights : [],
+          12,
+          360
+        ),
+      }));
+
+    const cleanEducation = (Array.isArray(cv.education) ? cv.education : [])
+      .slice(0, 15)
+      .filter((ed) => ed && typeof ed === 'object')
+      .map((ed, idx) => ({
+        id: cap(String((ed as any).id || `edu_${idx + 1}`), 60),
+        degree: cap(String((ed as any).degree || ''), 180),
+        institution: cap(String((ed as any).institution || ''), 180),
+        year: cap(String((ed as any).year || ''), 40),
+        location: cap(String((ed as any).location || ''), 140),
+      }));
+
+    const cleanCertifications = (Array.isArray(cv.certifications) ? cv.certifications : [])
+      .slice(0, 20)
+      .map((c: any, idx: number) =>
+        typeof c === 'string'
+          ? { id: `cert_${idx + 1}`, name: cap(c, 160), issuer: '', year: '' }
+          : {
+              id: cap(String(c?.id || `cert_${idx + 1}`), 60),
+              name: cap(String(c?.name || ''), 160),
+              issuer: cap(String(c?.issuer || ''), 140),
+              year: cap(String(c?.year || ''), 32),
+            }
+      )
+      .filter((c) => c.name);
+
+    const cleanProjects = (Array.isArray(cv.projects) ? cv.projects : [])
+      .slice(0, 15)
+      .filter((p) => p && typeof p === 'object')
+      .map((p: any, idx: number) => ({
+        id: cap(String(p?.id || `proj_${idx + 1}`), 60),
+        name: cap(String(p?.name || ''), 140),
+        role: cap(String(p?.role || ''), 100),
+        period: cap(String(p?.period || ''), 60),
+        description: cap(String(p?.description || ''), 500),
+        link: cap(String(p?.link || ''), 240),
+      }));
+
+    const allowedTemplates = new Set([
+      'classic', 'modern', 'minimalist', 'executive', 'tech', 'engineer',
+      'finance', 'marketing', 'sales', 'academic', 'student', 'international',
+      'creative', 'standard', 'structured',
+    ]);
+
     const snap = await getDoc(ref);
     const fields: Record<string, any> = {
       versionName: cap(cv.versionName, 140) || 'CV',
-      template: cv.template || 'classic',
+      template: allowedTemplates.has(String(cv.template || '')) ? cv.template : 'modern',
       accentColor: cap(cv.accentColor, 24) || '#102B52',
       fontFamily:
         cv.fontFamily === 'serif' || cv.fontFamily === 'mono' ? cv.fontFamily : 'sans',
@@ -430,13 +509,13 @@ export async function saveUserCv(uid: string, cv: CvDocument): Promise<void> {
       location: cap(cv.location, 160),
       linkedin: cap(cv.linkedin, 240),
       summary: cap(cv.summary, 3000),
-      experiences: (cv.experiences || []).slice(0, 25),
-      education: (cv.education || []).slice(0, 15),
+      experiences: cleanExperiences,
+      education: cleanEducation,
       skills: capList(cv.skills, 40, 80),
       softSkills: capList(cv.softSkills, 25, 80),
       languages: capList(cv.languages, 15, 80),
-      certifications: (cv.certifications || []).slice(0, 20),
-      projects: (cv.projects || []).slice(0, 15),
+      certifications: cleanCertifications,
+      projects: cleanProjects,
       otherInfo: cap(cv.otherInfo, 2000),
       updatedDate: cap(cv.updatedAt, 32) || new Date().toISOString().slice(0, 10),
       updatedAt: serverTimestamp(),

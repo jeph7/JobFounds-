@@ -299,14 +299,46 @@ function estimateYearsFromExperiences(cv: CvDocument): number | null {
  */
 export function hasSubstantiveRegisteredCv(cv: CvDocument | null | undefined): boolean {
   if (!cv) return false;
-  const hasIdentity = Boolean(cv.fullName?.trim() || cv.headline?.trim());
-  const hasBody = Boolean(
-    (Array.isArray(cv.experiences) && cv.experiences.some((e) => e?.role?.trim() || e?.company?.trim())) ||
-      (Array.isArray(cv.education) && cv.education.some((e) => e?.degree?.trim() || e?.institution?.trim())) ||
-      (Array.isArray(cv.skills) && cv.skills.some((s) => Boolean(s?.trim()))) ||
-      (cv.summary && cv.summary.trim().length >= 15)
-  );
-  return hasIdentity && hasBody;
+  let signals = 0;
+  if (cv.fullName?.trim() && cv.fullName.trim().length >= 2) signals += 1;
+  if (cv.headline?.trim() && cv.headline.trim().length >= 3) signals += 1;
+  if (cv.email?.trim() || cv.phone?.trim()) signals += 1;
+  if (cv.summary?.trim() && cv.summary.trim().length >= 15) signals += 1;
+  if (
+    Array.isArray(cv.experiences) &&
+    cv.experiences.some(
+      (e) =>
+        Boolean(e?.role?.trim() || e?.company?.trim()) ||
+        (Array.isArray(e?.highlights) && e.highlights.some((h) => Boolean(h?.trim())))
+    )
+  ) {
+    signals += 2;
+  }
+  if (
+    Array.isArray(cv.education) &&
+    cv.education.some((e) => Boolean(e?.degree?.trim() || e?.institution?.trim()))
+  ) {
+    signals += 1;
+  }
+  if (Array.isArray(cv.skills) && cv.skills.some((s) => Boolean(s?.trim()))) signals += 1;
+  if (Array.isArray(cv.softSkills) && cv.softSkills.some((s) => Boolean(s?.trim()))) signals += 1;
+  if (Array.isArray(cv.languages) && cv.languages.some((l) => Boolean(l?.trim()))) signals += 1;
+  if (
+    Array.isArray(cv.certifications) &&
+    cv.certifications.some((c: any) =>
+      typeof c === 'string' ? Boolean(c.trim()) : Boolean(c?.name?.trim())
+    )
+  ) {
+    signals += 1;
+  }
+  if (
+    Array.isArray(cv.projects) &&
+    cv.projects.some((p) => Boolean(p?.name?.trim() || p?.description?.trim()))
+  ) {
+    signals += 1;
+  }
+  if (cv.otherInfo?.trim() && cv.otherInfo.trim().length >= 15) signals += 1;
+  return signals >= 2;
 }
 
 export function hasAnyRegisteredCv(cvs: CvDocument[] | null | undefined): boolean {

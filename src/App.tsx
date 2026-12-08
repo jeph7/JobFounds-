@@ -293,6 +293,7 @@ export default function App() {
   }, []);
 
   const seededRef = useRef<Record<string, boolean>>({});
+  const pendingLocalCvsRef = useRef<Map<string, CvDocument>>(new Map());
   const hydratedPasswordUidRef = useRef<string | null>(null);
   const firebaseWorkspaceReadyRef = useRef(false);
   const passwordUserRef = useRef<AppAuthUser | null>(passwordUser);
@@ -572,19 +573,34 @@ export default function App() {
 
         const unsubCvs = subscribeUserCvs(user.uid, (cloudCvs) => {
           const cleanCloudCvs = cloudCvs.filter((cv) => !isLegacyDemoCv(cv));
+          const cloudIds = new Set(cleanCloudCvs.map((c) => c.id));
+          // Remove pending entries once confirmed in Firestore
+          for (const id of cloudIds) {
+            pendingLocalCvsRef.current.delete(id);
+          }
+
           if (cleanCloudCvs.length === 0 && !seededRef.current[`cvs_${user.uid}`]) {
             seededRef.current[`cvs_${user.uid}`] = true;
             const localRealCvs = cvVersionsRef.current.filter((cv) => !isLegacyDemoCv(cv));
             if (localRealCvs.length > 0) {
               localRealCvs.forEach((cv) => {
-                saveUserCv(user.uid, cv).catch(() => {});
+                pendingLocalCvsRef.current.set(cv.id, cv);
+                saveUserCv(user.uid, cv).catch((err) => {
+                  console.warn('Firestore CV seed sync deferred (kept locally + server):', err);
+                });
               });
               return;
             }
           }
-          setCvVersions(cleanCloudCvs);
+
+          // Merge any locally imported/edited CVs still pending cloud confirmation so an empty/stale snapshot NEVER wipes them
+          const pendingList = Array.from(pendingLocalCvsRef.current.values()).filter(
+            (cv) => !cloudIds.has(cv.id) && !isLegacyDemoCv(cv)
+          );
+          const mergedCvs = [...pendingList, ...cleanCloudCvs];
+          setCvVersions(mergedCvs);
           setActiveCvId((curr) =>
-            cleanCloudCvs.some((c) => c.id === curr) ? curr : cleanCloudCvs[0]?.id ?? ''
+            mergedCvs.some((c) => c.id === curr) ? curr : mergedCvs[0]?.id ?? ''
           );
         });
 
@@ -1078,13 +1094,32 @@ export default function App() {
   const handleUpdateCvVersions = (nextVersions: CvDocument[]) => {
     const prevMap = new Map(cvVersions.map((c) => [c.id, c]));
     const nextIds = new Set(nextVersions.map((c) => c.id));
+    // Track newly created/modified CVs so an asynchronous empty Firestore snapshot can never wipe them
+    nextVersions.forEach((cv) => {
+      const prev = prevMap.get(cv.id);
+      if (!prev || JSON.stringify(prev) !== JSON.stringify(cv)) {
+        pendingLocalCvsRef.current.set(cv.id, cv);
+      }
+    });
+    cvVersions.forEach((oldCv) => {
+      if (!nextIds.has(oldCv.id)) {
+        pendingLocalCvsRef.current.delete(oldCv.id);
+      }
+    });
+
     setCvVersions(nextVersions);
 
     if (authUser) {
       nextVersions.forEach((cv) => {
         const prev = prevMap.get(cv.id);
         if (!prev || JSON.stringify(prev) !== JSON.stringify(cv)) {
-          saveUserCv(authUser.uid, cv).catch(() => {});
+          saveUserCv(authUser.uid, cv)
+            .then(() => {
+              // Keep pending until snapshot confirms, or clear if unchanged
+            })
+            .catch((err) => {
+              console.warn('Firestore CV sync failed (kept locally & in server workspace):', err);
+            });
         }
       });
       cvVersions.forEach((oldCv) => {

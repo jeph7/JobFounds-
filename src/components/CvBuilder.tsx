@@ -47,6 +47,16 @@ import {
   resolveCvTemplate,
 } from '../data/cvTemplates';
 import { hasSubstantiveRegisteredCv } from '../utils/profileCompleteness';
+import {
+  buildLocalExtractionReport,
+  MAX_CV_FILE_BYTES,
+  parseCvFile,
+  parseCvTextToStructure,
+  ParsedCvStructure,
+  SUPPORTED_CV_EXTENSIONS,
+  SUPPORTED_CV_MIMES,
+  utf8ToBase64,
+} from '../utils/fileParser';
 import { CvDocumentRenderer } from './CvDocumentRenderer';
 import { CvTemplateGallery } from './CvTemplateGallery';
 
@@ -64,18 +74,57 @@ interface CvBuilderProps {
 
 type CvWorkspaceView = 'library' | 'editor' | 'templates' | 'import';
 
-const ACCEPTED_EXTENSIONS = ['.pdf', '.doc', '.docx', '.txt', '.png', '.jpg', '.jpeg', '.webp'];
-const ACCEPTED_MIMES = new Set([
-  'application/pdf',
-  'application/msword',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  'text/plain',
-  'image/png',
-  'image/jpeg',
-  'image/jpg',
-  'image/webp',
-]);
-const MAX_UPLOAD_BYTES = 10 * 1024 * 1024;
+const ACCEPTED_EXTENSIONS = SUPPORTED_CV_EXTENSIONS;
+const ACCEPTED_MIMES = SUPPORTED_CV_MIMES;
+const MAX_UPLOAD_BYTES = MAX_CV_FILE_BYTES;
+const AI_ENRICHMENT_TIMEOUT_MS = 10_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('TIMEOUT')), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function mergeParsedCvWithLocalFallback(
+  serverCv: Partial<CvDocument>,
+  localCv: ParsedCvStructure
+): Partial<CvDocument> {
+  const hasServerExp = Array.isArray(serverCv.experiences) && serverCv.experiences.length > 0;
+  const hasServerEdu = Array.isArray(serverCv.education) && serverCv.education.length > 0;
+  const hasServerSkills = Array.isArray(serverCv.skills) && serverCv.skills.length > 0;
+  const hasServerSoft = Array.isArray(serverCv.softSkills) && serverCv.softSkills.length > 0;
+  const hasServerLangs = Array.isArray(serverCv.languages) && serverCv.languages.length > 0;
+  const hasServerCerts = Array.isArray(serverCv.certifications) && serverCv.certifications.length > 0;
+  const hasServerProjs = Array.isArray(serverCv.projects) && serverCv.projects.length > 0;
+
+  return {
+    fullName: serverCv.fullName?.trim() || localCv.fullName,
+    headline: serverCv.headline?.trim() || localCv.headline,
+    email: serverCv.email?.trim() || localCv.email,
+    phone: serverCv.phone?.trim() || localCv.phone,
+    location: serverCv.location?.trim() || localCv.location,
+    linkedin: serverCv.linkedin?.trim() || localCv.linkedin,
+    summary: serverCv.summary?.trim() || localCv.summary,
+    experiences: hasServerExp ? serverCv.experiences : localCv.experiences,
+    education: hasServerEdu ? serverCv.education : localCv.education,
+    skills: hasServerSkills ? serverCv.skills : localCv.skills,
+    softSkills: hasServerSoft ? serverCv.softSkills : localCv.softSkills,
+    languages: hasServerLangs ? serverCv.languages : localCv.languages,
+    certifications: hasServerCerts ? serverCv.certifications : localCv.certifications,
+    projects: hasServerProjs ? serverCv.projects : localCv.projects,
+    otherInfo: serverCv.otherInfo?.trim() || localCv.otherInfo,
+  };
+}
 
 function readFileAsBase64(file: File, errMsg: string): Promise<string> {
   return new Promise<string>((resolve, reject) => {
@@ -185,17 +234,24 @@ export function CvBuilder({
   const [dragActive, setDragActive] = useState(false);
   const [importRawText, setImportRawText] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [importStatusText, setImportStatusText] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
   const [extractionReport, setExtractionReport] = useState<CvExtractionReportClient | null>(null);
   const [exportingWord, setExportingWord] = useState(false);
   const [styleBarOpen, setStyleBarOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const prevHasRealCvRef = useRef<boolean>(hasRealCv);
 
-  // Enforce mandatory import gate: if no real CV is registered, lock to import view
+  // Enforce mandatory import gate: lock to import when empty, and auto-open editor as soon as the first real CV arrives
   useEffect(() => {
+    const hadRealCv = prevHasRealCvRef.current;
+    prevHasRealCvRef.current = hasRealCv;
+
     if (!hasRealCv && view !== 'import') {
       setView('import');
+    } else if (!hadRealCv && hasRealCv && view === 'import') {
+      setView('editor');
     } else if (hasRealCv && currentCv && activeVersionId !== currentCv.id) {
       onSelectVersion(currentCv.id);
     }
@@ -411,6 +467,14 @@ export function CvBuilder({
       projects: Array.isArray(parsed.projects) ? parsed.projects : [],
       otherInfo: typeof parsed.otherInfo === 'string' ? parsed.otherInfo : '',
     };
+    if (!hasSubstantiveRegisteredCv(newCv)) {
+      throw new Error(
+        isFr
+          ? 'Le document a été lu mais trop peu d’informations de CV ont été reconnues (nom, expériences, formation ou compétences). Vérifiez le fichier ou collez le texte de votre CV à droite.'
+          : 'The file was read, but too few CV details were recognized (name, experience, education, or skills). Please check the file or paste your resume text on the right.'
+      );
+    }
+
     onUpdateVersions([newCv, ...realVersions]);
     onSelectVersion(newCv.id);
     if (report) setExtractionReport(report);
@@ -450,49 +514,155 @@ export function CvBuilder({
     }
 
     setUploading(true);
+    setImportStatusText(
+      isFr ? 'Lecture et analyse locale du fichier…' : 'Reading and analyzing file locally…'
+    );
     try {
       const readErrMsg = isFr ? 'Impossible de lire le fichier local.' : 'Failed to read local file.';
-      const isImageFile =
-        lowerMime.startsWith('image/') ||
-        lower.endsWith('.png') ||
-        lower.endsWith('.jpg') ||
-        lower.endsWith('.jpeg') ||
-        lower.endsWith('.webp');
-
-      let uploadFileName = file.name;
-      let uploadMimeType = file.type || '';
-      let base64Data: string;
-
-      if (isImageFile) {
-        const prepared = await prepareImageForOcrUpload(file, readErrMsg);
-        base64Data = prepared.base64Data;
-        uploadMimeType = prepared.mimeType;
-        uploadFileName = prepared.fileName;
-      } else {
-        base64Data = await readFileAsBase64(file, readErrMsg);
-      }
-
-      const parsed = await importCvFile({
-        fileName: uploadFileName,
-        mimeType: uploadMimeType,
-        base64Data,
-        lang,
-      });
-
-      if (!parsed || (!parsed.fullName && !(parsed.experiences?.length) && !(parsed.skills?.length) && !parsed.summary)) {
-        throw new Error(
-          isFr
-            ? 'Le serveur n’a pas pu extraire de contenu exploitable de ce CV.'
-            : 'The server could not extract usable CV content from this file.'
-        );
-      }
-
       const cleanTitle = file.name.replace(/\.[^.]+$/, '').slice(0, 60);
-      createImportedCvDocument(
-        parsed,
-        isFr ? `Importé — ${cleanTitle}` : `Imported — ${cleanTitle}`,
-        parsed.extractionReport
+      const importLabel = isFr ? `Importé — ${cleanTitle}` : `Imported — ${cleanTitle}`;
+
+      // 1. Parse file reliably client-side first (pdfjs-dist 2-col for PDF, mammoth for DOCX, OLE2 for DOC, TXT)
+      const localParsed = await parseCvFile(file, lang);
+
+      // 2. Scanned image-only PDFs or image files (PNG/JPG/WEBP):
+      //    Try fast server multimodal OCR first (12s timeout), then seamlessly fall back to
+      //    real client-side Tesseract.js OCR inside the browser so images/scans never fail on server 503.
+      if (localParsed.needsOcr) {
+        setImportStatusText(
+          isFr
+            ? 'Document image/scanné détecté — lecture OCR en cours…'
+            : 'Image/scanned document detected — running OCR…'
+        );
+
+        let ocrCv: Partial<CvDocument> | null = null;
+        let ocrReport: CvExtractionReportClient | undefined;
+
+        try {
+          let uploadFileName = file.name;
+          let uploadMimeType = localParsed.mimeType || file.type || '';
+          let base64Data: string;
+
+          if (localParsed.format === 'image') {
+            const prepared = await prepareImageForOcrUpload(file, readErrMsg);
+            base64Data = prepared.base64Data;
+            uploadMimeType = prepared.mimeType;
+            uploadFileName = prepared.fileName;
+          } else {
+            base64Data = await readFileAsBase64(file, readErrMsg);
+          }
+
+          const serverOcr = await withTimeout(
+            importCvFile({
+              fileName: uploadFileName,
+              mimeType: uploadMimeType,
+              base64Data,
+              lang,
+            }),
+            12_000
+          );
+
+          if (
+            serverOcr &&
+            (serverOcr.fullName ||
+              serverOcr.experiences?.length ||
+              serverOcr.skills?.length ||
+              serverOcr.summary ||
+              serverOcr.otherInfo)
+          ) {
+            ocrCv = serverOcr;
+            ocrReport = serverOcr.extractionReport;
+          }
+        } catch {
+          // Server OCR slow, unavailable, or 503 -> run local browser Tesseract.js OCR below
+        }
+
+        if (!ocrCv) {
+          const { runClientImageOcr, runClientScannedPdfOcr } = await import('../utils/clientOcr');
+          let ocrRawText = '';
+
+          if (localParsed.format === 'image') {
+            ocrRawText = await runClientImageOcr(file, lang, (msg) => setImportStatusText(msg));
+          } else {
+            const buf = await file.arrayBuffer();
+            const pdfOcr = await runClientScannedPdfOcr(buf, lang, (msg) =>
+              setImportStatusText(msg)
+            );
+            ocrRawText = pdfOcr.text;
+          }
+
+          if (ocrRawText.replace(/\s+/g, '').length < 25) {
+            throw new Error(
+              isFr
+                ? 'Aucun texte lisible n’a pu être extrait de cette image ou de ce PDF scanné. Utilisez une photo plus nette ou collez le texte de votre CV à droite.'
+                : 'No readable text could be extracted from this image or scanned PDF. Please use a clearer image or paste your CV text on the right.'
+            );
+          }
+
+          const localOcrStructured = parseCvTextToStructure(ocrRawText);
+          const localOcrParseResult = {
+            ...localParsed,
+            rawText: ocrRawText,
+            structuredCv: localOcrStructured,
+            needsOcr: false,
+            extractionSource: 'tesseract_ocr_local' as const,
+            warnings: [
+              isFr
+                ? 'Texte extrait localement via OCR navigateur (Tesseract).'
+                : 'Text extracted locally via browser OCR (Tesseract).',
+            ],
+          };
+
+          ocrCv = localOcrStructured;
+          ocrReport = buildLocalExtractionReport(localOcrParseResult, localOcrStructured);
+        }
+
+        createImportedCvDocument(ocrCv, importLabel, ocrReport);
+        return;
+      }
+
+      // 3. Text extracted cleanly client-side: try fast AI structuring on the extracted text,
+      //    with guaranteed zero-failure fallback to localParsed.structuredCv.
+      setImportStatusText(
+        isFr ? 'Structuration des sections de votre CV…' : 'Structuring your CV sections…'
       );
+
+      let finalCv: Partial<CvDocument> = localParsed.structuredCv;
+      let finalReport: CvExtractionReportClient = buildLocalExtractionReport(
+        localParsed,
+        localParsed.structuredCv
+      );
+
+      try {
+        const textPayload = localParsed.rawText.slice(0, 45_000);
+        const enriched = await withTimeout(
+          importCvFile({
+            fileName: `${cleanTitle || 'cv'}.txt`,
+            mimeType: 'text/plain',
+            base64Data: utf8ToBase64(textPayload),
+            lang,
+          }),
+          AI_ENRICHMENT_TIMEOUT_MS
+        );
+
+        if (enriched) {
+          const merged = mergeParsedCvWithLocalFallback(enriched, localParsed.structuredCv);
+          finalCv = merged;
+          finalReport = enriched.extractionReport
+            ? {
+                ...enriched.extractionReport,
+                fileName: file.name,
+                detectedFormat: localParsed.format,
+                sizeBytes: file.size,
+                extractedChars: localParsed.rawText.length,
+              }
+            : buildLocalExtractionReport(localParsed, merged);
+        }
+      } catch {
+        // Server AI enrichment unavailable or timed out — keep reliable client-side pdfjs/mammoth/OLE2 extraction
+      }
+
+      createImportedCvDocument(finalCv, importLabel, finalReport);
     } catch (err) {
       setImportError(
         err instanceof Error
@@ -503,6 +673,7 @@ export function CvBuilder({
       );
     } finally {
       setUploading(false);
+      setImportStatusText('');
     }
   };
 
@@ -520,16 +691,47 @@ export function CvBuilder({
 
     setUploading(true);
     try {
-      const parsed = await importCvFile({
+      const localStructured = parseCvTextToStructure(trimmed);
+      const localSyntheticResult = {
         fileName: 'cv_colle.txt',
+        format: 'txt' as const,
         mimeType: 'text/plain',
-        base64Data: btoa(unescape(encodeURIComponent(trimmed))),
-        lang,
-      });
+        sizeBytes: new TextEncoder().encode(trimmed).byteLength,
+        rawText: trimmed,
+        structuredCv: localStructured,
+        needsOcr: false,
+        extractionSource: 'txt_local' as const,
+        warnings: [],
+      };
+
+      let finalCv: Partial<CvDocument> = localStructured;
+      let finalReport: CvExtractionReportClient = buildLocalExtractionReport(
+        localSyntheticResult,
+        localStructured
+      );
+
+      try {
+        const enriched = await withTimeout(
+          importCvFile({
+            fileName: 'cv_colle.txt',
+            mimeType: 'text/plain',
+            base64Data: utf8ToBase64(trimmed.slice(0, 45_000)),
+            lang,
+          }),
+          AI_ENRICHMENT_TIMEOUT_MS
+        );
+        if (enriched) {
+          finalCv = mergeParsedCvWithLocalFallback(enriched, localStructured);
+          finalReport = enriched.extractionReport || buildLocalExtractionReport(localSyntheticResult, finalCv);
+        }
+      } catch {
+        // Fallback immediately to local structured CV
+      }
+
       createImportedCvDocument(
-        parsed,
+        finalCv,
         isFr ? `CV importé (${new Date().toISOString().slice(0, 10)})` : `Imported CV (${new Date().toISOString().slice(0, 10)})`,
-        parsed.extractionReport
+        finalReport
       );
       setImportRawText('');
     } catch (err) {
@@ -645,7 +847,10 @@ export function CvBuilder({
               <div className="flex flex-col items-center gap-2 py-2">
                 <Loader2 className="h-8 w-8 animate-spin text-[#287BC7]" />
                 <p className="text-sm font-semibold text-[#06132F]">
-                  {isFr ? 'Extraction de votre CV et mise à jour de votre profil…' : 'Extracting your CV and updating your profile…'}
+                  {importStatusText ||
+                    (isFr
+                      ? 'Extraction de votre CV et mise à jour de votre profil…'
+                      : 'Extracting your CV and updating your profile…')}
                 </p>
               </div>
             ) : (

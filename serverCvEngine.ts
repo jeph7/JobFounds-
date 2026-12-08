@@ -889,41 +889,80 @@ export function parseCvTextDeterministically(rawText: string): ParsedCvPayload {
   let currentSec: SectionKey = 'header';
   const stripAccents = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   for (const line of lines) {
-    const cleanHead = stripAccents(line.replace(/[:\-–—_•*#]/g, '').trim());
-    if (cleanHead.length <= 48) {
-      if (/^(profil( professionnel)?|profile|resume( professionnel)?|summary|synthese|objectif|about me|a propos|professional summary)$/i.test(cleanHead)) {
+    // Strip leading bullets/icons/numbers and trailing colons/punctuation when testing section headings
+    const cleanHead = stripAccents(
+      line
+        .replace(/^[\d.\s•▪▸◆●○■□★☆✓✔➢➤\-–—*#|/\\]+/, '')
+        .replace(/[:\-–—_•*#|]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+    );
+    if (cleanHead.length >= 3 && cleanHead.length <= 56) {
+      if (
+        /^(profil(\s+professionnel)?|profile|resume(\s+professionnel)?|summary|synthese|objectif(\s+professionnel)?|about(\s+me)?|a\s+propos|presentation|professional\s+summary|career\s+objective|introduction)$/i.test(
+          cleanHead
+        )
+      ) {
         currentSec = 'summary';
         continue;
       }
-      if (/^(experiences?( professionnelles?)?|work experience|professional experience|parcours( professionnel)?)$/i.test(cleanHead)) {
+      if (
+        /^(mes\s+)?(experiences?(\s+professionnelles?|\s+de\s+travail|\s+et\s+stages?)?|work\s+experience|professional\s+experience|employment(\s+history)?|parcours(\s+professionnel)?|postes?\s+occupes?|carrieres?|stages?\s+et\s+experiences?)$/i.test(
+          cleanHead
+        )
+      ) {
         currentSec = 'experiences';
         continue;
       }
-      if (/^(formations?|education|etudes|diplomes|parcours academique|academic background)$/i.test(cleanHead)) {
+      if (
+        /^(mes\s+)?(formations?(\s+et\s+diplomes?|\s+academiques?)?|education(\s+and\s+training)?|etudes(\s+superieures?)?|diplomes?(\s+et\s+formations?)?|parcours\s+academique|scolarite|academic\s+background)$/i.test(
+          cleanHead
+        )
+      ) {
         currentSec = 'education';
         continue;
       }
-      if (/^(soft skills|competences personnelles|savoir etre|qualites|interpersonal skills)$/i.test(cleanHead)) {
+      if (
+        /^(soft\s+skills|competences\s+personnelles|savoir[\s-]+etre|qualites(\s+personnelles)?|atouts|interpersonal\s+skills|personal\s+skills)$/i.test(
+          cleanHead
+        )
+      ) {
         currentSec = 'softSkills';
         continue;
       }
-      if (/^(competences?( techniques?| cles?)?|skills|technical skills|core competencies|technologies|outils|expertise)$/i.test(cleanHead)) {
+      if (
+        /^(mes\s+)?(competences?(\s+techniques?|\s+cles?|\s+professionnelles?|\s+informatiques?|\s+et\s+outils?)?|skills(\s+&\s+tools)?|technical\s+skills|core\s+competencies|savoir[\s-]+faire|technologies|outils(\s+informatiques?)?|logiciels?|expertise|aptitudes?|domaines?\s+de\s+competences?)$/i.test(
+          cleanHead
+        )
+      ) {
         currentSec = 'skills';
         continue;
       }
-      if (/^(langues?|languages?)$/i.test(cleanHead)) {
+      if (/^(langues?(\s+parlees?|\s+etrangeres?)?|languages?)$/i.test(cleanHead)) {
         currentSec = 'languages';
         continue;
       }
-      if (/^(certifications?|licences? et certifications?|certificats?|diplomes & certifications)$/i.test(cleanHead)) {
+      if (
+        /^(certifications?|licences?\s+et\s+certifications?|certificats?|attestations?|diplomes?\s*&\s*certifications?|formations?\s+complementaires?)$/i.test(
+          cleanHead
+        )
+      ) {
         currentSec = 'certifications';
         continue;
       }
-      if (/^(projets?|projects?|realisations?|key projects|portfolio)$/i.test(cleanHead)) {
+      if (
+        /^(projets?(\s+cles?|\s+realises?)?|projects?|realisations?|key\s+projects|portfolio)$/i.test(
+          cleanHead
+        )
+      ) {
         currentSec = 'projects';
         continue;
       }
-      if (/^(autres?( informations?)?|other( information)?|centres d'interet|interests|benevolat|volunteering|publications?)$/i.test(cleanHead)) {
+      if (
+        /^(autres?(\s+informations?)?|other(\s+information)?|centres?\s+d['’]interet|loisirs?|interests?|hobbies|benevolat|volunteering|publications?|references?|informations?\s+complementaires?)$/i.test(
+          cleanHead
+        )
+      ) {
         currentSec = 'other';
         continue;
       }
@@ -935,7 +974,7 @@ export function parseCvTextDeterministically(rawText: string): ParsedCvPayload {
     Array.from(
       new Set(
         arr
-          .flatMap((l) => l.replace(/^[•\-*–—]\s*/, '').split(/[,;|·•/]/))
+          .flatMap((l) => l.replace(/^[•\-*–—▪▸]\s*/, '').split(/[,;|·•/]/))
           .map((s) => s.replace(/^[^:]+:\s*/, '').trim())
           .filter((s) => s.length >= 2 && s.length <= 60)
       )
@@ -1018,6 +1057,48 @@ export function parseCvTextDeterministically(rawText: string): ParsedCvPayload {
     }
   }
 
+  // Fallback for creative / 2-column PDFs whose headings didn't match standard titles:
+  // Never discard real extracted text — extract date-anchored entries and preserve body text in summary.
+  let summaryText = sections.summary.join(' ').trim();
+  const parsedSkills = splitTokenList(sections.skills, 35);
+  const parsedSoftSkills = splitTokenList(sections.softSkills, 20);
+  const parsedLanguages = splitTokenList(sections.languages, 12);
+
+  if (
+    experiences.length === 0 &&
+    education.length === 0 &&
+    parsedSkills.length === 0 &&
+    summaryText.length < 15 &&
+    sections.header.length > 2
+  ) {
+    const bodyLines = sections.header.filter(
+      (l) => l !== fullName && l !== headline && !contactNoise.test(l)
+    );
+    // Extract any date-anchored lines as real experience entries
+    const leftover: string[] = [];
+    for (const l of bodyLines) {
+      if (dateRx.test(l)) {
+        const periodMatch = l.match(dateRx);
+        const period = periodMatch ? periodMatch[0] : '';
+        const stripped = period ? l.replace(period, '').replace(/[|()]/g, ' ').trim() : l;
+        const parts = stripped.split(/\s*[—–\-|@]\s*/).filter(Boolean);
+        experiences.push({
+          id: `exp_${experiences.length + 1}`,
+          role: clampStr(parts[0] || stripped, 120),
+          company: clampStr(parts[1] || '', 120),
+          location: clampStr(parts[2] || '', 100),
+          period: clampStr(period, 60),
+          highlights: [],
+        });
+      } else {
+        leftover.push(l);
+      }
+    }
+    if (!summaryText && leftover.length > 0) {
+      summaryText = leftover.join(' — ').trim();
+    }
+  }
+
   return {
     fullName: clampStr(fullName, 120),
     headline: clampStr(headline, 220),
@@ -1025,12 +1106,12 @@ export function parseCvTextDeterministically(rawText: string): ParsedCvPayload {
     phone: clampStr(phoneMatch?.[0]?.trim() || '', 60),
     location: clampStr(location, 160),
     linkedin: clampStr(linkedinMatch?.[0] || '', 240),
-    summary: clampStr(sections.summary.join(' '), 2800),
+    summary: clampStr(summaryText, 2800),
     experiences: experiences.slice(0, 20),
     education: education.slice(0, 12),
-    skills: splitTokenList(sections.skills, 35),
-    softSkills: splitTokenList(sections.softSkills, 20),
-    languages: splitTokenList(sections.languages, 12),
+    skills: parsedSkills,
+    softSkills: parsedSoftSkills,
+    languages: parsedLanguages,
     certifications: certifications.slice(0, 15),
     projects: projects.slice(0, 12),
     otherInfo: clampStr(sections.other.join('\n'), 1800),
