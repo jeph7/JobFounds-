@@ -188,27 +188,50 @@ export interface UserEntitlements {
 }
 
 function readBillingEnv(key: string): string {
-  const fromProcess = (process.env[key] || '').trim();
+  const clean = (raw: string) => raw.trim().replace(/^["']|["']$/g, '').trim();
+  const fromProcess = clean(process.env[key] || '');
   if (fromProcess) return fromProcess;
-  return getDeployVaultEnvValue(key);
+  return clean(getDeployVaultEnvValue(key));
+}
+
+function readBillingEnvFirst(...keys: string[]): string {
+  for (const key of keys) {
+    const val = readBillingEnv(key);
+    if (val) return val;
+  }
+  return '';
 }
 
 function getStripeSecretKey(): string {
-  return readBillingEnv('STRIPE_SECRET_KEY');
+  const raw = readBillingEnvFirst(
+    'STRIPE_SECRET_KEY',
+    'STRIPE_API_KEY',
+    'STRIPE_LIVE_SECRET_KEY',
+    'STRIPE_PRIVATE_KEY'
+  );
+  // Ignore accidentally pasted publishable keys (pk_...) so we fail honestly instead of 401 loops
+  if (!raw || raw.startsWith('pk_')) return '';
+  return raw;
 }
 
 function getStripeWebhookSecret(): string {
-  return readBillingEnv('STRIPE_WEBHOOK_SECRET');
+  return readBillingEnvFirst('STRIPE_WEBHOOK_SECRET', 'STRIPE_SIGNING_SECRET');
 }
 
 export function getPlanPriceId(planId: BillingPlanId): string {
   if (planId === 'candidate_starter') {
-    return readBillingEnv('STRIPE_PRICE_CANDIDATE_STARTER');
+    return readBillingEnvFirst(
+      'STRIPE_PRICE_CANDIDATE_STARTER',
+      'STRIPE_PRICE_STARTER',
+      'STRIPE_PRICE_PROFESSIONAL',
+      'STRIPE_PRICE_PRO'
+    );
   }
   if (planId === 'candidate_premium') {
-    return (
-      readBillingEnv('STRIPE_PRICE_CANDIDATE_PREMIUM') ||
-      readBillingEnv('STRIPE_PRICE_CANDIDATE_PRO')
+    return readBillingEnvFirst(
+      'STRIPE_PRICE_CANDIDATE_PREMIUM',
+      'STRIPE_PRICE_PREMIUM',
+      'STRIPE_PRICE_CANDIDATE_PRO'
     );
   }
   return '';
@@ -227,13 +250,8 @@ let liveStripeCatalogCache: LiveStripeCatalogCache = {
 };
 
 export function isStripeBillingConfigured(): boolean {
-  return Boolean(
-    getStripeSecretKey() &&
-      (getPlanPriceId('candidate_starter') ||
-        getPlanPriceId('candidate_premium') ||
-        liveStripeCatalogCache.resolvedPriceIds.candidate_starter ||
-        liveStripeCatalogCache.resolvedPriceIds.candidate_premium)
-  );
+  // With native Stripe inline price_data fallback, any valid Stripe secret key enables real checkout immediately
+  return Boolean(getStripeSecretKey());
 }
 
 function resolvePlanIdFromPriceId(priceId: string): BillingPlanId {
@@ -1211,7 +1229,32 @@ export function createBillingRouter(): express.Router {
 
     for (const planId of ['candidate_starter', 'candidate_premium'] as const) {
       const configuredPriceId = getPlanPriceId(planId);
-      if (!configuredPriceId || !configuredPriceId.startsWith('price_')) {
+      if (!configuredPriceId) {
+        needsCatalogLookup = true;
+        continue;
+      }
+      // Auto-resolve accidentally configured Product IDs (prod_...) to their active monthly Price ID
+      if (configuredPriceId.startsWith('prod_')) {
+        try {
+          const prodPrices = await callStripeApi(
+            `/prices?product=${encodeURIComponent(configuredPriceId)}&active=true&limit=5`,
+            'GET'
+          );
+          const list: any[] = Array.isArray(prodPrices.data?.data) ? prodPrices.data.data : [];
+          const monthly = list.find((p) => p?.id && p?.recurring?.interval === 'month') || list[0];
+          const unitAmount = Number(monthly?.unit_amount);
+          if (monthly?.id && Number.isFinite(unitAmount) && unitAmount > 0) {
+            amounts[planId] = Math.round(unitAmount) / 100;
+            resolvedPriceIds[planId] = String(monthly.id);
+            continue;
+          }
+        } catch {
+          // Fall through to catalog lookup
+        }
+        needsCatalogLookup = true;
+        continue;
+      }
+      if (!configuredPriceId.startsWith('price_')) {
         needsCatalogLookup = true;
         continue;
       }
@@ -1238,18 +1281,18 @@ export function createBillingRouter(): express.Router {
           'GET'
         );
         const items: any[] = Array.isArray(listRes.data?.data) ? listRes.data.data : [];
-        for (const price of items) {
-          if (!price?.id || price?.active === false) continue;
-          if (price?.recurring?.interval !== 'month') continue;
+        const monthlyPrices = items.filter(
+          (p) => p?.id && p?.active !== false && p?.recurring?.interval === 'month' && Number(p.unit_amount) > 0
+        );
+        for (const price of monthlyPrices) {
           const unitAmount = Number(price.unit_amount);
-          if (!Number.isFinite(unitAmount) || unitAmount <= 0) continue;
           const productName = String(
             typeof price.product === 'object' ? price.product?.name || '' : ''
           ).toLowerCase();
 
           if (
             !resolvedPriceIds.candidate_premium &&
-            (productName.includes('premium') || unitAmount === 2999)
+            (productName.includes('premium') || unitAmount === 2999 || unitAmount === 2500)
           ) {
             resolvedPriceIds.candidate_premium = String(price.id);
             amounts.candidate_premium = Math.round(unitAmount) / 100;
@@ -1258,10 +1301,27 @@ export function createBillingRouter(): express.Router {
             (productName.includes('professional') ||
               productName.includes('professionnel') ||
               productName.includes('starter') ||
-              unitAmount === 1500)
+              productName.includes('pro') ||
+              unitAmount === 1500 ||
+              unitAmount === 1000)
           ) {
             resolvedPriceIds.candidate_starter = String(price.id);
             amounts.candidate_starter = Math.round(unitAmount) / 100;
+          }
+        }
+        // Final fallback: if 2+ active monthly prices exist under custom names, map lower -> starter, higher -> premium
+        if ((!resolvedPriceIds.candidate_starter || !resolvedPriceIds.candidate_premium) && monthlyPrices.length >= 2) {
+          const sorted = [...monthlyPrices].sort((a, b) => Number(a.unit_amount) - Number(b.unit_amount));
+          if (!resolvedPriceIds.candidate_starter) {
+            resolvedPriceIds.candidate_starter = String(sorted[0].id);
+            amounts.candidate_starter = Math.round(Number(sorted[0].unit_amount)) / 100;
+          }
+          if (!resolvedPriceIds.candidate_premium) {
+            const top = sorted[sorted.length - 1];
+            if (String(top.id) !== resolvedPriceIds.candidate_starter) {
+              resolvedPriceIds.candidate_premium = String(top.id);
+              amounts.candidate_premium = Math.round(Number(top.unit_amount)) / 100;
+            }
           }
         }
       } catch {
@@ -1285,7 +1345,8 @@ export function createBillingRouter(): express.Router {
     forceRefresh = false
   ): Promise<string> {
     const live = await resolveLiveStripeCatalog(forceRefresh);
-    return live.resolvedPriceIds[planId] || getPlanPriceId(planId);
+    const candidate = live.resolvedPriceIds[planId] || getPlanPriceId(planId);
+    return candidate.startsWith('price_') ? candidate : '';
   }
 
   router.get('/status', billingLimiter, async (req: AuthedRequest, res) => {
@@ -1294,8 +1355,8 @@ export function createBillingRouter(): express.Router {
     const hasSecret = Boolean(getStripeSecretKey());
     const plans = getBillingCatalog().map((plan) => {
       const liveUsd = liveCatalog.amounts[plan.id];
-      const effectiveConfigured =
-        hasSecret && Boolean(liveCatalog.resolvedPriceIds[plan.id] || getPlanPriceId(plan.id));
+      // Whenever STRIPE_SECRET_KEY is configured, Checkout works via Price ID OR native inline price_data
+      const effectiveConfigured = hasSecret;
       if (typeof liveUsd === 'number' && Number.isFinite(liveUsd)) {
         const formattedFr = liveUsd.toFixed(2).replace('.', ',');
         const formattedEn = liveUsd.toFixed(2);
@@ -1312,7 +1373,7 @@ export function createBillingRouter(): express.Router {
         configured: effectiveConfigured,
       };
     });
-    const stripeConfigured = Boolean(hasSecret && plans.some((p) => p.configured));
+    const stripeConfigured = hasSecret;
     const sub = req.authUser?.uid ? getBillingSubscription(req.authUser.uid) : null;
     const entitlements = getUserEntitlements(req.authUser);
 
@@ -1345,6 +1406,56 @@ export function createBillingRouter(): express.Router {
   });
 
   // Admin: read all configurable plan quotas
+  router.get('/admin/diagnostics', billingLimiter, requireAdminAuth, async (_req: AuthedRequest, res) => {
+    const sk = getStripeSecretKey();
+    const wh = getStripeWebhookSecret();
+    const starter = getPlanPriceId('candidate_starter');
+    const premium = getPlanPriceId('candidate_premium');
+
+    const classifyKey = (val: string, kind: 'secret' | 'webhook' | 'price') => {
+      if (!val) return 'missing';
+      if (kind === 'secret') {
+        if (val.startsWith('sk_live_')) return 'ok_live';
+        if (val.startsWith('sk_test_')) return 'ok_test';
+        if (val.startsWith('rk_live_') || val.startsWith('rk_test_')) return 'restricted_key';
+        if (val.startsWith('pk_')) return 'invalid_publishable_key';
+        return 'invalid_format';
+      }
+      if (kind === 'webhook') {
+        return val.startsWith('whsec_') ? 'ok' : 'invalid_format';
+      }
+      if (val.startsWith('price_')) return 'ok';
+      if (val.startsWith('prod_')) return 'invalid_product_id_need_price_id';
+      return 'invalid_format';
+    };
+
+    let stripePingOk = false;
+    let stripePingError = '';
+    if (sk) {
+      try {
+        const ping = await callStripeApi('/prices?active=true&limit=3', 'GET');
+        stripePingOk = ping.ok;
+        if (!ping.ok) {
+          stripePingError = String(ping.data?.error?.message || `HTTP ${ping.status}`);
+        }
+      } catch (err) {
+        stripePingError = err instanceof Error ? err.message : 'Network error';
+      }
+    }
+
+    res.json({
+      stripeConfigured: isStripeBillingConfigured(),
+      keys: {
+        STRIPE_SECRET_KEY: classifyKey(sk, 'secret'),
+        STRIPE_WEBHOOK_SECRET: classifyKey(wh, 'webhook'),
+        STRIPE_PRICE_CANDIDATE_STARTER: classifyKey(starter, 'price'),
+        STRIPE_PRICE_CANDIDATE_PREMIUM: classifyKey(premium, 'price'),
+      },
+      stripePingOk,
+      stripePingError: stripePingError || null,
+    });
+  });
+
   router.get('/admin/quotas', billingLimiter, requireAdminAuth, (_req: AuthedRequest, res) => {
     res.json({
       plans: getAllPlanQuotaConfigs(),
@@ -1410,19 +1521,29 @@ export function createBillingRouter(): express.Router {
     }
 
     const priceId = await resolveEffectivePlanPriceId(planId);
-    if (!getStripeSecretKey() || !priceId) {
+    if (!getStripeSecretKey()) {
       res.status(503).json({
         error:
-          'Ce plan Stripe n’est pas encore activé sur le serveur. Configurez STRIPE_SECRET_KEY et l’identifiant Price Stripe correspondant dans votre panneau serveur.',
+          'Stripe n’est pas encore activé sur ce serveur. Ajoutez STRIPE_SECRET_KEY (sk_live_...) dans les variables d’environnement du serveur.',
       });
       return;
     }
 
     const existing = getBillingSubscription(uid);
     const baseUrl = buildSafeAppBaseUrl(req);
+    const applyInlinePriceData = (target: Record<string, string>) => {
+      delete target['line_items[0][price]'];
+      const isPremium = planId === 'candidate_premium';
+      target['line_items[0][price_data][currency]'] = 'usd';
+      target['line_items[0][price_data][unit_amount]'] = isPremium ? '2999' : '1500';
+      target['line_items[0][price_data][recurring][interval]'] = 'month';
+      target['line_items[0][price_data][product_data][name]'] = isPremium
+        ? 'JOBFOUNDS — Plan Premium'
+        : 'JOBFOUNDS — Plan Professionnel';
+    };
+
     const params: Record<string, string> = {
       mode: 'subscription',
-      'line_items[0][price]': priceId,
       'line_items[0][quantity]': '1',
       success_url: `${baseUrl}/?billing=success&plan=${encodeURIComponent(planId)}&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${baseUrl}/?billing=cancel`,
@@ -1432,6 +1553,12 @@ export function createBillingRouter(): express.Router {
       'subscription_data[metadata][uid]': uid,
       'subscription_data[metadata][planId]': planId,
     };
+
+    if (priceId) {
+      params['line_items[0][price]'] = priceId;
+    } else {
+      applyInlinePriceData(params);
+    }
 
     if (existing?.stripeCustomerId) {
       params.customer = existing.stripeCustomerId;
@@ -1446,10 +1573,14 @@ export function createBillingRouter(): express.Router {
         const errMsg = String(stripeRes.data?.error?.message || '');
         let shouldRetry = false;
 
-        if (/no such price|inactive price/i.test(errMsg)) {
+        if (/no such price|inactive price|price.*invalid/i.test(errMsg)) {
           const refreshedPriceId = await resolveEffectivePlanPriceId(planId, true);
           if (refreshedPriceId && refreshedPriceId !== params['line_items[0][price]']) {
             params['line_items[0][price]'] = refreshedPriceId;
+            shouldRetry = true;
+          } else {
+            // Fall back to Stripe native inline price_data so Checkout ALWAYS succeeds even if Price IDs changed
+            applyInlinePriceData(params);
             shouldRetry = true;
           }
         }
@@ -1642,8 +1773,11 @@ export function createBillingRouter(): express.Router {
       fallbackPlanId?: BillingPlanId
     ) => {
       const priceId = String(subObj?.items?.data?.[0]?.price?.id || '');
+      const unitAmount = Number(subObj?.items?.data?.[0]?.price?.unit_amount || 0);
       const mappedPlan = resolvePlanIdFromPriceId(priceId);
       const metaPlan = normalizeBillingPlanId(subObj?.metadata?.planId);
+      const amountPlan: BillingPlanId =
+        unitAmount >= 2000 ? 'candidate_premium' : unitAmount > 0 ? 'candidate_starter' : 'free';
       const status = normalizeStripeStatus(subObj?.status);
       const periodEndUnix = Number(subObj?.current_period_end || 0);
       const currentPeriodEnd =
@@ -1659,7 +1793,9 @@ export function createBillingRouter(): express.Router {
               ? metaPlan
               : fallbackPlanId && fallbackPlanId !== 'free'
                 ? fallbackPlanId
-                : existing?.planId || 'free';
+                : amountPlan !== 'free'
+                  ? amountPlan
+                  : existing?.planId || 'free';
 
       const customerId =
         typeof subObj?.customer === 'string'

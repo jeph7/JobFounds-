@@ -239,6 +239,22 @@ export const DEPLOY_ENV_CATALOG: DeployEnvCatalogEntry[] = [
     defaultValue: 'JOBFOUNDS <alerts@jobfounds.com>',
   },
   {
+    key: 'RESEND_WEBHOOK_SECRET',
+    label: 'RESEND_WEBHOOK_SECRET',
+    description: 'Secret Webhook Resend (whsec_...) pour le suivi fiable des livraisons et ouvertures.',
+    category: 'email',
+    required: false,
+    isSecret: true,
+  },
+  {
+    key: 'NEWSLETTER_NOTIFY_EMAIL',
+    label: 'NEWSLETTER_NOTIFY_EMAIL',
+    description: 'Adresse e-mail recevant automatiquement chaque nouvelle inscription newsletter.',
+    category: 'email',
+    required: false,
+    isSecret: false,
+  },
+  {
     key: 'STRIPE_SECRET_KEY',
     label: 'STRIPE_SECRET_KEY',
     description: 'Clé secrète Stripe côté serveur (sk_live_...) pour activer les abonnements payants.',
@@ -854,6 +870,20 @@ function loadDecryptedProductionEnvMap(): { envMap: Record<string, string>; secr
       }
     }
   }
+
+  // Inherit API keys / secrets from the running environment (e.g. AI Studio Secrets) when not overridden in the vault,
+  // while never overwriting Hostinger-specific runtime defaults (APP_URL, NODE_ENV, PORT, WORKER_MODE).
+  const HOST_LOCAL_ONLY_KEYS = new Set(['APP_URL', 'NODE_ENV', 'PORT', 'WORKER_MODE', 'JOBFOUNDS_DATA_DIR']);
+  for (const meta of DEPLOY_ENV_CATALOG) {
+    if (envMap[meta.key] || HOST_LOCAL_ONLY_KEYS.has(meta.key)) continue;
+    const fromEnv = (process.env[meta.key] || '').trim().replace(/^["']|["']$/g, '');
+    if (!fromEnv) continue;
+    envMap[meta.key] = fromEnv;
+    if (meta.isSecret) {
+      secretValues.push(fromEnv);
+    }
+  }
+
   return { envMap, secretValues };
 }
 

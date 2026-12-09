@@ -1017,10 +1017,11 @@ export async function notifyOwnerOfNewsletterSubscriber(params: {
 
   if (explicitRaw) {
     for (const part of explicitRaw.split(/[,;\s]+/)) {
-      const e = part.trim().toLowerCase();
+      const e = part.trim().replace(/^["']|["']$/g, '').toLowerCase();
       if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) recipientSet.add(e);
     }
-  } else {
+  }
+  if (recipientSet.size === 0) {
     try {
       for (const adm of listAdminRoleRecords()) {
         const e = String(adm.email || '').trim().toLowerCase();
