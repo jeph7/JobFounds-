@@ -40,6 +40,7 @@ import {
 import {
   DuplicateApplicationError,
   detectScamRedFlags,
+  sendCandidatePortalActionEmail,
   submitRealApplication,
 } from './serverApplicationEngine.ts';
 import {
@@ -1781,11 +1782,11 @@ export async function runDualEngineCampaignCycle(params: {
   // Build initial state + prepare cover letters and select calm, human-paced auto-apply targets
   // Anti-spam discipline:
   //   - Maximum 1 application per unique company (and 30-day cooldown per company / recipient inbox)
-  //   - Maximum 10 unique companies queued per cycle
+  //   - Queues ALL eligible unique matched companies up to remaining monthly Premium quota (max 100)
   //   - #1 highest-match opportunity executes immediately (with live ATS form inspection + Q&A + submit)
-  //   - Remaining #2..#10 are staggered cleanly every ~2.5–3 minutes via SQLite background queue
-  const MAX_PACED_APPS_PER_CYCLE = 10;
-  const PACED_BASE_INTERVAL_SECONDS = 150; // ~2.5 minutes between applications
+  //   - Remaining #2..#N are staggered cleanly every ~2 minutes via SQLite background queue (runs even if user closes phone)
+  const MAX_PACED_APPS_PER_CYCLE = 100;
+  const PACED_BASE_INTERVAL_SECONDS = 120; // 2 minutes between applications
 
   interface CandidateExecutionState {
     opp: DiscoveredCampaignCandidate;
@@ -1972,7 +1973,7 @@ export async function runDualEngineCampaignCycle(params: {
         failedCount++;
       }
     } else {
-      const jitterSeconds = Math.floor(Math.random() * 35);
+      const jitterSeconds = Math.floor(Math.random() * 15);
       const delaySeconds = i * PACED_BASE_INTERVAL_SECONDS + jitterSeconds;
       const scheduledIso = new Date(Date.now() + delaySeconds * 1000).toISOString();
       const timeLabel = new Date(scheduledIso).toLocaleTimeString('fr-FR', {
@@ -2106,7 +2107,7 @@ export async function runDualEngineCampaignCycle(params: {
       title: `Campagne « ${campaign.name} » : ${totalFound} offre(s) disponible(s)`,
       body: isPremiumAccount
         ? queuedPacedCount > 0
-          ? `${sentCount} traitée(s) immédiatement et ${queuedPacedCount} programmée(s) en envoi progressif (1 toutes les 2-3 min).`
+          ? `${sentCount} traitée(s) immédiatement et ${queuedPacedCount} programmée(s) toutes les 2 min en arrière-plan (continue même si vous fermez votre téléphone).`
           : `${sentCount} candidature(s) envoyée(s) et ${actionRequiredCount} formulaire(s) pré-rempli(s).`
         : canViewCampaignOpportunities
           ? `${totalFound} offre(s) trouvée(s) dans votre campagne. Consultez-les et postulez manuellement (ou passez au Plan Premium pour l’envoi encadré automatique).`
@@ -2625,12 +2626,39 @@ export async function executeSingleCampaignApplication(params: {
     }
   }
 
-  // Step 5: Honest Portal Handoff (CAPTCHA / login / API-key protected ATS form) with ALL screening answers saved
-  const providerLabel = inspectedForm?.providerLabel || 'Portail officiel';
-  const handoffNote =
-    formAnswers.length > 0
-      ? `Formulaire ${providerLabel} analysé — ${formAnswers.length} question(s) pré-remplie(s) depuis votre CV. Ouvrez le portail pour finaliser en 1 clic.`
-      : `CV PDF sur mesure et lettre prêts — finalisation directe requise sur ${providerLabel} (protection anti-robot ou compte candidat).`;
+  // Step 5: Honest Portal Handoff (CAPTCHA / login / account creation required on employer portal)
+  // Automatically email the candidate their tailored PDF CV, direct official link, cover letter & pre-filled answers!
+  const providerLabel = inspectedForm?.providerLabel || 'Portail officiel employeur';
+  const candidateLocation = clampStr(selectedCv?.location || profile?.location || '', 140);
+
+  let handoffEmailSent = false;
+  if (candidateEmail) {
+    const emailOutcome = await sendCandidatePortalActionEmail({
+      toEmail: candidateEmail,
+      candidateName,
+      candidatePhone,
+      candidateLinkedin,
+      candidateLocation,
+      companyName: opp.companyName,
+      roleTitle: opp.roleTitle,
+      location: opp.location,
+      providerLabel,
+      officialUrl: opp.officialUrl,
+      coverLetter: baseCoverLetter,
+      formAnswers: storedFormAnswers.map((qa) => ({ label: qa.label, answer: qa.answer })),
+      cvAttachment: {
+        filename: tailoredPdf.filename,
+        base64Content: tailoredPdf.base64Content,
+      },
+    });
+    handoffEmailSent = emailOutcome.sent;
+  }
+
+  const handoffNote = handoffEmailSent
+    ? `Ce portail (${providerLabel}) demande la création d’un compte candidat : votre CV PDF, le lien direct de l’offre et vos réponses ont été envoyés par e-mail à ${candidateEmail}.`
+    : formAnswers.length > 0
+      ? `Formulaire ${providerLabel} analysé — ${formAnswers.length} question(s) pré-remplie(s) depuis votre CV. Ouvrez le portail pour créer votre compte et finaliser en 1 clic.`
+      : `CV PDF sur mesure et lettre prêts — création de compte ou validation requise sur ${providerLabel}.`;
 
   const updated = updateCampaignOpportunityStatus({
     campaignId: campaign.id,
@@ -2638,10 +2666,41 @@ export async function executeSingleCampaignApplication(params: {
     userId: params.userId,
     status: 'action_required',
     deliveryMethod: inspectedForm?.provider ? `ats_${inspectedForm.provider}` : 'official_portal',
-    tailoredCvNote: `CV PDF (${tailoredPdf.filename}) prêt${formAnswers.length > 0 ? ` · ${formAnswers.length} question(s) employeur pré-remplie(s)` : ''}.`,
+    tailoredCvNote: `CV PDF (${tailoredPdf.filename}) ${handoffEmailSent ? 'envoyé par e-mail avec lien direct' : 'prêt'}${formAnswers.length > 0 ? ` · ${formAnswers.length} question(s) pré-remplie(s)` : ''}.`,
     formAnswers: storedFormAnswers,
     scheduledSendAt: null,
     note: handoffNote,
+  });
+
+  logCampaignActivity({
+    userId: params.userId,
+    campaignId: campaign.id,
+    campaignName: campaign.name,
+    eventType: 'application_status_updated',
+    title: `Compte employeur requis — ${opp.companyName}`,
+    description: handoffEmailSent
+      ? `${opp.roleTitle} · CV PDF + lien direct envoyés par e-mail à ${candidateEmail} pour finalisation rapide.`
+      : `${opp.roleTitle} · Formulaire ${providerLabel} préparé pour finalisation sur le portail officiel.`,
+    metadata: {
+      opportunityId: opp.id,
+      provider: inspectedForm?.provider || 'official_portal',
+      officialUrl: opp.officialUrl,
+      handoffEmailSent,
+      answeredQuestions: formAnswers.length,
+    },
+  });
+
+  createNotification({
+    uid: params.userId,
+    type: 'application_update',
+    title: `Compte employeur requis : ${opp.roleTitle} (${opp.companyName})`,
+    body: handoffEmailSent
+      ? `Nous vous avons envoyé votre CV PDF et le lien direct par e-mail (${candidateEmail}) pour créer votre compte sur ${providerLabel} et soumettre vos infos en 1 fois.`
+      : `Ouvrez l’offre sur ${providerLabel} pour créer votre compte candidat et coller vos infos préparées.`,
+    companyName: opp.companyName,
+    evidenceUrl: opp.officialUrl || undefined,
+    classification: 'confirmed_job',
+    channelStatus: { inApp: true, emailSent: handoffEmailSent, pushReady: true },
   });
 
   return {

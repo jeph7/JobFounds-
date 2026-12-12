@@ -326,10 +326,10 @@ export function CampaignHub({
           canUseAutoCampaign
             ? isFr
               ? queuedNow > 0
-                ? `${sentCount} envoyé(s) · ${queuedNow} programmé(s) en envoi progressif (1 toutes les 2–3 min)`
+                ? `${sentCount} traitée(s) · ${queuedNow} programmée(s) toutes les 2 min en arrière-plan (continue même téléphone fermé)`
                 : `${sentCount} envoyé(s) · ${totalFound} offre(s)`
               : queuedNow > 0
-                ? `${sentCount} sent · ${queuedNow} queued for paced sending (every 2–3 min)`
+                ? `${sentCount} processed · ${queuedNow} scheduled every 2 min in the background (runs even if you close your phone)`
                 : `${sentCount} sent · ${totalFound} offer(s)`
             : isFr
               ? `${totalFound} offre(s) trouvée(s) — ouvrez la campagne pour consulter et postuler manuellement.`

@@ -1720,7 +1720,7 @@ export async function drainDuePacedApplications(options?: {
     return { processed: 0, succeeded: 0, failed: 0 };
   }
   pacedDrainRunning = true;
-  const maxJobs = Math.max(1, Math.min(3, options?.maxJobs ?? 1));
+  const maxJobs = Math.max(1, Math.min(10, options?.maxJobs ?? 1));
   let processed = 0;
   let succeeded = 0;
   let failed = 0;

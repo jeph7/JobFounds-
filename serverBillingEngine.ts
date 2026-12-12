@@ -224,6 +224,7 @@ export function getPlanPriceId(planId: BillingPlanId): string {
   if (planId === 'candidate_starter') {
     return readBillingEnvFirst(
       'STRIPE_PRICE_CANDIDATE_STARTER',
+      'STRIPE_PRICE_CANDIDATE_PROFESSIONAL',
       'STRIPE_PRICE_STARTER',
       'STRIPE_PRICE_PROFESSIONAL',
       'STRIPE_PRICE_PRO'

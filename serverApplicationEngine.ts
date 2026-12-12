@@ -1391,3 +1391,215 @@ export function createEmailOpenPixelHandler() {
     return res.status(200).end(TRANSPARENT_1X1_GIF);
   };
 }
+
+function escapePortalEmailHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export interface CandidatePortalActionEmailParams {
+  toEmail: string;
+  candidateName: string;
+  candidatePhone?: string;
+  candidateLinkedin?: string;
+  candidateLocation?: string;
+  companyName: string;
+  roleTitle: string;
+  location?: string;
+  providerLabel?: string;
+  officialUrl: string;
+  coverLetter: string;
+  formAnswers: Array<{ label: string; answer: string }>;
+  cvAttachment?: {
+    filename: string;
+    base64Content: string;
+  };
+}
+
+/**
+ * Emails the candidate directly when an employer portal requires creating a candidate account,
+ * logging in, or solving an anti-bot CAPTCHA. Attaches the tailored PDF CV, includes the direct
+ * official application link, and provides the cover letter + pre-filled screening answers.
+ */
+export async function sendCandidatePortalActionEmail(
+  params: CandidatePortalActionEmailParams
+): Promise<{ sent: boolean; messageId?: string; reason?: string }> {
+  const toEmail = String(params.toEmail || '').trim().toLowerCase();
+  if (!toEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(toEmail)) {
+    return { sent: false, reason: 'Adresse e-mail candidat invalide ou absente.' };
+  }
+
+  const apiKey = readAppEnv('RESEND_API_KEY');
+  const fromEmail = getResendFromEmail();
+  if (!apiKey || !fromEmail) {
+    return { sent: false, reason: 'Relais e-mail Resend non configuré sur le serveur.' };
+  }
+  if (!isSourceEnabled('resend_email')) {
+    return { sent: false, reason: 'Service e-mail momentanément suspendu par l’administrateur.' };
+  }
+
+  const safeUrl = isSafePublicHttpUrl(params.officialUrl) ? sanitizeHttpUrl(params.officialUrl) : '';
+  const safeCompany = clampStr(params.companyName, 140) || 'Entreprise';
+  const safeRole = clampStr(params.roleTitle, 160) || 'Poste ciblé';
+  const safeProvider = clampStr(params.providerLabel || 'Portail officiel employeur', 80);
+  const safeName = clampStr(params.candidateName, 120) || 'Candidat';
+  const safeCover = clampStr(params.coverLetter, 4500);
+  const answers = (params.formAnswers || []).slice(0, 12);
+
+  const subject = `Action requise : finalisez votre candidature — ${safeRole} (${safeCompany})`;
+
+  const infoLines: Array<{ label: string; value: string }> = [
+    { label: 'Nom complet', value: safeName },
+    { label: 'E-mail', value: toEmail },
+  ];
+  if (params.candidatePhone) infoLines.push({ label: 'Téléphone', value: clampStr(params.candidatePhone, 60) });
+  if (params.candidateLocation) infoLines.push({ label: 'Localisation', value: clampStr(params.candidateLocation, 120) });
+  if (params.candidateLinkedin) infoLines.push({ label: 'LinkedIn', value: clampStr(params.candidateLinkedin, 180) });
+
+  const answersHtml =
+    answers.length > 0
+      ? `<div style="margin:20px 0;padding:16px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;">
+          <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#1D4ED8;margin-bottom:10px;">Réponses préparées pour le formulaire (${answers.length})</div>
+          ${answers
+            .map(
+              (qa) =>
+                `<div style="margin-bottom:10px;padding-bottom:10px;border-bottom:1px solid #E2E8F0;">
+                  <div style="font-size:13px;font-weight:700;color:#0F172A;">${escapePortalEmailHtml(qa.label)}</div>
+                  <div style="font-size:13px;color:#334155;margin-top:4px;white-space:pre-line;">${escapePortalEmailHtml(qa.answer)}</div>
+                </div>`
+            )
+            .join('')}
+        </div>`
+      : '';
+
+  const ctaHtml = safeUrl
+    ? `<div style="margin:22px 0;text-align:center;">
+        <a href="${escapePortalEmailHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#1D4ED8;color:#FFFFFF;text-decoration:none;font-weight:700;font-size:14px;padding:13px 24px;border-radius:10px;">
+          Ouvrir directement l’offre &amp; créer mon compte employeur →
+        </a>
+        <div style="margin-top:8px;font-size:11px;color:#64748B;word-break:break-all;">
+          Lien direct : <a href="${escapePortalEmailHtml(safeUrl)}" style="color:#1D4ED8;">${escapePortalEmailHtml(safeUrl)}</a>
+        </div>
+      </div>`
+    : '';
+
+  const html = `<!doctype html>
+<html lang="fr">
+  <body style="margin:0;padding:24px;background-color:#F4F8FC;font-family:Inter,Segoe UI,Arial,sans-serif;color:#0F172A;">
+    <table width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;margin:0 auto;background:#FFFFFF;border:1px solid #DCE6F2;border-radius:14px;overflow:hidden;">
+      <tr>
+        <td style="background:#0B1220;padding:20px 26px;color:#FFFFFF;">
+          <div style="font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:#93C5FD;font-weight:700;">JOBFOUNDS · Campagne Job-Boost</div>
+          <div style="font-size:19px;font-weight:800;margin-top:6px;">${escapePortalEmailHtml(safeRole)}</div>
+          <div style="font-size:13px;color:#CBD5E1;margin-top:3px;">${escapePortalEmailHtml(safeCompany)}${params.location ? ` · ${escapePortalEmailHtml(params.location)}` : ''}</div>
+        </td>
+      </tr>
+      <tr>
+        <td style="padding:24px 26px;font-size:14px;line-height:1.65;color:#1E293B;">
+          <p style="margin:0 0 12px;">Bonjour <strong>${escapePortalEmailHtml(safeName)}</strong>,</p>
+          <p style="margin:0 0 14px;">
+            Votre campagne JOBFOUNDS a identifié cette offre pertinente chez <strong>${escapePortalEmailHtml(safeCompany)}</strong>.
+            Ce portail (<strong>${escapePortalEmailHtml(safeProvider)}</strong>) demande de <strong>créer un compte candidat</strong> ou de valider une vérification humaine sur le site officiel de l’employeur.
+          </p>
+          <p style="margin:0 0 16px;">
+            Pour vous faire gagner du temps, nous avons joint votre <strong>CV PDF adapté en pièce jointe</strong> et préparé ci-dessous vos informations ainsi que votre lettre prête à coller :
+          </p>
+          ${ctaHtml}
+          <div style="margin:18px 0;padding:14px 16px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:10px;">
+            <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#0F172A;margin-bottom:8px;">Vos informations prêtes à renseigner</div>
+            ${infoLines
+              .map(
+                (item) =>
+                  `<div style="font-size:13px;margin:3px 0;"><strong>${escapePortalEmailHtml(item.label)} :</strong> ${escapePortalEmailHtml(item.value)}</div>`
+              )
+              .join('')}
+            ${
+              params.cvAttachment?.filename
+                ? `<div style="font-size:13px;margin-top:8px;color:#047857;font-weight:600;">Pièce jointe prête à téléverser : ${escapePortalEmailHtml(params.cvAttachment.filename)}</div>`
+                : ''
+            }
+          </div>
+          ${answersHtml}
+          <div style="margin:18px 0;padding:14px 16px;background:#FFFFFF;border:1px solid #E2E8F0;border-radius:10px;">
+            <div style="font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:#0F172A;margin-bottom:8px;">Lettre / Message de candidature prêt à copier</div>
+            <div style="font-size:13px;color:#334155;white-space:pre-line;">${escapePortalEmailHtml(safeCover)}</div>
+          </div>
+          <p style="margin:16px 0 0;font-size:12px;color:#64748B;">
+            Votre campagne continue automatiquement en arrière-plan sur les autres entreprises (1 envoi toutes les 2 minutes), même si vous fermez votre téléphone.
+          </p>
+        </td>
+      </tr>
+    </table>
+  </body>
+</html>`;
+
+  const textParts = [
+    `Bonjour ${safeName},`,
+    '',
+    `Offre identifiée par votre campagne JOBFOUNDS : ${safeRole} chez ${safeCompany}.`,
+    `Ce portail (${safeProvider}) demande de créer un compte candidat ou de valider le formulaire sur le site officiel de l'employeur.`,
+    '',
+    safeUrl ? `Lien direct de l'offre : ${safeUrl}` : '',
+    params.cvAttachment?.filename ? `CV PDF joint à cet e-mail : ${params.cvAttachment.filename}` : '',
+    '',
+    '--- Vos informations ---',
+    ...infoLines.map((i) => `${i.label} : ${i.value}`),
+    ...(answers.length > 0
+      ? ['', '--- Réponses préparées ---', ...answers.map((qa) => `Q: ${qa.label}\nR: ${qa.answer}`)]
+      : []),
+    '',
+    '--- Lettre prête à coller ---',
+    safeCover,
+  ].filter((line) => line !== undefined);
+
+  const payload: Record<string, any> = {
+    from: fromEmail,
+    to: [toEmail],
+    subject,
+    html,
+    text: textParts.join('\n'),
+    tags: [
+      { name: 'source', value: 'jobfounds' },
+      { name: 'channel', value: 'portal_handoff' },
+    ],
+  };
+
+  if (params.cvAttachment?.filename && params.cvAttachment?.base64Content) {
+    payload.attachments = [
+      {
+        filename: params.cvAttachment.filename,
+        content: params.cvAttachment.base64Content,
+      },
+    ];
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const errText = (await res.text().catch(() => '')).slice(0, 220);
+      recordSourceCall('resend_email', false, `portal_handoff HTTP ${res.status}: ${errText}`);
+      return { sent: false, reason: `HTTP ${res.status}` };
+    }
+    const body = (await res.json().catch(() => ({}))) as { id?: string };
+    recordSourceCall('resend_email', true, 'portal_handoff_sent');
+    return { sent: true, messageId: body.id || undefined };
+  } catch (err) {
+    return { sent: false, reason: err instanceof Error ? err.message : 'Erreur réseau Resend' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
