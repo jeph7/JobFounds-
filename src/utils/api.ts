@@ -1806,6 +1806,20 @@ export function subscribeNewsletter(email: string, lang: string, source = 'homep
   }>('POST', '/api/newsletter/subscribe', { email, lang, source });
 }
 
+export interface AdminNewsletterSubscriber {
+  email: string;
+  lang: string;
+  source: string;
+  createdAt: string;
+}
+
+export function fetchAdminNewsletterSubscribers() {
+  return requestJson<{
+    total: number;
+    subscribers: AdminNewsletterSubscriber[];
+  }>('GET', '/api/admin/newsletter/subscribers');
+}
+
 // =============================================================================
 // DUAL-ENGINE INTELLIGENT CAMPAIGNS & EXCLUDED COMPANIES
 // =============================================================================

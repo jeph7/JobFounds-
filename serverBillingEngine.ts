@@ -755,10 +755,10 @@ export function getBillingCatalog(): BillingPlanView[] {
   }
   if (starter.allowAutoApply && starter.monthlyAutoApplications !== 0) {
     starterFeaturesFr.push(
-      `Envoi automatique encadré : ${formatQuotaCount(starter.monthlyAutoApplications, 'fr')} / mois`
+      `Envoi encadré (canaux directs vérifiés) & préparation de formulaires : ${formatQuotaCount(starter.monthlyAutoApplications, 'fr')} / mois`
     );
     starterFeaturesEn.push(
-      `Controlled automatic applications: ${formatQuotaCount(starter.monthlyAutoApplications, 'en')} / month`
+      `Controlled dispatch (verified direct channels) & form prep: ${formatQuotaCount(starter.monthlyAutoApplications, 'en')} / month`
     );
   }
   starterFeaturesFr.push('Notifications en direct sur l’avancement de vos candidatures');
@@ -779,8 +779,12 @@ export function getBillingCatalog(): BillingPlanView[] {
     );
   }
   if (!starter.allowAutoApply || starter.monthlyAutoApplications === 0) {
-    starterLimitationsFr.push('Envoi automatique des campagnes réservé au Plan Premium');
-    starterLimitationsEn.push('Automatic campaign sending reserved for Premium');
+    starterLimitationsFr.push(
+      'Envoi encadré & préparation automatique des formulaires réservés au Plan Premium'
+    );
+    starterLimitationsEn.push(
+      'Controlled dispatch & automated form preparation reserved for Premium'
+    );
   }
 
   const premiumFeaturesFr: string[] = [
@@ -794,10 +798,10 @@ export function getBillingCatalog(): BillingPlanView[] {
 
   if (premium.allowAutoApply && premium.monthlyAutoApplications !== 0) {
     premiumFeaturesFr.push(
-      `Envoi automatique des candidatures avec contrôle anti-doublon : ${formatQuotaCount(premium.monthlyAutoApplications, 'fr')} / mois`
+      `Envoi encadré sur canaux directs vérifiés + préparation automatique des réponses aux formulaires employeurs : ${formatQuotaCount(premium.monthlyAutoApplications, 'fr')} / mois`
     );
     premiumFeaturesEn.push(
-      `Controlled automatic applications with deduplication: ${formatQuotaCount(premium.monthlyAutoApplications, 'en')} / month`
+      `Controlled dispatch on verified direct channels + automated employer form preparation: ${formatQuotaCount(premium.monthlyAutoApplications, 'en')} / month`
     );
   }
   premiumFeaturesFr.push(
@@ -864,9 +868,9 @@ export function getBillingCatalog(): BillingPlanView[] {
       nameEn: 'Candidate Premium',
       recommended: true,
       descriptionFr:
-        'Accès complet JOBFOUNDS : campagnes avec envoi automatique encadré, suivi Envoyés/Ouverts, CV Pro + ATS, lettres ciblées et simulations d’entretien étendues.',
+        'Accès complet JOBFOUNDS : envoi encadré sur canaux directs vérifiés, préparation automatique des formulaires employeurs, CV Pro + ATS, lettres ciblées et simulations d’entretien.',
       descriptionEn:
-        'Full JOBFOUNDS access: controlled automatic campaign sending, Sent/Opened metrics, Pro CV + ATS optimization, tailored cover letters, and expanded interview coaching.',
+        'Full JOBFOUNDS access: controlled dispatch on verified direct channels, automated employer form preparation, Pro CV + ATS optimization, tailored cover letters, and interview coaching.',
       featuresFr: premiumFeaturesFr,
       featuresEn: premiumFeaturesEn,
     },

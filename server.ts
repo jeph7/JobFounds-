@@ -51,6 +51,7 @@ import { fetchAggregatedLiveJobFeeds } from './serverJobFeeds.ts';
 import {
   closeEngineDb,
   enqueueBackgroundJob,
+  ensureDailyEngineDbBackup,
   getAccountModerationStatus,
   getAdminRoleByEmail,
   getAutoApplySettings,
@@ -251,13 +252,33 @@ export function createJobfoundsExpressApp(options: {
   seedStarterTargets?: boolean;
 } = {}): express.Express {
   const app = express();
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
 
-  // Production HTTPS & security headers (Hostinger reverse proxy safe)
+  // Production HTTPS & security headers (Hostinger reverse proxy + AI Studio preview safe)
+  const CSP_POLICY = [
+    "default-src 'self'",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.gstatic.com https://accounts.google.com https://js.stripe.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    "connect-src 'self' wss: ws: https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://api.stripe.com https://*.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com",
+    "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://js.stripe.com https://checkout.stripe.com https://billing.stripe.com",
+    "worker-src 'self' blob:",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "frame-ancestors 'self' https://aistudio.google.com https://*.google.com https://*.googleusercontent.com",
+  ].join('; ');
+
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), geolocation=(self), microphone=(self)');
+    res.setHeader('Content-Security-Policy', CSP_POLICY);
+    const reqHost = String(req.headers.host || '').toLowerCase();
+    if (reqHost === 'jobfounds.com' || reqHost === 'www.jobfounds.com') {
+      res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+    }
     if (process.env.NODE_ENV === 'production' && (req.secure || req.headers['x-forwarded-proto'] === 'https')) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
@@ -317,6 +338,7 @@ export function createJobfoundsExpressApp(options: {
 
   // Initialize persistent SQLite intelligence engine & autonomous background worker
   getEngineDb();
+  ensureDailyEngineDbBackup(7);
 
   // Idempotently seed the verified 66+ global ATS company catalog (covers all 16 sectors & global regions)
   // so fresh or existing deployments immediately have real verified companies & ATS scans queued.

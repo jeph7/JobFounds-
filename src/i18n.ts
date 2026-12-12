@@ -7,12 +7,8 @@ import {
 } from './types';
 
 export const SUPPORTED_LANGUAGES: Array<{ code: Lang; label: string; native: string }> = [
-  { code: 'en', label: 'EN', native: 'English' },
   { code: 'fr', label: 'FR', native: 'Français' },
-  { code: 'es', label: 'ES', native: 'Español' },
-  { code: 'de', label: 'DE', native: 'Deutsch' },
-  { code: 'pt', label: 'PT', native: 'Português' },
-  { code: 'ar', label: 'AR', native: 'العربية' },
+  { code: 'en', label: 'EN', native: 'English' },
 ];
 
 export function isRtlLang(lang: Lang): boolean {

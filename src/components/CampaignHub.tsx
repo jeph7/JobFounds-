@@ -604,8 +604,8 @@ export function CampaignHub({
 
           <p className="text-sm text-slate-600 max-w-sm mx-auto">
             {isFr
-              ? 'Passez à Premium pour envoyer automatiquement vos candidatures.'
-              : 'Upgrade to Premium to send your applications automatically.'}
+              ? 'Passez à Premium pour activer l’envoi encadré sur canaux directs et la préparation automatique de vos formulaires.'
+              : 'Upgrade to Premium to unlock controlled sending on direct channels and automated form preparation.'}
           </p>
 
           <div className="pt-2">
@@ -676,11 +676,11 @@ export function CampaignHub({
               </p>
               <p className="text-[11px] text-slate-600">
                 {isFr
-                  ? `JOBFOUNDS prend le temps d’inspecter chaque formulaire employeur, de répondre aux questions et d’envoyer 1 candidature toutes les 2 à 3 minutes (max 1 par entreprise).${
-                      nextScheduledSendAt ? ` Prochain envoi vers ${formatDateTime(nextScheduledSendAt, true)}.` : ''
+                  ? `JOBFOUNDS inspecte chaque offre, prépare vos réponses au formulaire, transmet 1 candidature toutes les 2 à 3 minutes sur les canaux directs vérifiés (max 1 par entreprise) et prépare en 1 clic les portails protégés par compte ou CAPTCHA.${
+                      nextScheduledSendAt ? ` Prochain traitement vers ${formatDateTime(nextScheduledSendAt, true)}.` : ''
                     }`
-                  : `JOBFOUNDS inspects each employer form, answers screening questions, and sends 1 application every 2–3 minutes (max 1 per company).${
-                      nextScheduledSendAt ? ` Next send around ${formatDateTime(nextScheduledSendAt, false)}.` : ''
+                  : `JOBFOUNDS inspects each offer, prepares your form answers, sends 1 application every 2–3 minutes on verified direct channels (max 1 per company), and stages login/CAPTCHA-protected portals for 1-click submission.${
+                      nextScheduledSendAt ? ` Next step around ${formatDateTime(nextScheduledSendAt, false)}.` : ''
                     }`}
               </p>
             </div>

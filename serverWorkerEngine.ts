@@ -14,6 +14,7 @@ import {
   countQueuedBackgroundJobs,
   createNotification,
   enqueueBackgroundJob,
+  ensureDailyEngineDbBackup,
   failBackgroundJob,
   getAppMeta,
   getAuthUserByUid,
@@ -1498,6 +1499,8 @@ export async function runCronBatch(options?: {
   const startedAt = new Date(startedMs).toISOString();
   const mode = getWorkerMode();
   const rssMbNow = () => Math.round(process.memoryUsage().rss / (1024 * 1024));
+
+  ensureDailyEngineDbBackup(7);
 
   if (workerBusy) {
     return {

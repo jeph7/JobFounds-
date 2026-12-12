@@ -244,8 +244,8 @@ export function SmartMatching({
       setAutoSettings(res.settings);
       onNotify?.(
         lang === 'fr'
-          ? 'Préférences de candidatures automatiques enregistrées.'
-          : 'Automatic application preferences saved.'
+          ? 'Préférences d’envoi encadré enregistrées.'
+          : 'Controlled dispatch preferences saved.'
       );
     } catch (err) {
       setAutoError(err instanceof Error ? err.message : 'Impossible d’enregistrer les préférences.');
@@ -266,8 +266,8 @@ export function SmartMatching({
     if (!autoDraftConsent) {
       setAutoError(
         lang === 'fr'
-          ? 'Veuillez cocher votre autorisation explicite avant de lancer la recherche automatique.'
-          : 'Please grant explicit consent before running automatic applications.'
+          ? 'Veuillez cocher votre autorisation explicite avant de lancer l’envoi encadré.'
+          : 'Please grant explicit consent before running controlled dispatch.'
       );
       return;
     }
@@ -658,8 +658,8 @@ export function SmartMatching({
               <SlidersHorizontal className="w-4 h-4 text-jf-blue" />
               <h2 className="text-base font-semibold text-jf-navy">
                 {lang === 'fr'
-                  ? 'Recherche automatique & candidatures automatiques (Plan Premium)'
-                  : 'Automatic Job Search & Applications (Premium Plan)'}
+                  ? 'Recherche intelligente & envoi encadré (Plan Premium)'
+                  : 'Smart Search & Controlled Dispatch (Premium Plan)'}
               </h2>
               {autoSettings?.enabled && canUseAutoApply && (
                 <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
@@ -669,8 +669,8 @@ export function SmartMatching({
             </div>
             <p className="text-xs text-slate-600">
               {lang === 'fr'
-                ? 'Analyse toutes les offres réellement actives (employeurs directs JOBFOUNDS, ATS intégrés et sources publiques — sans limite artificielle), applique les 9 critères de compatibilité, bloque les doublons et transmet uniquement avec preuve d’envoi réelle.'
-                : 'Scans all live active offers (JOBFOUNDS direct employers, ATS boards, and public feeds — no arbitrary cap), enforces 9-criteria matching, prevents duplicates, and transmits only with real delivery proof.'}
+                ? 'Analyse les offres actives, applique les 9 critères de compatibilité, bloque les doublons, transmet sur les canaux directs vérifiés avec preuve d’envoi et prépare vos réponses pour les portails externes protégés (CAPTCHA ou compte requis).'
+                : 'Scans live active offers, enforces 9-criteria matching, prevents duplicates, sends over verified direct channels with delivery proof, and prepares your form answers for protected external portals (CAPTCHA or login required).'}
             </p>
           </div>
           {!canUseAutoApply && onUpgradePlan && (
@@ -694,8 +694,8 @@ export function SmartMatching({
             <Lock className="w-4 h-4 text-amber-600 shrink-0" />
             <span>
               {lang === 'fr'
-                ? 'Votre plan actuel ne donne pas accès aux candidatures automatiques ni au matching avancé. Ce contrôle est appliqué côté serveur. Passez au Plan Premium (29,99 $/mois) pour activer l’automatisation complète.'
-                : 'Your current plan does not include automatic applications or advanced matching (enforced server-side). Upgrade to Premium ($29.99/mo) to enable full automation.'}
+                ? 'Votre plan actuel ne donne pas accès à l’envoi encadré ni au matching avancé. Ce contrôle est appliqué côté serveur. Passez au Plan Premium (29,99 $/mois) pour activer l’envoi sur canaux directs et la préparation des formulaires.'
+                : 'Your current plan does not include controlled dispatch or advanced matching (enforced server-side). Upgrade to Premium ($29.99/mo) to enable direct-channel sending and automated form preparation.'}
             </span>
           </div>
         ) : (
@@ -713,7 +713,7 @@ export function SmartMatching({
                     {lang === 'fr' ? 'Autorisation explicite : ' : 'Explicit consent: '}
                   </strong>
                   {lang === 'fr'
-                    ? 'J’autorise JOBFOUNDS à rechercher les offres correspondant à mon profil et à transmettre mes candidatures.'
+                    ? 'J’autorise JOBFOUNDS à rechercher les offres compatibles avec mon profil, à transmettre mes candidatures sur les canaux directs vérifiés (sans doublon ni invention) et à préparer en attente de validation les portails externes protégés.'
                     : 'I authorize JOBFOUNDS to search all compatible live offers and transmit my applications on accessible direct channels (without fabricating skills or sending duplicates). External employer portals remain honestly queued as Awaiting Authorization.'}
                 </span>
               </label>
@@ -817,8 +817,8 @@ export function SmartMatching({
                     )}
                     <span>
                       {lang === 'fr'
-                        ? 'Lancer la recherche automatique maintenant'
-                        : 'Run Auto-Apply Now'}
+                        ? 'Lancer l’envoi encadré maintenant'
+                        : 'Run Controlled Dispatch Now'}
                     </span>
                   </button>
                 </div>
@@ -835,8 +835,8 @@ export function SmartMatching({
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-jf-navy">
                   {lang === 'fr'
-                    ? 'Historique des exécutions automatiques'
-                    : 'Recent Auto-Apply Runs'}
+                    ? 'Historique des envois encadrés'
+                    : 'Recent Controlled Dispatch Runs'}
                 </div>
                 <div className="overflow-x-auto border border-jf-border rounded-lg">
                   <table className="w-full text-left text-xs border-collapse">

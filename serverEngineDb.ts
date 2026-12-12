@@ -3386,6 +3386,22 @@ export function createEngineDbBackup(reason = 'scheduled', keepLatest = 7): Engi
   };
 }
 
+export function ensureDailyEngineDbBackup(keepLatest = 7): EngineDbBackupInfo | null {
+  try {
+    const existing = listEngineDbBackups();
+    const newest = existing[0];
+    if (newest) {
+      const ageMs = Date.now() - Date.parse(newest.createdAt);
+      if (Number.isFinite(ageMs) && ageMs < 24 * 60 * 60_000) {
+        return null;
+      }
+    }
+    return createEngineDbBackup('daily_auto', keepLatest);
+  } catch {
+    return null;
+  }
+}
+
 // =============================================================================
 // AUTHENTICATION ACCOUNTS & 5-DIGIT EMAIL VERIFICATION CODE STORAGE
 // =============================================================================

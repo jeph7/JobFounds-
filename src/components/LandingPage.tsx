@@ -90,10 +90,10 @@ const FALLBACK_CONFIGURED_PLANS: BillingPlanItem[] = [
       'Active hiring company watchlist & alerts',
     ],
     limitationsFr: [
-      'Sans modèles de CV Pro, optimisation ATS avancée ni Auto-Apply',
+      'Sans modèles de CV Pro, optimisation ATS avancée ni envoi encadré',
     ],
     limitationsEn: [
-      'Excludes Pro CV templates, advanced ATS optimization, and Auto-Apply',
+      'Excludes Pro CV templates, advanced ATS optimization, and controlled dispatch',
     ],
     recommended: false,
     configured: true,
@@ -106,21 +106,21 @@ const FALLBACK_CONFIGURED_PLANS: BillingPlanItem[] = [
     priceMonthlyUsd: 29.99,
     priceLabelFr: '29,99 $ / mois',
     priceLabelEn: '$29.99 / month',
-    descriptionFr: 'Toute la puissance JOBFOUNDS : Job-Boost, CV Boost Pro, Entretien et Auto-Apply encadré.',
-    descriptionEn: 'Full JOBFOUNDS suite: Job-Boost, Pro CV Boost + ATS, Interview Coach, and controlled Auto-Apply.',
+    descriptionFr: 'Toute la puissance JOBFOUNDS : Job-Boost, CV Boost Pro, Entretien et envoi encadré avec préparation de formulaires.',
+    descriptionEn: 'Full JOBFOUNDS suite: Job-Boost, Pro CV Boost + ATS, Interview Coach, and controlled application dispatch.',
     featuresFr: [
       'Tout ce qui est inclus dans le Plan Professionnel',
       'Modèles de CV professionnels & optimisation ATS avancée',
       'Lettres de motivation ciblées et adaptation par offre',
       'Job-Boost complet : campagnes guidées & recherche étendue',
-      'Auto-Apply intelligent avec contrôle strict et quota mensuel',
+      'Envoi encadré + préparation automatique des réponses aux formulaires employeurs',
     ],
     featuresEn: [
       'Everything included in the Professional Plan',
       'Pro CV templates & advanced ATS optimization',
       'Tailored cover letters and role-specific CV alignment',
       'Full Job-Boost: guided campaigns & extended search',
-      'Controlled Auto-Apply with deduplication & monthly quota',
+      'Controlled dispatch & automated employer form response preparation',
     ],
     recommended: true,
     configured: true,
@@ -593,17 +593,21 @@ export function LandingPage({
         },
         {
           q: 'Comment fonctionne la tarification et puis-je résilier à tout moment ?',
-          a: 'Vous pouvez commencer gratuitement (consultation des offres, CV standard et quota mensuel de candidatures manuelles) et la publication d’offres est gratuite pour les employeurs. Pour aller plus loin, deux formules mensuelles sans engagement sont disponibles : Professionnel à 15,00 $/mois et Premium à 29,99 $/mois, sécurisées par Stripe et résiliables en 1 clic.',
+          a: 'Vous pouvez commencer gratuitement (consultation des offres, CV standard et quota mensuel de candidatures manuelles). Pour aller plus loin, deux formules mensuelles sans engagement sont disponibles : Professionnel à 15,00 $/mois et Premium à 29,99 $/mois, sécurisées par Stripe et résiliables en 1 clic.',
+        },
+        {
+          q: 'Comment fonctionne l’envoi encadré sur les portails employeurs ?',
+          a: 'JOBFOUNDS transmet automatiquement vos candidatures sur les canaux directs vérifiés (e-mails de recrutement et ATS compatibles) avec contrôle anti-doublon. Sur les portails externes protégés par compte obligatoire ou CAPTCHA (Workday, Greenhouse, Lever, LinkedIn, Indeed, etc.), JOBFOUNDS prépare automatiquement votre dossier, votre lettre et vos réponses au formulaire afin que vous puissiez valider et soumettre en un clic.',
         },
         {
           q: 'Puis-je suivre mes candidatures et les réponses des recruteurs au même endroit ?',
-          a: 'Oui. Votre tableau de suivi centralise chaque candidature envoyée, les dates de relance, les échanges directs avec les employeurs inscrits ainsi que vos notes d’entretien.',
+          a: 'Oui. Votre tableau de suivi centralise chaque candidature envoyée, les dates de relance, les échanges par e-mail liés à vos dossiers ainsi que vos notes d’entretien.',
         },
       ]
     : [
         {
           q: 'Are job openings on JOBFOUNDS real and verifiable?',
-          a: 'Yes. Every opening shown comes directly from live international job feeds queried in real time or from registered employers on JOBFOUNDS. We always display the company, source, and official listing link — zero fabricated roles.',
+          a: 'Yes. Every opening shown comes directly from live international job feeds queried in real time or verified company career pages. We always display the company, source, and official listing link — zero fabricated roles.',
         },
         {
           q: 'Do the optimization tools fabricate skills or experience on my resume?',
@@ -611,11 +615,15 @@ export function LandingPage({
         },
         {
           q: 'How does pricing work and can I cancel anytime?',
-          a: 'You can start for free (live job browsing, standard CV editing, and a monthly manual application quota) and employer job posting is free. Two no-lock-in monthly plans are available: Candidate Professional at $15.00/month and Candidate Premium at $29.99/month, processed by Stripe and cancelable in 1 click.',
+          a: 'You can start for free (live job browsing, standard CV editing, and a monthly manual application quota). Two no-lock-in monthly plans are available: Candidate Professional at $15.00/month and Candidate Premium at $29.99/month, processed by Stripe and cancelable in 1 click.',
+        },
+        {
+          q: 'How does controlled sending work on external employer portals?',
+          a: 'JOBFOUNDS automatically sends applications over verified direct channels (recruiting emails and compatible ATS endpoints) with deduplication. On external portals protected by mandatory logins or CAPTCHAs (Workday, Greenhouse, Lever, LinkedIn, Indeed, etc.), JOBFOUNDS prepares your tailored materials and form answers so you can review and submit in one click.',
         },
         {
           q: 'Can I track applications and recruiter responses in one workspace?',
-          a: 'Yes. Your tracker centralizes every application, follow-up reminder, direct employer conversation, and interview note in one organized timeline.',
+          a: 'Yes. Your tracker centralizes every application, follow-up reminder, related email updates, and interview note in one organized timeline.',
         },
       ];
 
@@ -663,16 +671,16 @@ export function LandingPage({
       title: isFr ? 'Conditions générales d’utilisation (CGU)' : 'Terms of Use',
       paragraphs: isFr
         ? [
-            '1. Objet : JOBFOUNDS met à disposition un espace permettant de consulter des offres d’emploi, préparer des dossiers de candidature, suivre ses démarches et, pour les employeurs, publier des postes ouverts.',
-            '2. Responsabilité de l’utilisateur : chaque candidat et chaque employeur garantit l’exactitude, la sincérité et la légalité des informations publiées ou transmises (CV, lettres, offres d’emploi, coordonnées).',
+            '1. Objet : JOBFOUNDS met à disposition un espace permettant de consulter des offres d’emploi vérifiées, préparer des dossiers de candidature (CV, lettres, entretiens) et suivre ses démarches.',
+            '2. Responsabilité de l’utilisateur : chaque candidat garantit l’exactitude, la sincérité et la légalité des informations publiées ou transmises (CV, lettres, coordonnées).',
             '3. Offres tierces & abonnements : les annonces externes renvoient vers les sites officiels des employeurs, qui restent seuls responsables de leur contenu et de leur recrutement. Les formules payantes éventuelles sont sans engagement et résiliables à tout moment depuis le portail de facturation.',
-            '4. Absence de garantie d’embauche : JOBFOUNDS est un outil d’accompagnement et de mise en relation ; il ne garantit ni réponse, ni entretien, ni signature de contrat de travail.',
+            '4. Absence de garantie d’embauche : JOBFOUNDS est un outil d’accompagnement carrière ; il ne garantit ni réponse, ni entretien, ni signature de contrat de travail.',
           ]
         : [
-            '1. Scope: JOBFOUNDS provides a workspace to browse job openings, prepare application materials, track submissions, and allow employers to publish open roles.',
-            '2. User Responsibility: Candidates and employers are solely responsible for the accuracy, honesty, and legality of all information they publish or submit (CVs, cover letters, job listings, and contact details).',
+            '1. Scope: JOBFOUNDS provides a workspace to browse verified job openings, prepare application materials (CV, cover letters, interviews), and track submissions.',
+            '2. User Responsibility: Candidates are solely responsible for the accuracy, honesty, and legality of all information they prepare or submit (CVs, cover letters, and contact details).',
             '3. Third-Party Listings & Subscriptions: External job postings link to official employer sites, which remain solely responsible for hiring terms. Optional paid plans carry no lock-in and can be canceled anytime via the billing portal.',
-            '4. No Employment Guarantee: JOBFOUNDS is a career and recruitment workspace; it never guarantees replies, interviews, or job offers.',
+            '4. No Employment Guarantee: JOBFOUNDS is a career workspace; it never guarantees replies, interviews, or job offers.',
           ],
       actionLabel: isFr ? 'Gérer mon compte' : 'Manage Account',
       onAction: () => {
@@ -686,13 +694,13 @@ export function LandingPage({
         : 'Terms of Sale & Cancellation Policy',
       paragraphs: isFr
         ? [
-            '1. Formules candidats & tarifs : JOBFOUNDS propose un accès Gratuit (Candidate Standard) avec quota mensuel limité ainsi que deux abonnements mensuels sans engagement : Plan Professionnel à 15,00 $ USD / mois et Plan Premium à 29,99 $ USD / mois. L’accès employeur / recruteur pour publier des offres directes est gratuit.',
+            '1. Formules candidats & tarifs : JOBFOUNDS propose un accès Gratuit (Candidate Standard) avec quota mensuel limité ainsi que deux abonnements mensuels sans engagement : Plan Professionnel à 15,00 $ USD / mois et Plan Premium à 29,99 $ USD / mois.',
             '2. Paiement sécurisé & renouvellement : les paiements sont traités exclusivement par Stripe Checkout (carte bancaire). L’abonnement est activé uniquement après confirmation réelle du paiement par Stripe et se renouvelle automatiquement chaque mois à date anniversaire.',
             '3. Changement de formule & résiliation : vous pouvez passer du Plan Professionnel au Plan Premium (ou inversement) avec prorata automatique Stripe, ou résilier à tout moment en un clic depuis « Mon compte → Abonnement → Gérer sur Stripe ». La résiliation prend effet à la fin de la période mensuelle déjà réglée.',
             '4. Remboursements & assistance : en cas d’erreur de facturation ou de prélèvement en double, contactez contact@jobfounds.com sous 14 jours avec votre reçu Stripe. Les accès numériques déjà consommés sur la période en cours ne sont pas remboursés au prorata sauf obligation légale applicable.',
           ]
         : [
-            '1. Candidate Plans & Pricing: JOBFOUNDS offers a Free tier (Candidate Standard) with a monthly quota plus two monthly no-lock-in candidate subscriptions: Candidate Professional at $15.00 USD / month and Candidate Premium at $29.99 USD / month. Employer job posting remains free.',
+            '1. Candidate Plans & Pricing: JOBFOUNDS offers a Free tier (Candidate Standard) with a monthly quota plus two monthly no-lock-in candidate subscriptions: Candidate Professional at $15.00 USD / month and Candidate Premium at $29.99 USD / month.',
             '2. Secure Payment & Renewal: Payments are processed exclusively by Stripe Checkout. Subscriptions activate only upon confirmed Stripe payment and renew monthly automatically.',
             '3. Plan Switching & Cancellation: You may upgrade or downgrade between Professional and Premium with automatic Stripe proration, or cancel anytime from Account → Subscription → Manage on Stripe. Access remains active until the end of the paid billing cycle.',
             '4. Refunds & Support: For billing errors or duplicate charges, contact contact@jobfounds.com within 14 days with your Stripe receipt. Consumed digital subscription periods are non-refundable unless required by local law.',
@@ -1421,8 +1429,8 @@ export function LandingPage({
             </h2>
             <p className="text-[15.5px] text-[#4A5568] max-w-xl mx-auto mt-3.5 mb-12 leading-relaxed">
               {isFr
-                ? 'Commencez gratuitement, puis évoluez selon votre rythme. La publication d’offres reste gratuite pour les entreprises.'
-                : 'Start for free and upgrade when you need more volume or automation. Employer job posting remains free.'}
+                ? 'Commencez gratuitement, puis évoluez selon votre rythme. Sans engagement, résiliable en 1 clic.'
+                : 'Start for free and upgrade at your own pace. No lock-in, cancel in 1 click.'}
             </p>
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-stretch text-left">
@@ -1739,33 +1747,12 @@ export function LandingPage({
               </p>
               <div className="flex items-center gap-2.5 pt-1">
                 <a
-                  href="https://www.linkedin.com"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label="LinkedIn JOBFOUNDS"
-                  className="w-9 h-9 rounded-full bg-white/[0.08] border border-white/15 hover:bg-white/15 text-white flex items-center justify-center transition-colors"
-                >
-                  <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M19 3a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14m-.5 15.5v-5.3a3.26 3.26 0 0 0-3.26-3.26c-.85 0-1.84.52-2.28 1.3v-1.11h-2.79v8.37h2.79v-4.93c0-.77.62-1.4 1.39-1.4a1.4 1.4 0 0 1 1.4 1.4v4.93h2.75M6.88 8.56a1.68 1.68 0 0 0 1.68-1.68c0-.93-.75-1.69-1.68-1.69a1.69 1.69 0 0 0-1.69 1.69c0 .93.76 1.68 1.69 1.68m1.39 9.94v-8.37H5.5v8.37h2.77Z" />
-                  </svg>
-                </a>
-                <a
-                  href="https://x.com"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label="X JOBFOUNDS"
-                  className="w-9 h-9 rounded-full bg-white/[0.08] border border-white/15 hover:bg-white/15 text-white flex items-center justify-center transition-colors"
-                >
-                  <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
-                  </svg>
-                </a>
-                <a
                   href="mailto:contact@jobfounds.com"
                   aria-label="Email JOBFOUNDS"
-                  className="w-9 h-9 rounded-full bg-white/[0.08] border border-white/15 hover:bg-white/15 text-white flex items-center justify-center transition-colors"
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-white/[0.08] border border-white/15 hover:bg-white/15 text-white text-xs font-medium transition-colors"
                 >
-                  <Mail className="w-4 h-4" />
+                  <Mail className="w-3.5 h-3.5" />
+                  contact@jobfounds.com
                 </a>
               </div>
             </div>

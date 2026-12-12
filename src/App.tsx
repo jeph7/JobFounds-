@@ -1845,7 +1845,7 @@ export default function App() {
                   onClick={() => setActiveTab('account')}
                   className="px-3 py-1.5 rounded-lg bg-jf-ice border border-jf-border text-xs font-medium text-jf-navy hover:border-jf-blue transition-colors cursor-pointer tabular-nums"
                 >
-                  {lang === 'fr' ? 'Auto-Apply : ' : 'Auto-Apply: '}
+                  {lang === 'fr' ? 'Envoi encadré : ' : 'Controlled dispatch: '}
                   {entitlements.quotas.monthlyAutoLimit < 0
                     ? lang === 'fr'
                       ? 'Illimité'

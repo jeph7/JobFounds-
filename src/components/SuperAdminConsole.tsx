@@ -9,6 +9,7 @@ import {
   Clock,
   CreditCard,
   DollarSign,
+  Download,
   Edit3,
   Eye,
   FileText,
@@ -17,6 +18,7 @@ import {
   KeyRound,
   Loader2,
   Lock,
+  Mail,
   MapPin,
   PauseCircle,
   PlayCircle,
@@ -34,6 +36,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  type AdminNewsletterSubscriber,
   type BillingSourceType,
   type SuperAdminAuditLogEntry,
   type SuperAdminCustomQuotas,
@@ -46,6 +49,7 @@ import {
   type SuperAdminRoleEntry,
   type SuperAdminSubscriptionItem,
   type SuperAdminUserItem,
+  fetchAdminNewsletterSubscribers,
   fetchSuperAdminApplications,
   fetchSuperAdminAuditLogs,
   fetchSuperAdminCampaigns,
@@ -82,6 +86,7 @@ export type SuperAdminSection =
   | 'quotas'
   | 'geo'
   | 'activity'
+  | 'newsletter'
   | 'governance'
   | 'audit';
 
@@ -262,6 +267,11 @@ export function SuperAdminConsole({ onNotify, onOpenLegacyOps }: SuperAdminConso
   const [auditActorFilter, setAuditActorFilter] = useState('');
   const [auditTargetTypeFilter, setAuditTargetTypeFilter] = useState('all');
 
+  // Newsletter subscribers
+  const [newsletterSubscribers, setNewsletterSubscribers] = useState<AdminNewsletterSubscriber[]>([]);
+  const [newsletterSearch, setNewsletterSearch] = useState('');
+  const [newsletterLangFilter, setNewsletterLangFilter] = useState('all');
+
   // Confirmation modal for sensitive/irreversible actions
   const [confirmDialog, setConfirmDialog] = useState<{
     title: string;
@@ -331,6 +341,9 @@ export function SuperAdminConsole({ onNotify, onOpenLegacyOps }: SuperAdminConso
           ]);
           setCampaigns(cRes.campaigns);
           setApplications(aRes.applications);
+        } else if (targetSection === 'newsletter') {
+          const nRes = await fetchAdminNewsletterSubscribers();
+          setNewsletterSubscribers(nRes.subscribers || []);
         } else if (targetSection === 'governance') {
           const [rRes, sRes] = await Promise.all([
             fetchSuperAdminRoles(),
@@ -663,6 +676,49 @@ export function SuperAdminConsole({ onNotify, onOpenLegacyOps }: SuperAdminConso
     }
   };
 
+  const filteredNewsletterSubscribers = useMemo(() => {
+    const q = newsletterSearch.trim().toLowerCase();
+    return newsletterSubscribers.filter((sub) => {
+      if (newsletterLangFilter !== 'all' && (sub.lang || '').toLowerCase() !== newsletterLangFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        sub.email.toLowerCase().includes(q) ||
+        (sub.source || '').toLowerCase().includes(q) ||
+        (sub.lang || '').toLowerCase().includes(q)
+      );
+    });
+  }, [newsletterLangFilter, newsletterSearch, newsletterSubscribers]);
+
+  const handleExportNewsletterCsv = useCallback(() => {
+    const sanitizeCsvCell = (value: string): string => {
+      const text = String(value ?? '').replace(/\r?\n/g, ' ').trim();
+      const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const header = ['Email', 'Langue', 'Source', 'Date inscription'];
+    const rows = filteredNewsletterSubscribers.map((sub) =>
+      [
+        sanitizeCsvCell(sub.email),
+        sanitizeCsvCell(sub.lang || 'fr'),
+        sanitizeCsvCell(sub.source || 'homepage'),
+        sanitizeCsvCell(sub.createdAt || ''),
+      ].join(',')
+    );
+    const csvContent = `\uFEFF${[header.join(','), ...rows].join('\n')}`;
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `jobfounds-newsletter-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    notify(`${filteredNewsletterSubscribers.length} abonné(s) exporté(s) en CSV.`);
+  }, [filteredNewsletterSubscribers, notify]);
+
   const navItems = useMemo(
     () => [
       { id: 'overview' as const, label: 'Vue d’ensemble', icon: BarChart3 },
@@ -672,6 +728,7 @@ export function SuperAdminConsole({ onNotify, onOpenLegacyOps }: SuperAdminConso
       { id: 'quotas' as const, label: 'Quotas & Avantages', icon: Sliders },
       { id: 'geo' as const, label: 'Géographie', icon: Globe },
       { id: 'activity' as const, label: 'Campagnes & Candidatures', icon: Briefcase },
+      { id: 'newsletter' as const, label: 'Newsletter', icon: Mail },
       { id: 'governance' as const, label: 'Rôles & Paramètres', icon: Settings },
       { id: 'audit' as const, label: 'Journal d’audit', icon: Shield },
     ],
@@ -2288,6 +2345,106 @@ export function SuperAdminConsole({ onNotify, onOpenLegacyOps }: SuperAdminConso
                     <tr>
                       <td colSpan={6} className="py-8 text-center text-slate-500">
                         Aucune entrée dans le journal d’audit.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* 10. NEWSLETTER SUBSCRIBERS TAB (LIST + SAFE CSV EXPORT)           */}
+      {/* ================================================================= */}
+      {section === 'newsletter' && (
+        <div className="space-y-4">
+          <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={newsletterSearch}
+                  onChange={(e) => setNewsletterSearch(e.target.value)}
+                  placeholder="Rechercher par email ou source…"
+                  className="w-full pl-8 pr-3 py-2 text-xs border border-slate-200 rounded-lg"
+                />
+              </div>
+              <select
+                value={newsletterLangFilter}
+                onChange={(e) => setNewsletterLangFilter(e.target.value)}
+                className="px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+              >
+                <option value="all">Toutes langues</option>
+                <option value="fr">FR</option>
+                <option value="en">EN</option>
+              </select>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs font-semibold text-slate-600 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 tabular-nums">
+                {filteredNewsletterSubscribers.length} / {newsletterSubscribers.length} inscrit(s)
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadSectionData('newsletter')}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />
+                Actualiser
+              </button>
+              <button
+                type="button"
+                disabled={filteredNewsletterSubscribers.length === 0}
+                onClick={handleExportNewsletterCsv}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white disabled:opacity-45 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Exporter CSV
+              </button>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-slate-600 font-semibold">
+                    <th className="py-3 px-4">Adresse e-mail</th>
+                    <th className="py-3 px-3">Langue</th>
+                    <th className="py-3 px-3">Source</th>
+                    <th className="py-3 px-3">Date d’inscription</th>
+                    <th className="py-3 px-4 text-right">Contact</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filteredNewsletterSubscribers.map((sub) => (
+                    <tr key={sub.email} className="hover:bg-slate-50/70">
+                      <td className="py-3 px-4 font-medium text-slate-900">{sub.email}</td>
+                      <td className="py-3 px-3 uppercase font-mono text-[11px] text-slate-600">
+                        {sub.lang || 'fr'}
+                      </td>
+                      <td className="py-3 px-3 text-slate-600">{sub.source || 'homepage'}</td>
+                      <td className="py-3 px-3 text-slate-600 tabular-nums whitespace-nowrap">
+                        {fmtDateTime(sub.createdAt)}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        <a
+                          href={`mailto:${encodeURIComponent(sub.email)}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 text-slate-700 hover:bg-slate-100 font-medium"
+                        >
+                          <Mail className="w-3 h-3" />
+                          Écrire
+                        </a>
+                      </td>
+                    </tr>
+                  ))}
+                  {filteredNewsletterSubscribers.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="py-10 text-center text-slate-500">
+                        Aucun abonné newsletter enregistré pour le moment.
                       </td>
                     </tr>
                   )}
