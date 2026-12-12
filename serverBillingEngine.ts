@@ -619,8 +619,7 @@ export function getUserEntitlements(authUser?: VerifiedAuthUser | null): UserEnt
       (isPremium || quotaSnapshot.config.allowAtsOptimization) &&
       quotaSnapshot.config.allowCvBoostAdvanced,
     canRunDeepProfileAnalysis: isPremium && canUseAiFeatures,
-    canUseAdvancedMatching:
-      (isPremium || isStarterPaid) && quotaSnapshot.config.allowCandiboostAdvanced,
+    canUseAdvancedMatching: isPremium && quotaSnapshot.config.allowCandiboostAdvanced,
     canUseAutoApply,
     canUseAdvancedTracking: isPremium,
     canUseAtsOptimization: !isBlockedSub && quotaSnapshot.config.allowAtsOptimization,

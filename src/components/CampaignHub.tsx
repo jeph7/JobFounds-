@@ -156,6 +156,9 @@ export function CampaignHub({
 
   const effectiveEntitlements = liveEntitlements || entitlements;
   const canUseAutoCampaign = Boolean(effectiveEntitlements?.isPremium || effectiveEntitlements?.isAdmin);
+  const canViewCampaignOpps = Boolean(
+    effectiveEntitlements?.isStarterOrAbove || effectiveEntitlements?.isAdmin
+  );
   const queuedPacedCount = dashboard?.pacing?.queuedCount || 0;
   const nextScheduledSendAt = dashboard?.pacing?.nextScheduledSendAt || null;
   const perCampaignQueued = dashboard?.pacing?.perCampaignQueued || {};
@@ -228,7 +231,7 @@ export function CampaignHub({
   }, [signedIn, queuedPacedCount, loadDashboardData, expandedCampaignId]);
 
   const handleToggleExpandCampaign = async (campaignId: string) => {
-    if (!canUseAutoCampaign) return;
+    if (!canViewCampaignOpps) return;
     if (expandedCampaignId === campaignId) {
       setExpandedCampaignId(null);
       return;
@@ -303,7 +306,7 @@ export function CampaignHub({
       await loadDashboardData();
       onRefreshApplications?.();
 
-      if (res.premiumRequired || !canUseAutoCampaign) {
+      if (res.premiumRequired || !canViewCampaignOpps) {
         setPremiumGateView({
           campaignId: res.campaign.id,
           campaignName: res.campaign.name,
@@ -320,13 +323,17 @@ export function CampaignHub({
             .catch(() => {});
         }
         onNotify(
-          isFr
-            ? queuedNow > 0
-              ? `${sentCount} envoyé(s) · ${queuedNow} programmé(s) en envoi progressif (1 toutes les 2–3 min)`
-              : `${sentCount} envoyé(s) · ${totalFound} offre(s)`
-            : queuedNow > 0
-              ? `${sentCount} sent · ${queuedNow} queued for paced sending (every 2–3 min)`
-              : `${sentCount} sent · ${totalFound} offer(s)`
+          canUseAutoCampaign
+            ? isFr
+              ? queuedNow > 0
+                ? `${sentCount} envoyé(s) · ${queuedNow} programmé(s) en envoi progressif (1 toutes les 2–3 min)`
+                : `${sentCount} envoyé(s) · ${totalFound} offre(s)`
+              : queuedNow > 0
+                ? `${sentCount} sent · ${queuedNow} queued for paced sending (every 2–3 min)`
+                : `${sentCount} sent · ${totalFound} offer(s)`
+            : isFr
+              ? `${totalFound} offre(s) trouvée(s) — ouvrez la campagne pour consulter et postuler manuellement.`
+              : `${totalFound} offer(s) found — open the campaign to review and apply manually.`
         );
       }
     } catch (err) {
@@ -565,8 +572,8 @@ export function CampaignHub({
     );
   }
 
-  // Count-only Premium Lock Screen for non-Premium accounts
-  if (premiumGateView && !canUseAutoCampaign) {
+  // Count-only Upgrade Lock Screen for Free accounts
+  if (premiumGateView && !canViewCampaignOpps) {
     const count = premiumGateView.totalFound;
     return (
       <section className="max-w-xl mx-auto py-8 sm:py-14 space-y-6">
@@ -853,7 +860,7 @@ export function CampaignHub({
                   <div
                     key={cmp.id}
                     onClick={() => {
-                      if (!canUseAutoCampaign && offersCount > 0) {
+                      if (!canViewCampaignOpps && offersCount > 0) {
                         setPremiumGateView({
                           campaignId: cmp.id,
                           campaignName: cmp.name,
@@ -862,7 +869,7 @@ export function CampaignHub({
                       }
                     }}
                     className={`p-5 rounded-2xl border border-jf-border bg-white shadow-[0_2px_8px_rgba(11,18,32,0.03)] space-y-4 ${
-                      !canUseAutoCampaign && offersCount > 0
+                      !canViewCampaignOpps && offersCount > 0
                         ? 'cursor-pointer hover:border-jf-blue/50 transition-colors'
                         : ''
                     }`}
@@ -1014,7 +1021,7 @@ export function CampaignHub({
                         )}
                       </div>
 
-                      {canUseAutoCampaign && offersCount > 0 && (
+                      {canViewCampaignOpps && offersCount > 0 && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -1025,7 +1032,13 @@ export function CampaignHub({
                         >
                           <ClipboardList className="w-3.5 h-3.5" />
                           <span>
-                            {isFr ? 'Offres & formulaires' : 'Offers & forms'}
+                            {canUseAutoCampaign
+                              ? isFr
+                                ? 'Offres & formulaires'
+                                : 'Offers & forms'
+                              : isFr
+                                ? 'Voir les offres'
+                                : 'View offers'}
                           </span>
                           {expandedCampaignId === cmp.id ? (
                             <ChevronUp className="w-3.5 h-3.5" />
@@ -1037,7 +1050,7 @@ export function CampaignHub({
                     </div>
 
                     {/* Expandable Offers & Pre-Filled Form Questions Drawer */}
-                    {canUseAutoCampaign && expandedCampaignId === cmp.id && (
+                    {canViewCampaignOpps && expandedCampaignId === cmp.id && (
                       <div
                         className="pt-3 border-t border-slate-100 space-y-2.5"
                         onClick={(e) => e.stopPropagation()}
@@ -1121,7 +1134,7 @@ export function CampaignHub({
                                     </span>
                                   </div>
 
-                                  {answers.length > 0 && (
+                                  {canUseAutoCampaign && answers.length > 0 && (
                                     <div className="rounded-lg bg-white border border-slate-200 p-2.5 space-y-2">
                                       <p className="text-[10px] font-bold uppercase tracking-wider text-jf-blue">
                                         {isFr
@@ -1191,7 +1204,13 @@ export function CampaignHub({
                                       >
                                         <ClipboardList className="w-3 h-3" />
                                         <span>
-                                          {isFr ? 'Inspecter / Remplir formulaire' : 'Inspect / Fill form'}
+                                          {canUseAutoCampaign
+                                            ? isFr
+                                              ? 'Inspecter / Remplir formulaire'
+                                              : 'Inspect / Fill form'
+                                            : isFr
+                                              ? 'Postuler manuellement'
+                                              : 'Apply manually'}
                                         </span>
                                       </button>
                                     )}

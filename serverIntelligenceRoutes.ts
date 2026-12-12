@@ -2960,6 +2960,7 @@ export function createIntelligenceRouter() {
       }
       const entitlements = getUserEntitlements(req.authUser);
       const isPremium = Boolean(entitlements.isPremium || entitlements.isAdmin);
+      const canViewOpportunities = Boolean(entitlements.isStarterOrAbove || entitlements.isAdmin);
       const engineSource = String(req.query.engineSource || 'all');
       const status = String(req.query.status || 'all');
       const opportunities = listCampaignOpportunities({
@@ -2970,7 +2971,7 @@ export function createIntelligenceRouter() {
         limit: 200,
       });
       const totalFound = Math.max(campaign.stats?.offersDiscovered || 0, opportunities.length);
-      if (!isPremium) {
+      if (!canViewOpportunities) {
         res.json({
           campaign,
           opportunities: [],
@@ -2986,7 +2987,7 @@ export function createIntelligenceRouter() {
         campaign,
         opportunities,
         runs,
-        isPremium: true,
+        isPremium,
         premiumRequired: false,
         totalFound,
       });

@@ -1635,6 +1635,9 @@ export async function runDualEngineCampaignCycle(params: {
   let failedCount = 0;
 
   const isPremiumAccount = Boolean(entitlements.isPremium || entitlements.isAdmin);
+  const canViewCampaignOpportunities = Boolean(
+    entitlements.isStarterOrAbove || entitlements.isAdmin
+  );
   const canAutoApply =
     (entitlements.isAdmin || (isPremiumAccount && entitlements.canUseAutoApply)) &&
     campaign.status !== 'paused';
@@ -2092,7 +2095,7 @@ export async function runDualEngineCampaignCycle(params: {
       actionRequiredCount,
       duplicatesRemoved,
       excludedFiltered,
-      premiumRequired: !isPremiumAccount,
+      premiumRequired: !canViewCampaignOpportunities,
     },
   });
 
@@ -2105,7 +2108,9 @@ export async function runDualEngineCampaignCycle(params: {
         ? queuedPacedCount > 0
           ? `${sentCount} traitée(s) immédiatement et ${queuedPacedCount} programmée(s) en envoi progressif (1 toutes les 2-3 min).`
           : `${sentCount} candidature(s) envoyée(s) et ${actionRequiredCount} formulaire(s) pré-rempli(s).`
-        : `Passez à Premium pour envoyer vos candidatures automatiquement.`,
+        : canViewCampaignOpportunities
+          ? `${totalFound} offre(s) trouvée(s) dans votre campagne. Consultez-les et postulez manuellement (ou passez au Plan Premium pour l’envoi encadré automatique).`
+          : `Passez au Plan Professionnel ou Premium pour consulter les offres de votre campagne.`,
       companyName: 'JOBFOUNDS Job-Boost',
       classification: 'confirmed_job',
       channelStatus: { inApp: true, emailSent: false, pushReady: true },
@@ -2137,14 +2142,14 @@ export async function runDualEngineCampaignCycle(params: {
   return {
     campaign: updatedCampaign,
     run: finishedRun,
-    // Server-side Premium gate: non-Premium accounts only receive the verified total count
-    opportunities: isPremiumAccount ? persistedOpps : [],
+    // Professional (up to 3 campaigns) & Premium (up to 10 campaigns) can view opportunities; Free receives count only
+    opportunities: canViewCampaignOpportunities ? persistedOpps : [],
     totalFound,
     matchedCount,
     sentCount,
     queuedPacedCount,
     isPremium: isPremiumAccount,
-    premiumRequired: !isPremiumAccount,
+    premiumRequired: !canViewCampaignOpportunities,
   };
 }
 

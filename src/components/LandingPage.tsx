@@ -1465,15 +1465,15 @@ export function LandingPage({
                       {(isFr
                         ? [
                             'Accès aux offres vérifiées et entreprises qui recrutent',
-                            'Importation et édition de votre CV (format Standard)',
-                            'Quota mensuel de candidatures manuelles inclus',
-                            'Suivi de vos candidatures et préparation d’entretien de base',
+                            'Importation et édition de votre CV (format Standard · 3 / mois)',
+                            '5 candidatures manuelles vérifiées / mois',
+                            'Suivi de vos candidatures et 3 simulations d’entretien / mois',
                           ]
                         : [
                             'Browse live verified jobs & active hiring companies',
-                            'Import & edit your resume (Standard format)',
-                            'Monthly manual application quota included',
-                            'Application tracking & starter interview practice',
+                            'Import & edit your resume (Standard format · 3 / month)',
+                            '5 verified manual applications / month',
+                            'Application tracking & 3 interview simulations / month',
                           ]
                       ).map((feat) => (
                         <li key={feat} className="flex items-start gap-3 text-[14.5px] text-[#4A5568] leading-[1.45]">
@@ -1588,12 +1588,35 @@ export function LandingPage({
               })}
             </div>
 
-            <div className="mt-8 text-[13.5px] text-[#7C899C]">
+            <div className="mt-8 space-y-3 text-[13.5px] text-[#7C899C]">
               <p>
                 {isFr
                   ? 'Paiement sécurisé par Stripe · Changement ou résiliation en 1 clic'
                   : 'Payments secured by Stripe · Switch or cancel in 1 click'}
               </p>
+              <div className="inline-flex flex-wrap items-center justify-center gap-2 rounded-xl border border-[#E4E9F2] bg-[#F6F9FE] px-4 py-2.5 text-[13px] text-[#4A5568]">
+                <span>
+                  {isFr
+                    ? 'Vous avez un code promotionnel Professionnel ou Premium ?'
+                    : 'Have a Professional or Premium promo code?'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => (signedInEmail ? onNavigate('account') : onSignIn())}
+                  className="inline-flex items-center gap-1 font-bold text-[#1D4ED8] hover:text-[#1E40AF] underline-offset-4 hover:underline cursor-pointer"
+                >
+                  <span>
+                    {signedInEmail
+                      ? isFr
+                        ? 'Activer mon code sans carte bancaire'
+                        : 'Activate without a card'
+                      : isFr
+                        ? 'Se connecter pour l’activer sans carte'
+                        : 'Sign in to activate without a card'}
+                  </span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           </div>
         </section>

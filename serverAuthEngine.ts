@@ -63,7 +63,10 @@ import {
   resolveAdminAccess,
 } from './serverSecurity.ts';
 import {
+  ALLOWED_TURNSTILE_ACTIONS,
+  TurnstileAuthAction,
   getTurnstilePublicConfig,
+  verifyAndIssueTurnstileReceipt,
   verifyTurnstileForRequest,
 } from './serverTurnstile.ts';
 
@@ -719,10 +722,61 @@ export function createAuthRouter(): express.Router {
     bucketPrefix: 'account_workspace',
   });
 
+  const turnstileVerifyLimiter = createRateLimiter({
+    windowMs: 15 * 60_000,
+    maxAuthenticated: 40,
+    maxGuest: 30,
+    bucketPrefix: 'auth_turnstile_verify',
+  });
+
   // 0. GET /api/auth/turnstile-config — Public widget config (never exposes secret key)
   router.get('/auth/turnstile-config', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
     res.json(getTurnstilePublicConfig());
+  });
+
+  // 0b. POST /api/auth/turnstile-verify — Dedicated server-side Turnstile verification endpoint
+  router.post('/auth/turnstile-verify', turnstileVerifyLimiter, async (req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    try {
+      const requestedAction = clampStr(req.body?.action, 40).toLowerCase();
+      const action: TurnstileAuthAction = (ALLOWED_TURNSTILE_ACTIONS as readonly string[]).includes(
+        requestedAction
+      )
+        ? (requestedAction as TurnstileAuthAction)
+        : 'login';
+
+      const result = await verifyAndIssueTurnstileReceipt(req, action);
+      if (!result.ok) {
+        res.status(result.status).json({
+          ok: false,
+          verified: false,
+          code: result.code,
+          error: result.error,
+          turnstileResetRequired: true,
+        });
+        return;
+      }
+
+      res.status(200).json({
+        ok: true,
+        verified: true,
+        code: result.code,
+        action: result.action || action,
+        hostname: result.hostname || undefined,
+        verificationReceipt: result.verificationReceipt,
+        expiresInSeconds: result.expiresInSeconds,
+      });
+    } catch (error) {
+      console.error('[JOBFOUNDS Auth] Turnstile verification endpoint error:', error);
+      res.status(500).json({
+        ok: false,
+        verified: false,
+        code: 'TURNSTILE_INTERNAL_ERROR',
+        error: 'Erreur interne lors de la vérification anti-robot. Veuillez réessayer.',
+        turnstileResetRequired: true,
+      });
+    }
   });
 
   // 1. POST /api/auth/register — Create unverified account + send 5-digit code by email

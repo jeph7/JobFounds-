@@ -123,6 +123,21 @@ export async function fetchTurnstileConfig(): Promise<TurnstilePublicConfig> {
   }
 }
 
+export function verifyTurnstileTokenServer(payload: {
+  turnstileToken: string;
+  action: 'register' | 'login' | 'verify_code' | 'resend_code' | 'forgot_password' | 'reset_password';
+}) {
+  return postJson<{
+    ok: boolean;
+    verified: boolean;
+    code: string;
+    action: string;
+    hostname?: string;
+    verificationReceipt?: string;
+    expiresInSeconds?: number;
+  }>('/api/auth/turnstile-verify', payload);
+}
+
 export function authRegisterWithPassword(payload: {
   firstName?: string;
   lastName?: string;
@@ -131,6 +146,7 @@ export function authRegisterWithPassword(payload: {
   password: string;
   accountRole?: 'candidate' | 'recruiter';
   turnstileToken?: string;
+  turnstileReceipt?: string;
 }) {
   return postJson<{
     user: AppAuthUser;

@@ -12,11 +12,29 @@ const CLOUDFLARE_OFFICIAL_TEST_SECRET_SPENT = '3x0000000000000000000000000000000
 
 const TOKEN_REPLAY_TTL_MS = 10 * 60_000; // 10 minutes
 const TOKEN_MAX_AGE_MS = 5 * 60_000; // 5 minutes (Cloudflare Turnstile validity window)
+const RECEIPT_TTL_MS = 2 * 60_000; // 2 minutes single-use verification receipt window
 const ABUSE_WINDOW_MS = 15 * 60_000; // 15 minutes
 const ABUSE_MAX_FAILURES = 12;
 
+export const ALLOWED_TURNSTILE_ACTIONS = [
+  'register',
+  'login',
+  'verify_code',
+  'resend_code',
+  'forgot_password',
+  'reset_password',
+] as const;
+
+export type TurnstileAuthAction = (typeof ALLOWED_TURNSTILE_ACTIONS)[number];
+
 // Local replay guard (SHA-256 hash of consumed tokens -> expiry timestamp)
 const consumedTokenHashes = new Map<string, number>();
+
+// Single-use server-issued verification receipts from POST /api/auth/turnstile-verify
+const issuedTurnstileReceipts = new Map<
+  string,
+  { ip: string; action: string; hostname: string; expiresAt: number }
+>();
 
 // Per-IP repeated Turnstile failure tracker (abuse protection)
 const failedAttemptsByIp = new Map<string, { count: number; resetAt: number }>();
@@ -94,10 +112,71 @@ function pruneExpiredMaps(now: number): void {
       if (entry.resetAt <= now) failedAttemptsByIp.delete(ip);
     }
   }
+  if (issuedTurnstileReceipts.size > 2000) {
+    for (const [key, entry] of issuedTurnstileReceipts.entries()) {
+      if (entry.expiresAt <= now) issuedTurnstileReceipts.delete(key);
+    }
+  }
 }
 
 function hashTokenForReplayGuard(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function issueTurnstileReceipt(ip: string, action: string, hostname: string): string {
+  const now = Date.now();
+  pruneExpiredMaps(now);
+  const rawReceipt = crypto.randomBytes(32).toString('base64url');
+  const receiptHash = hashTokenForReplayGuard(rawReceipt);
+  issuedTurnstileReceipts.set(receiptHash, {
+    ip: ip || 'unknown',
+    action,
+    hostname,
+    expiresAt: now + RECEIPT_TTL_MS,
+  });
+  return rawReceipt;
+}
+
+function consumeTurnstileReceipt(
+  rawReceipt: string,
+  ip: string,
+  allowedActions: string[]
+): { ok: true; hostname: string; action: string } | { ok: false; code: string; error: string } {
+  const now = Date.now();
+  const receiptHash = hashTokenForReplayGuard(rawReceipt);
+  const entry = issuedTurnstileReceipts.get(receiptHash);
+  if (!entry) {
+    return {
+      ok: false,
+      code: 'TURNSTILE_RECEIPT_INVALID',
+      error: 'La vérification de sécurité a expiré ou a déjà été utilisée. Veuillez la renouveler.',
+    };
+  }
+  // Always delete immediately so a receipt can never be replayed
+  issuedTurnstileReceipts.delete(receiptHash);
+
+  if (entry.expiresAt <= now) {
+    return {
+      ok: false,
+      code: 'TURNSTILE_EXPIRED_OR_USED',
+      error: 'La vérification de sécurité a expiré. Veuillez la renouveler avant de continuer.',
+    };
+  }
+  if (entry.ip !== (ip || 'unknown')) {
+    return {
+      ok: false,
+      code: 'TURNSTILE_CONTEXT_MISMATCH',
+      error: 'Contexte de vérification invalide. Veuillez renouveler la vérification.',
+    };
+  }
+  if (allowedActions.length > 0 && !allowedActions.includes(entry.action)) {
+    return {
+      ok: false,
+      code: 'TURNSTILE_ACTION_MISMATCH',
+      error: 'Contexte de vérification invalide pour cette opération. Veuillez la renouveler.',
+    };
+  }
+  return { ok: true, hostname: entry.hostname, action: entry.action };
 }
 
 function recordTurnstileFailure(ip: string, action: string, reasonCode: string): boolean {
@@ -258,6 +337,32 @@ export async function verifyTurnstileForRequest(
       status: 429,
       code: 'TURNSTILE_ABUSE_BLOCKED',
       error: `Trop de tentatives de vérification échouées. Veuillez patienter ${Math.ceil(ipBlock.retryAfterSec / 60)} minute(s) avant de réessayer.`,
+    };
+  }
+
+  const rawReceipt =
+    (req.body && typeof req.body === 'object'
+      ? req.body.turnstileReceipt || req.body.verificationReceipt
+      : '') || req.headers['x-turnstile-receipt'];
+  const receipt = typeof rawReceipt === 'string' ? rawReceipt.trim() : '';
+  if (receipt) {
+    const consumed = consumeTurnstileReceipt(receipt, ip, allowedActions);
+    if (!consumed.ok) {
+      recordTurnstileFailure(ip, primaryAction, consumed.code);
+      return {
+        ok: false,
+        status: 400,
+        code: consumed.code,
+        error: consumed.error,
+      };
+    }
+    failedAttemptsByIp.delete(ip || 'unknown');
+    return {
+      ok: true,
+      status: 200,
+      code: 'TURNSTILE_OK',
+      hostname: consumed.hostname,
+      action: consumed.action,
     };
   }
 
@@ -443,5 +548,60 @@ export async function verifyTurnstileForRequest(
     code: 'TURNSTILE_OK',
     hostname: verifiedHost,
     action: verifiedAction || primaryAction,
+  };
+}
+
+export interface TurnstileEndpointVerifyResult extends TurnstileVerificationOutcome {
+  verified: boolean;
+  verificationReceipt?: string;
+  expiresInSeconds?: number;
+}
+
+/**
+ * Dedicated server endpoint handler logic for POST /api/auth/turnstile-verify.
+ * Validates the raw Cloudflare Turnstile token via siteverify and returns a
+ * single-use, 2-minute, IP- and action-bound verification receipt.
+ */
+export async function verifyAndIssueTurnstileReceipt(
+  req: express.Request,
+  action: TurnstileAuthAction
+): Promise<TurnstileEndpointVerifyResult> {
+  // Never allow exchanging a receipt for another receipt — require a real Cloudflare token
+  const rawBody = req.body && typeof req.body === 'object' ? { ...req.body } : {};
+  delete rawBody.turnstileReceipt;
+  delete rawBody.verificationReceipt;
+  const sanitizedReq = Object.create(req, {
+    body: { value: rawBody, enumerable: true, configurable: true },
+    headers: {
+      value: { ...req.headers, 'x-turnstile-receipt': '' },
+      enumerable: true,
+      configurable: true,
+    },
+  }) as express.Request;
+
+  const outcome = await verifyTurnstileForRequest(sanitizedReq, [action]);
+  if (!outcome.ok) {
+    return {
+      ...outcome,
+      verified: false,
+    };
+  }
+
+  if (outcome.skipped) {
+    return {
+      ...outcome,
+      verified: true,
+      action,
+    };
+  }
+
+  const ip = extractClientIp(req);
+  const receipt = issueTurnstileReceipt(ip, outcome.action || action, outcome.hostname || '');
+  return {
+    ...outcome,
+    verified: true,
+    action: outcome.action || action,
+    verificationReceipt: receipt,
+    expiresInSeconds: Math.floor(RECEIPT_TTL_MS / 1000),
   };
 }
