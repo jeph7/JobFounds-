@@ -27,7 +27,6 @@ import { computeBaselineMatch, GLOBAL_BANNER_URL } from '../data/initialData';
 import { fetchLiveJobFeeds, searchGlobalJobs } from '../utils/api';
 import { safeExternalUrl } from '../utils/safeUrl';
 import { VerificationStatusText } from './StatusText';
-import { CareerLocationMapHub } from './CareerLocationMapHub';
 import type { ApplicationModalTarget } from './ApplicationSubmissionModal';
 
 interface GlobalJobSearchProps {
@@ -73,12 +72,12 @@ const CLIENT_REGION_DEFS: Record<ClientRegionId, { triggers: string[]; broadLabe
     triggers: ['europe', 'eu', 'european union', 'union europeenne', 'emea'],
     broadLabels: ['europe', 'eu', 'european union', 'eea', 'emea'],
     countries: [
-      'france', 'paris', 'lyon', 'marseille', 'germany', 'allemagne', 'deutschland', 'berlin', 'munich',
-      'switzerland', 'suisse', 'zurich', 'geneva', 'geneve', 'uk', 'united kingdom', 'royaume-uni', 'london', 'londres',
-      'spain', 'espagne', 'madrid', 'barcelona', 'italy', 'italie', 'milan', 'rome', 'netherlands', 'pays-bas', 'amsterdam',
-      'belgium', 'belgique', 'brussels', 'bruxelles', 'portugal', 'lisbon', 'ireland', 'irlande', 'dublin',
-      'sweden', 'suede', 'stockholm', 'poland', 'pologne', 'warsaw', 'austria', 'autriche', 'vienna', 'luxembourg',
-      'denmark', 'norway', 'finland', 'czech', 'romania', 'greece',
+      'france', 'fr', 'paris', 'lyon', 'marseille', 'germany', 'de', 'allemagne', 'deutschland', 'berlin', 'munich',
+      'switzerland', 'ch', 'suisse', 'zurich', 'geneva', 'geneve', 'uk', 'gb', 'united kingdom', 'royaume-uni', 'london', 'londres',
+      'spain', 'es', 'espagne', 'madrid', 'barcelona', 'italy', 'it', 'italie', 'milan', 'rome', 'netherlands', 'nl', 'pays-bas', 'amsterdam',
+      'belgium', 'be', 'belgique', 'brussels', 'bruxelles', 'portugal', 'pt', 'lisbon', 'ireland', 'ie', 'irlande', 'dublin',
+      'sweden', 'se', 'suede', 'stockholm', 'poland', 'pl', 'pologne', 'warsaw', 'austria', 'at', 'autriche', 'vienna', 'luxembourg', 'lu',
+      'denmark', 'dk', 'norway', 'no', 'finland', 'fi', 'czech', 'cz', 'romania', 'ro', 'greece', 'gr',
     ],
   },
   north_america: {
@@ -86,99 +85,101 @@ const CLIENT_REGION_DEFS: Record<ClientRegionId, { triggers: string[]; broadLabe
     broadLabels: ['north america', 'amerique du nord', 'americas', 'ameriques', 'noram'],
     countries: [
       'united states', 'etats-unis', 'usa', 'us', 'new york', 'san francisco', 'seattle', 'austin', 'boston', 'chicago', 'miami', 'california',
-      'canada', 'toronto', 'montreal', 'vancouver', 'ottawa', 'quebec', 'calgary',
+      'canada', 'ca', 'toronto', 'montreal', 'vancouver', 'ottawa', 'quebec', 'calgary',
     ],
   },
   latin_america: {
     triggers: ['latin america', 'amerique latine', 'latam', 'south america', 'amerique du sud', 'central america'],
     broadLabels: ['latin america', 'amerique latine', 'latam', 'south america', 'amerique du sud', 'central america', 'americas'],
     countries: [
-      'mexico', 'mexique', 'mexico city', 'brazil', 'bresil', 'brasil', 'sao paulo', 'rio de janeiro',
-      'colombia', 'colombie', 'bogota', 'medellin', 'argentina', 'argentine', 'buenos aires',
-      'chile', 'chili', 'santiago', 'peru', 'perou', 'lima', 'uruguay', 'costa rica', 'panama', 'ecuador', 'equateur',
+      'mexico', 'mx', 'mexique', 'mexico city', 'brazil', 'br', 'bresil', 'brasil', 'sao paulo', 'rio de janeiro',
+      'colombia', 'co', 'colombie', 'bogota', 'medellin', 'argentina', 'ar', 'argentine', 'buenos aires',
+      'chile', 'cl', 'chili', 'santiago', 'peru', 'pe', 'perou', 'lima', 'uruguay', 'uy', 'costa rica', 'cr', 'panama', 'pa', 'ecuador', 'ec', 'equateur',
     ],
   },
   caribbean: {
     triggers: ['caribbean', 'caraibes', 'antilles', 'west indies'],
     broadLabels: ['caribbean', 'caraibes', 'antilles', 'west indies', 'americas', 'latam'],
     countries: [
-      'haiti', 'ayiti', 'port-au-prince', 'cap-haitien', 'dominican republic', 'republique dominicaine', 'santo domingo',
-      'jamaica', 'jamaique', 'kingston', 'trinidad', 'barbados', 'barbade', 'bahamas', 'puerto rico', 'porto rico',
-      'cuba', 'guadeloupe', 'martinique', 'saint lucia', 'curacao', 'aruba',
+      'haiti', 'ht', 'ayiti', 'port-au-prince', 'cap-haitien', 'dominican republic', 'do', 'republique dominicaine', 'santo domingo',
+      'jamaica', 'jm', 'jamaique', 'kingston', 'trinidad', 'tt', 'barbados', 'bb', 'barbade', 'bahamas', 'bs', 'puerto rico', 'pr', 'porto rico',
+      'cuba', 'cu', 'guadeloupe', 'gp', 'martinique', 'mq', 'saint lucia', 'curacao', 'aruba',
     ],
   },
   africa: {
     triggers: ['africa', 'afrique'],
     broadLabels: ['africa', 'afrique', 'emea'],
     countries: [
-      'senegal', 'dakar', 'ivory coast', 'cote d ivoire', 'abidjan', 'morocco', 'maroc', 'casablanca', 'rabat',
-      'tunisia', 'tunisie', 'tunis', 'algeria', 'algerie', 'nigeria', 'lagos', 'kenya', 'nairobi',
-      'south africa', 'afrique du sud', 'cape town', 'johannesburg', 'egypt', 'egypte', 'cairo',
-      'ghana', 'accra', 'cameroon', 'cameroun', 'rwanda', 'kigali', 'ethiopia', 'benin', 'togo', 'mauritius', 'madagascar',
+      'senegal', 'sn', 'dakar', 'ivory coast', 'ci', 'cote d ivoire', 'abidjan', 'morocco', 'ma', 'maroc', 'casablanca', 'rabat',
+      'tunisia', 'tn', 'tunisie', 'tunis', 'algeria', 'dz', 'algerie', 'nigeria', 'ng', 'lagos', 'kenya', 'ke', 'nairobi',
+      'south africa', 'za', 'afrique du sud', 'cape town', 'johannesburg', 'egypt', 'eg', 'egypte', 'cairo',
+      'ghana', 'gh', 'accra', 'cameroon', 'cm', 'cameroun', 'rwanda', 'rw', 'kigali', 'ethiopia', 'et', 'benin', 'bj', 'togo', 'tg', 'mauritius', 'mu', 'madagascar', 'mg',
     ],
   },
   asia: {
     triggers: ['asia', 'asie', 'apac', 'asia-pacific', 'middle east', 'moyen-orient'],
     broadLabels: ['asia', 'asie', 'apac', 'asia-pacific', 'middle east', 'mena'],
     countries: [
-      'japan', 'japon', 'tokyo', 'osaka', 'singapore', 'singapour', 'india', 'inde', 'bengaluru', 'bangalore', 'mumbai',
-      'south korea', 'coree du sud', 'seoul', 'vietnam', 'philippines', 'manila', 'indonesia', 'indonesie', 'jakarta',
-      'malaysia', 'malaisie', 'thailand', 'thailande', 'uae', 'united arab emirates', 'dubai', 'saudi arabia', 'qatar',
-      'taiwan', 'hong kong', 'china', 'israel',
+      'japan', 'jp', 'japon', 'tokyo', 'osaka', 'singapore', 'sg', 'singapour', 'india', 'in', 'inde', 'bengaluru', 'bangalore', 'mumbai',
+      'south korea', 'kr', 'coree du sud', 'seoul', 'vietnam', 'vn', 'philippines', 'ph', 'manila', 'indonesia', 'id', 'indonesie', 'jakarta',
+      'malaysia', 'my', 'malaisie', 'thailand', 'th', 'thailande', 'uae', 'ae', 'united arab emirates', 'dubai', 'saudi arabia', 'sa', 'qatar', 'qa',
+      'taiwan', 'tw', 'hong kong', 'hk', 'china', 'cn', 'israel', 'il',
     ],
   },
   oceania: {
     triggers: ['oceania', 'oceanie', 'anz'],
     broadLabels: ['oceania', 'oceanie', 'apac', 'asia-pacific', 'anz'],
     countries: [
-      'australia', 'australie', 'sydney', 'melbourne', 'brisbane', 'perth',
-      'new zealand', 'nouvelle-zelande', 'auckland', 'wellington', 'fiji',
+      'australia', 'au', 'australie', 'sydney', 'melbourne', 'brisbane', 'perth',
+      'new zealand', 'nz', 'nouvelle-zelande', 'auckland', 'wellington', 'fiji', 'fj',
     ],
   },
 };
 
 const CLIENT_COUNTRY_ALIASES: Array<{ region: ClientRegionId; aliases: string[] }> = [
-  { region: 'europe', aliases: ['france', 'paris', 'lyon', 'marseille', 'bordeaux', 'toulouse'] },
-  { region: 'europe', aliases: ['germany', 'allemagne', 'deutschland', 'berlin', 'munich', 'frankfurt', 'hamburg'] },
-  { region: 'europe', aliases: ['switzerland', 'suisse', 'zurich', 'geneva', 'geneve', 'basel', 'lausanne'] },
-  { region: 'europe', aliases: ['united kingdom', 'royaume-uni', 'uk', 'london', 'londres', 'manchester', 'england', 'scotland'] },
-  { region: 'europe', aliases: ['netherlands', 'pays-bas', 'holland', 'amsterdam', 'rotterdam'] },
-  { region: 'europe', aliases: ['spain', 'espagne', 'madrid', 'barcelona'] },
-  { region: 'europe', aliases: ['italy', 'italie', 'milan', 'rome'] },
-  { region: 'europe', aliases: ['belgium', 'belgique', 'brussels', 'bruxelles'] },
-  { region: 'europe', aliases: ['ireland', 'irlande', 'dublin'] },
-  { region: 'europe', aliases: ['portugal', 'lisbon', 'lisbonne', 'porto'] },
+  { region: 'europe', aliases: ['france', 'fr', 'paris', 'lyon', 'marseille', 'bordeaux', 'toulouse'] },
+  { region: 'europe', aliases: ['germany', 'de', 'allemagne', 'deutschland', 'berlin', 'munich', 'frankfurt', 'hamburg'] },
+  { region: 'europe', aliases: ['switzerland', 'ch', 'suisse', 'zurich', 'geneva', 'geneve', 'basel', 'lausanne'] },
+  { region: 'europe', aliases: ['united kingdom', 'royaume-uni', 'uk', 'gb', 'london', 'londres', 'manchester', 'england', 'scotland'] },
+  { region: 'europe', aliases: ['netherlands', 'nl', 'pays-bas', 'holland', 'amsterdam', 'rotterdam'] },
+  { region: 'europe', aliases: ['spain', 'es', 'espagne', 'madrid', 'barcelona'] },
+  { region: 'europe', aliases: ['italy', 'it', 'italie', 'milan', 'rome'] },
+  { region: 'europe', aliases: ['belgium', 'be', 'belgique', 'brussels', 'bruxelles'] },
+  { region: 'europe', aliases: ['ireland', 'ie', 'irlande', 'dublin'] },
+  { region: 'europe', aliases: ['portugal', 'pt', 'lisbon', 'lisbonne', 'porto'] },
+  { region: 'europe', aliases: ['luxembourg', 'lu'] },
   { region: 'north_america', aliases: ['united states', 'etats-unis', 'usa', 'us', 'new york', 'san francisco', 'austin', 'seattle', 'california'] },
-  { region: 'north_america', aliases: ['canada', 'toronto', 'montreal', 'vancouver', 'ottawa', 'quebec'] },
-  { region: 'caribbean', aliases: ['haiti', 'ayiti', 'port-au-prince', 'cap-haitien'] },
-  { region: 'caribbean', aliases: ['dominican republic', 'republique dominicaine', 'santo domingo'] },
-  { region: 'caribbean', aliases: ['jamaica', 'jamaique', 'kingston'] },
-  { region: 'caribbean', aliases: ['trinidad', 'trinidad and tobago', 'barbados', 'barbade', 'bahamas', 'puerto rico', 'porto rico', 'guadeloupe', 'martinique', 'cuba'] },
-  { region: 'latin_america', aliases: ['brazil', 'bresil', 'brasil', 'sao paulo', 'rio de janeiro'] },
-  { region: 'latin_america', aliases: ['mexico', 'mexique', 'mexico city'] },
-  { region: 'latin_america', aliases: ['colombia', 'colombie', 'bogota', 'medellin'] },
-  { region: 'latin_america', aliases: ['argentina', 'argentine', 'buenos aires'] },
-  { region: 'latin_america', aliases: ['chile', 'chili', 'santiago'] },
-  { region: 'latin_america', aliases: ['peru', 'perou', 'lima'] },
-  { region: 'latin_america', aliases: ['uruguay', 'costa rica', 'panama', 'ecuador', 'equateur', 'guatemala', 'paraguay', 'bolivia', 'bolivie'] },
-  { region: 'africa', aliases: ['senegal', 'dakar'] },
-  { region: 'africa', aliases: ['morocco', 'maroc', 'casablanca', 'rabat'] },
-  { region: 'africa', aliases: ['tunisia', 'tunisie', 'tunis'] },
-  { region: 'africa', aliases: ['algeria', 'algerie', 'algiers', 'alger'] },
-  { region: 'africa', aliases: ['ivory coast', 'cote d ivoire', 'cote divoire', 'abidjan'] },
-  { region: 'africa', aliases: ['south africa', 'afrique du sud', 'cape town', 'johannesburg'] },
-  { region: 'africa', aliases: ['nigeria', 'lagos', 'abuja'] },
-  { region: 'africa', aliases: ['kenya', 'nairobi'] },
-  { region: 'africa', aliases: ['egypt', 'egypte', 'cairo', 'le caire'] },
-  { region: 'africa', aliases: ['ghana', 'accra', 'cameroon', 'cameroun', 'rwanda', 'kigali', 'benin', 'togo', 'mauritius', 'madagascar', 'ethiopia'] },
-  { region: 'asia', aliases: ['japan', 'japon', 'tokyo', 'osaka'] },
-  { region: 'asia', aliases: ['singapore', 'singapour'] },
-  { region: 'asia', aliases: ['india', 'inde', 'bengaluru', 'bangalore', 'mumbai', 'delhi'] },
-  { region: 'asia', aliases: ['south korea', 'coree du sud', 'seoul'] },
-  { region: 'asia', aliases: ['vietnam', 'philippines', 'manila', 'indonesia', 'indonesie', 'jakarta', 'malaysia', 'malaisie', 'thailand', 'thailande'] },
-  { region: 'asia', aliases: ['uae', 'united arab emirates', 'emirats arabes unis', 'dubai', 'abu dhabi', 'qatar', 'saudi arabia', 'arabie saoudite', 'taiwan', 'hong kong'] },
-  { region: 'oceania', aliases: ['australia', 'australie', 'sydney', 'melbourne', 'brisbane', 'perth'] },
-  { region: 'oceania', aliases: ['new zealand', 'nouvelle-zelande', 'auckland', 'wellington', 'fiji'] },
+  { region: 'north_america', aliases: ['canada', 'ca', 'toronto', 'montreal', 'vancouver', 'ottawa', 'quebec'] },
+  { region: 'caribbean', aliases: ['haiti', 'ht', 'ayiti', 'port-au-prince', 'cap-haitien'] },
+  { region: 'caribbean', aliases: ['dominican republic', 'do', 'republique dominicaine', 'santo domingo'] },
+  { region: 'caribbean', aliases: ['jamaica', 'jm', 'jamaique', 'kingston'] },
+  { region: 'caribbean', aliases: ['trinidad', 'tt', 'trinidad and tobago', 'barbados', 'bb', 'barbade', 'bahamas', 'bs', 'puerto rico', 'pr', 'porto rico', 'guadeloupe', 'martinique', 'cuba'] },
+  { region: 'latin_america', aliases: ['brazil', 'br', 'bresil', 'brasil', 'sao paulo', 'rio de janeiro'] },
+  { region: 'latin_america', aliases: ['mexico', 'mx', 'mexique', 'mexico city'] },
+  { region: 'latin_america', aliases: ['colombia', 'co', 'colombie', 'bogota', 'medellin'] },
+  { region: 'latin_america', aliases: ['argentina', 'ar', 'argentine', 'buenos aires'] },
+  { region: 'latin_america', aliases: ['chile', 'cl', 'chili', 'santiago'] },
+  { region: 'latin_america', aliases: ['peru', 'pe', 'perou', 'lima'] },
+  { region: 'latin_america', aliases: ['uruguay', 'uy', 'costa rica', 'cr', 'panama', 'pa', 'ecuador', 'ec', 'equateur', 'guatemala', 'paraguay', 'bolivia', 'bolivie'] },
+  { region: 'africa', aliases: ['senegal', 'sn', 'dakar'] },
+  { region: 'africa', aliases: ['morocco', 'ma', 'maroc', 'casablanca', 'rabat'] },
+  { region: 'africa', aliases: ['tunisia', 'tn', 'tunisie', 'tunis'] },
+  { region: 'africa', aliases: ['algeria', 'dz', 'algerie', 'algiers', 'alger'] },
+  { region: 'africa', aliases: ['ivory coast', 'ci', 'cote d ivoire', 'cote divoire', 'abidjan'] },
+  { region: 'africa', aliases: ['south africa', 'za', 'afrique du sud', 'cape town', 'johannesburg'] },
+  { region: 'africa', aliases: ['nigeria', 'ng', 'lagos', 'abuja'] },
+  { region: 'africa', aliases: ['kenya', 'ke', 'nairobi'] },
+  { region: 'africa', aliases: ['egypt', 'eg', 'egypte', 'cairo', 'le caire'] },
+  { region: 'africa', aliases: ['ghana', 'gh', 'accra', 'cameroon', 'cm', 'cameroun', 'rwanda', 'rw', 'kigali', 'benin', 'bj', 'togo', 'tg', 'mauritius', 'mu', 'madagascar', 'mg', 'ethiopia', 'et'] },
+  { region: 'asia', aliases: ['japan', 'jp', 'japon', 'tokyo', 'osaka'] },
+  { region: 'asia', aliases: ['singapore', 'sg', 'singapour'] },
+  { region: 'asia', aliases: ['india', 'in', 'inde', 'bengaluru', 'bangalore', 'mumbai', 'delhi'] },
+  { region: 'asia', aliases: ['south korea', 'kr', 'coree du sud', 'seoul'] },
+  { region: 'asia', aliases: ['philippines', 'ph', 'manila', 'muntinlupa', 'cebu'] },
+  { region: 'asia', aliases: ['vietnam', 'vn', 'indonesia', 'id', 'indonesie', 'jakarta', 'malaysia', 'my', 'malaisie', 'thailand', 'th', 'thailande'] },
+  { region: 'asia', aliases: ['uae', 'ae', 'united arab emirates', 'emirats arabes unis', 'dubai', 'abu dhabi', 'qatar', 'qa', 'saudi arabia', 'sa', 'arabie saoudite', 'taiwan', 'tw', 'hong kong', 'hk'] },
+  { region: 'oceania', aliases: ['australia', 'au', 'australie', 'sydney', 'melbourne', 'brisbane', 'perth'] },
+  { region: 'oceania', aliases: ['new zealand', 'nz', 'nouvelle-zelande', 'auckland', 'wellington', 'fiji', 'fj'] },
 ];
 
 function normGeo(v: string): string {
@@ -262,12 +263,13 @@ function matchesClientGeography(job: JobListing, countryInput: string): boolean 
 function isLiveApiFeedJob(job: JobListing): boolean {
   return (
     job.id.startsWith('ats_') ||
+    job.id.startsWith('feed_') ||
     job.id.startsWith('arbeitnow-') ||
     job.id.startsWith('remotive-') ||
     job.id.startsWith('themuse-') ||
-    job.id.startsWith('feed_jobicy_') ||
-    job.id.startsWith('feed_himalayas_') ||
-    /arbeitnow|remotive|the muse|jobicy|himalayas|greenhouse|lever|ashby|workday|smartrecruiters|official ats/i.test(job.sourceName)
+    /arbeitnow|remotive|the muse|jobicy|himalayas|greenhouse|lever|ashby|workday|smartrecruiters|official ats|adzuna|jooble|workingnomads|reliefweb/i.test(
+      job.sourceName || ''
+    )
   );
 }
 
@@ -305,8 +307,8 @@ export function GlobalJobSearch({
   const [company, setCompany] = useState('');
   const [datePosted, setDatePosted] = useState('');
   const [sourceFilter, setSourceFilter] = useState<JobFeedSource>('all');
+  const [sortBy, setSortBy] = useState<'match' | 'recent'>('match');
   const [showAdvanced, setShowAdvanced] = useState(false);
-  const [showMap, setShowMap] = useState(true);
 
   const [selectedId, setSelectedId] = useState<string>(jobs[0]?.id ?? '');
   const [loading, setLoading] = useState(false);
@@ -361,34 +363,36 @@ export function GlobalJobSearch({
     const lng = languages.trim().toLowerCase();
     const minSalNum = Number(minSalary.replace(/[^0-9]/g, '')) || 0;
 
-    return jobs.filter((job) => {
+    const matched = jobs.filter((job) => {
       if (sourceFilter === 'employer_portal' && !job.isEmployerDirect) return false;
       if (sourceFilter === 'live_feeds' && !isLiveApiFeedJob(job)) return false;
       if (sourceFilter === 'ai_search' && (job.isEmployerDirect || isLiveApiFeedJob(job))) {
         return false;
       }
+      const jobSkills = Array.isArray(job.skills) ? job.skills : [];
+      const jobLanguages = Array.isArray(job.languages) ? job.languages : [];
       if (
         q &&
-        !`${job.title} ${job.company} ${job.description} ${job.skills.join(' ')}`
+        !`${job.title || ''} ${job.company || ''} ${job.description || ''} ${jobSkills.join(' ')}`
           .toLowerCase()
           .includes(q)
       ) {
         return false;
       }
       if (ctry && !matchesClientGeography(job, country)) return false;
-      if (cty && !normGeo(job.city).includes(normGeo(city))) return false;
+      if (cty && !normGeo(job.city || '').includes(normGeo(city))) return false;
       if (workMode && job.workMode !== workMode) return false;
       if (contractType && job.contractType !== contractType) return false;
       if (
         experienceLevel &&
-        !job.experienceLevel.toLowerCase().includes(experienceLevel.toLowerCase())
+        !(job.experienceLevel || '').toLowerCase().includes(experienceLevel.toLowerCase())
       ) {
         return false;
       }
-      if (deg && !job.degreeRequired.toLowerCase().includes(deg)) return false;
-      if (skl && !job.skills.some((s) => s.toLowerCase().includes(skl))) return false;
-      if (lng && !job.languages.some((l) => l.toLowerCase().includes(lng))) return false;
-      if (comp && !job.company.toLowerCase().includes(comp)) return false;
+      if (deg && !(job.degreeRequired || '').toLowerCase().includes(deg)) return false;
+      if (skl && !jobSkills.some((s) => s.toLowerCase().includes(skl))) return false;
+      if (lng && !jobLanguages.some((l) => l.toLowerCase().includes(lng))) return false;
+      if (comp && !(job.company || '').toLowerCase().includes(comp)) return false;
       if (minSalNum > 0 && job.salaryMinAnnualUsd && job.salaryMinAnnualUsd < minSalNum) {
         return false;
       }
@@ -401,8 +405,18 @@ export function GlobalJobSearch({
       }
       return true;
     });
+
+    return [...matched].sort((a, b) => {
+      if (sortBy === 'recent') {
+        const ta = Date.parse(a.publishedDate || '') || 0;
+        const tb = Date.parse(b.publishedDate || '') || 0;
+        return tb - ta;
+      }
+      return computeBaselineMatch(profile, b).score - computeBaselineMatch(profile, a).score;
+    });
   }, [
     jobs,
+    profile,
     query,
     country,
     city,
@@ -416,6 +430,7 @@ export function GlobalJobSearch({
     company,
     datePosted,
     sourceFilter,
+    sortBy,
   ]);
 
   const selectedJob =
@@ -462,6 +477,15 @@ export function GlobalJobSearch({
         const keptLiveFeeds = jobs.filter((j) => isLiveApiFeedJob(j) && !existingFeedIds.has(j.id));
         onJobsUpdate([...result.jobs, ...keptLiveFeeds]);
         setSelectedId(result.jobs[0].id);
+        setSourceFilter('all');
+      } else if (!result.searchSummary) {
+        setError(
+          L(
+            lang,
+            'Aucune offre vérifiable trouvée pour cette recherche exacte. Essayez un intitulé plus large ou actualisez les flux directs.',
+            'No verifiable listings matched this exact search. Try broadening your role or refreshing Live Feeds.'
+          )
+        );
       }
       setSearchSummary(result.searchSummary || null);
       setGroundingSources(result.groundingSources || []);
@@ -511,42 +535,6 @@ export function GlobalJobSearch({
     setCountry(regionQuery);
     setCity('');
     void handleLoadLiveFeeds(regionQuery);
-  };
-
-  const handleSearchByGeoLocation = async (loc: { country: string; city: string }) => {
-    setCountry(loc.country);
-    setCity(loc.city);
-    setLoading(true);
-    setError(null);
-    try {
-      const result = await searchGlobalJobs({
-        query: query || profile.currentTitle,
-        country: loc.country,
-        city: loc.city,
-        workMode,
-        contractType,
-        experienceLevel,
-        degree,
-        skills,
-        languages,
-        minSalary,
-        company,
-        datePosted,
-        lang,
-      });
-      if (result.jobs.length > 0) {
-        const existingFeedIds = new Set(result.jobs.map((j) => j.id));
-        const keptLiveFeeds = jobs.filter((j) => isLiveApiFeedJob(j) && !existingFeedIds.has(j.id));
-        onJobsUpdate([...result.jobs, ...keptLiveFeeds]);
-        setSelectedId(result.jobs[0].id);
-      }
-      setSearchSummary(result.searchSummary || null);
-      setGroundingSources(result.groundingSources || []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Error running geographic job search.');
-    } finally {
-      setLoading(false);
-    }
   };
 
   return (
@@ -680,23 +668,6 @@ export function GlobalJobSearch({
 
               <button
                 type="button"
-                onClick={() => setShowMap((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-md border font-medium transition-colors whitespace-nowrap ${
-                  showMap
-                    ? 'bg-jf-blue border-jf-sky/50 text-white'
-                    : 'bg-jf-dark hover:bg-jf-blue border-jf-sky/30 text-white'
-                }`}
-              >
-                <MapPin className="w-3.5 h-3.5 text-jf-sky" />
-                <span>
-                  {showMap
-                    ? L(lang, 'Masquer la carte (OSM)', 'Hide Map (OSM)')
-                    : L(lang, 'Carte des opportunités (OSM)', 'Opportunities Map (OSM)')}
-                </span>
-              </button>
-
-              <button
-                type="button"
                 onClick={handleResetFilters}
                 className="text-jf-sky/80 hover:text-white transition-colors whitespace-nowrap"
               >
@@ -763,29 +734,25 @@ export function GlobalJobSearch({
           ))}
         </div>
 
-        {feedProviders.length > 0 && (
-          <div className="text-xs text-slate-600 font-mono">
-            {tr.common.liveFeeds}: {feedProviders.join(' · ')}
+        <div className="flex flex-wrap items-center gap-3">
+          {feedProviders.length > 0 && (
+            <div className="text-xs text-slate-600 font-mono">
+              {tr.common.liveFeeds}: {feedProviders.join(' · ')}
+            </div>
+          )}
+          <div className="flex items-center gap-1.5 text-xs text-slate-600">
+            <span>{L(lang, 'Trier :', 'Sort:')}</span>
+            <select
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as 'match' | 'recent')}
+              className="px-2.5 py-1.5 text-xs font-medium bg-white border border-jf-border rounded-lg text-jf-navy focus:outline-none focus:ring-2 focus:ring-jf-blue"
+            >
+              <option value="match">{L(lang, 'Meilleur match %', 'Best Match %')}</option>
+              <option value="recent">{L(lang, 'Plus récentes', 'Most Recent')}</option>
+            </select>
           </div>
-        )}
+        </div>
       </div>
-
-      {/* Interactive Free OpenStreetMap + Leaflet Opportunities Map */}
-      {showMap && (
-        <CareerLocationMapHub
-          lang={lang}
-          defaultCountry={country}
-          defaultCity={city}
-          jobs={filteredJobs}
-          compact
-          onSelectLocation={({ country: selectedCtry, city: selectedCty }) => {
-            if (selectedCtry) setCountry(selectedCtry);
-            if (selectedCty) setCity(selectedCty);
-          }}
-          onSearchOpportunities={(loc) => void handleSearchByGeoLocation(loc)}
-          onSelectJob={(jobId) => setSelectedId(jobId)}
-        />
-      )}
 
       {/* Complete 16-Filter Matrix */}
       {showAdvanced && (
@@ -960,7 +927,7 @@ export function GlobalJobSearch({
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
         {/* Left List */}
         <div className="xl:col-span-5 bg-white border border-slate-200 rounded-xl overflow-hidden divide-y divide-slate-200">
-          {loading ? (
+          {loading || (feedsLoading && filteredJobs.length === 0) ? (
             <div className="p-6 space-y-5">
               {[1, 2, 3, 4].map((i) => (
                 <div key={i} className="space-y-2.5 animate-pulse">
@@ -979,16 +946,27 @@ export function GlobalJobSearch({
               </p>
               <p className="text-xs text-slate-500">
                 {lang === 'fr'
-                  ? 'Lancez une recherche étendue en direct pour explorer les offres mondiales actuelles sur le web.'
-                  : 'Run an extended live search to retrieve current global job openings from the web.'}
+                  ? 'Actualisez les flux officiels ou lancez une recherche étendue en direct pour explorer les offres mondiales actuelles.'
+                  : 'Refresh live official feeds or run an extended live search to retrieve current global job openings.'}
               </p>
-              <button
-                type="button"
-                onClick={() => handleLiveAiSearch()}
-                className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors"
-              >
-                {lang === 'fr' ? 'Lancer une recherche étendue' : 'Run Extended Global Search'}
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => void handleLoadLiveFeeds()}
+                  disabled={feedsLoading}
+                  className="px-4 py-2 text-xs font-medium text-jf-navy bg-jf-ice hover:bg-jf-soft border border-jf-border rounded-lg transition-colors cursor-pointer"
+                >
+                  {lang === 'fr' ? 'Actualiser les flux directs' : 'Refresh Live Feeds'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleLiveAiSearch()}
+                  disabled={loading}
+                  className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-lg transition-colors cursor-pointer"
+                >
+                  {lang === 'fr' ? 'Lancer une recherche étendue' : 'Run Extended Global Search'}
+                </button>
+              </div>
             </div>
           ) : (
             filteredJobs.map((job) => {
@@ -1224,7 +1202,11 @@ export function GlobalJobSearch({
                           {lang === 'fr' ? 'Compétences clés' : 'Key Skills'}
                         </div>
                         <p className="text-sm text-slate-800">
-                          {selectedJob.skills.join(' · ')}
+                          {(Array.isArray(selectedJob.skills) && selectedJob.skills.length > 0
+                            ? selectedJob.skills.join(' · ')
+                            : lang === 'fr'
+                              ? 'Voir l’offre officielle'
+                              : 'See official listing')}
                         </p>
                       </div>
                       <div>
@@ -1232,7 +1214,9 @@ export function GlobalJobSearch({
                           {lang === 'fr' ? 'Langues & Recrutement' : 'Languages & Hiring Team'}
                         </div>
                         <p className="text-sm text-slate-800">
-                          {selectedJob.languages.join(' · ')}
+                          {(Array.isArray(selectedJob.languages) && selectedJob.languages.length > 0
+                            ? selectedJob.languages.join(' · ')
+                            : 'English')}
                           {selectedJob.recruiterHint ? ` — ${selectedJob.recruiterHint}` : ''}
                         </p>
                       </div>

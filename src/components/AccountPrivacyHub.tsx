@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   Check,
+  CheckCircle2,
   Cloud,
   CreditCard,
   Download,
@@ -11,6 +13,7 @@ import {
   LogOut,
   RefreshCw,
   Shield,
+  Ticket,
   Trash2,
   X,
 } from 'lucide-react';
@@ -30,6 +33,7 @@ import {
   fetchBillingStatus,
   fetchUserGeoConsentApi,
   openBillingPortal,
+  redeemPromoCodeApi,
   saveUserGeoConsentApi,
   syncBillingStatus,
 } from '../utils/api';
@@ -96,6 +100,10 @@ export function AccountPrivacyHub({
   const [gpsCoords, setGpsCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [gpsBusy, setGpsBusy] = useState(false);
   const [gpsStatusMsg, setGpsStatusMsg] = useState<string | null>(null);
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [promoSubmitting, setPromoSubmitting] = useState(false);
+  const [promoError, setPromoError] = useState<string | null>(null);
+  const [promoSuccess, setPromoSuccess] = useState<string | null>(null);
 
   useEffect(() => {
     if (!user?.uid) return;
@@ -246,6 +254,55 @@ export function AccountPrivacyHub({
     setBilling(res);
     onBillingUpdated?.(res);
     return res;
+  };
+
+  const handleRedeemPromoCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPromoError(null);
+    setPromoSuccess(null);
+
+    if (!user) {
+      onSignIn();
+      return;
+    }
+
+    const cleaned = promoCodeInput.trim().toUpperCase();
+    if (!cleaned) {
+      setPromoError(
+        L(
+          lang,
+          'Veuillez saisir votre code promotionnel avant de valider.',
+          'Please enter your promotional code before submitting.'
+        )
+      );
+      return;
+    }
+
+    setPromoSubmitting(true);
+    try {
+      const res = await redeemPromoCodeApi(cleaned);
+      setPromoCodeInput('');
+      setPromoSuccess(
+        L(
+          lang,
+          `Code ${res.code} validé ! Votre abonnement ${res.planName} (Promotionnel) est actif immédiatement, sans carte bancaire ni paiement Stripe.`,
+          `Code ${res.code} redeemed! Your ${res.planName} (Promotional) plan is active immediately, with no credit card or Stripe payment required.`
+        )
+      );
+      await reloadBilling();
+    } catch (err) {
+      setPromoError(
+        err instanceof Error
+          ? err.message
+          : L(
+              lang,
+              'Impossible de valider ce code promotionnel.',
+              'Unable to redeem this promotional code.'
+            )
+      );
+    } finally {
+      setPromoSubmitting(false);
+    }
   };
 
   useEffect(() => {
@@ -746,30 +803,132 @@ export function AccountPrivacyHub({
 
           {billing?.subscription && billing.subscription.status !== 'free' && (
             <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-lg bg-jf-ice/60 border border-jf-border text-xs text-jf-navy">
-              <div>
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold">
                   {L(lang, 'Abonnement actuel :', 'Current subscription:')}
-                </span>{' '}
+                </span>
                 <span>
                   {billing.subscription.planId === 'candidate_premium'
-                    ? L(lang, 'Plan Premium (29,99 $ / mois)', 'Candidate Premium ($29.99 / month)')
+                    ? L(lang, 'Plan Premium', 'Candidate Premium')
                     : billing.subscription.planId === 'candidate_starter'
-                      ? L(lang, 'Plan Professionnel (15,00 $ / mois)', 'Candidate Professional ($15.00 / month)')
+                      ? L(lang, 'Plan Professional', 'Candidate Professional')
                       : L(lang, 'Gratuit', 'Free')}
-                </span>{' '}
-                ·{' '}
+                </span>
+                <span>·</span>
                 <span className="font-semibold uppercase text-jf-blue">
                   {billing.subscription.status}
                 </span>
+                {billing.subscription.billingSource === 'promotional' && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold text-[11px]">
+                    <Ticket className="w-3 h-3" />
+                    {L(lang, 'Promotionnel', 'Promotional')}
+                  </span>
+                )}
+                {billing.subscription.grantReason && (
+                  <span className="text-[11px] text-slate-600">
+                    ({billing.subscription.grantReason})
+                  </span>
+                )}
               </div>
-              {billing.subscription.currentPeriodEnd && (
+              {billing.subscription.currentPeriodEnd ? (
                 <span className="text-slate-600">
                   {L(lang, 'Renouvellement / échéance :', 'Renewal / period end:')}{' '}
                   {billing.subscription.currentPeriodEnd.slice(0, 10)}
                 </span>
-              )}
+              ) : billing.subscription.billingSource === 'promotional' ? (
+                <span className="text-slate-600">
+                  {L(lang, 'Offert · Sans facturation Stripe', 'Complimentary · No Stripe billing')}
+                </span>
+              ) : null}
             </div>
           )}
+
+          {/* Promotional Code Activation */}
+          <div className="rounded-xl border border-jf-border bg-jf-ice/40 p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <div className="inline-flex items-center gap-2 text-xs font-bold text-jf-navy">
+                  <Ticket className="w-4 h-4 text-jf-blue" />
+                  <span>{L(lang, 'Code promotionnel', 'Promotional code')}</span>
+                </div>
+                <p className="text-xs text-slate-600">
+                  {L(
+                    lang,
+                    'Saisissez un code promotionnel JOBFOUNDS pour activer immédiatement votre plan Professional ou Premium gratuitement, sans carte bancaire et sans paiement Stripe.',
+                    'Enter a JOBFOUNDS promotional code to activate your Professional or Premium plan immediately for free, with no credit card or Stripe payment.'
+                  )}
+                </p>
+              </div>
+            </div>
+
+            {!user ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <span className="text-xs text-slate-600">
+                  {L(
+                    lang,
+                    'Connectez-vous ou créez un compte pour valider votre code promotionnel.',
+                    'Sign in or create an account to redeem your promotional code.'
+                  )}
+                </span>
+                <button
+                  type="button"
+                  onClick={onSignIn}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-jf-navy hover:bg-jf-dark text-white text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>{L(lang, 'Se connecter pour utiliser un code', 'Sign in to redeem a code')}</span>
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleRedeemPromoCode} className="flex flex-col sm:flex-row gap-2.5">
+                <input
+                  type="text"
+                  value={promoCodeInput}
+                  onChange={(e) => {
+                    setPromoCodeInput(e.target.value.toUpperCase());
+                    if (promoError) setPromoError(null);
+                  }}
+                  placeholder={L(lang, 'Ex : JF-PRO-7K9M2X', 'e.g. JF-PRO-7K9M2X')}
+                  maxLength={48}
+                  autoComplete="off"
+                  spellCheck={false}
+                  disabled={promoSubmitting}
+                  className="flex-1 px-3.5 py-2 text-xs font-mono uppercase tracking-wider bg-white border border-jf-border rounded-lg text-jf-navy placeholder:text-slate-400 focus:outline-none focus:border-jf-blue"
+                />
+                <button
+                  type="submit"
+                  disabled={promoSubmitting || !promoCodeInput.trim()}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-jf-blue hover:bg-jf-blue-hover text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
+                >
+                  {promoSubmitting ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>{L(lang, 'Validation…', 'Validating…')}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>{L(lang, 'Valider le code', 'Redeem code')}</span>
+                    </>
+                  )}
+                </button>
+              </form>
+            )}
+
+            {promoError && (
+              <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{promoError}</span>
+              </div>
+            )}
+
+            {promoSuccess && (
+              <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{promoSuccess}</span>
+              </div>
+            )}
+          </div>
 
           {billingLoading ? (
             <div className="flex items-center gap-2 text-xs text-slate-500 py-4">

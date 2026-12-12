@@ -41,7 +41,7 @@ import {
   recordUserGeoEvent,
   saveUserExplicitGpsConsent,
 } from './serverSuperAdminDb.ts';
-import { resolveIpGeoForRequest } from './serverGeoIp.ts';
+import { parseDeviceInfoFromRequest, resolveIpGeoForRequest } from './serverGeoIp.ts';
 import { getResendFromEmail } from './serverApplicationEngine.ts';
 import {
   type AuthedRequest,
@@ -62,6 +62,10 @@ import {
   requireFirebaseAuth,
   resolveAdminAccess,
 } from './serverSecurity.ts';
+import {
+  getTurnstilePublicConfig,
+  verifyTurnstileForRequest,
+} from './serverTurnstile.ts';
 
 // Ensure dynamic SQLite admin_roles, granular RBAC, and account moderation lookups are always active
 registerAdminEmailChecker(isEmailInAdminRoles);
@@ -715,9 +719,25 @@ export function createAuthRouter(): express.Router {
     bucketPrefix: 'account_workspace',
   });
 
+  // 0. GET /api/auth/turnstile-config — Public widget config (never exposes secret key)
+  router.get('/auth/turnstile-config', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json(getTurnstilePublicConfig());
+  });
+
   // 1. POST /api/auth/register — Create unverified account + send 5-digit code by email
   router.post('/auth/register', registerLimiter, async (req, res) => {
     try {
+      const turnstile = await verifyTurnstileForRequest(req, ['register']);
+      if (!turnstile.ok) {
+        res.status(turnstile.status).json({
+          code: turnstile.code,
+          error: turnstile.error,
+          turnstileResetRequired: true,
+        });
+        return;
+      }
+
       const firstName = clampStr(req.body?.firstName, 60);
       const lastName = clampStr(req.body?.lastName, 60);
       const rawFullName = clampStr(req.body?.fullName, 120);
@@ -809,7 +829,8 @@ export function createAuthRouter(): express.Router {
         accountRole,
       });
 
-      // Capture approximate IP geolocation on signup non-blockingly (never claims GPS precision)
+      // Capture approximate IP geolocation + device (Android/iOS/Desktop) on signup non-blockingly
+      const signupDevice = parseDeviceInfoFromRequest(req);
       void resolveIpGeoForRequest(req)
         .then((geo) => {
           recordUserGeoEvent({
@@ -817,6 +838,10 @@ export function createAuthRouter(): express.Router {
             email: created.email,
             isSignup: true,
             ...geo,
+            deviceType: signupDevice.deviceType,
+            deviceLabel: signupDevice.deviceLabel,
+            osName: signupDevice.osName,
+            browserName: signupDevice.browserName,
           });
         })
         .catch(() => {});
@@ -844,6 +869,16 @@ export function createAuthRouter(): express.Router {
   // 2. POST /api/auth/login — Authenticate with email & password; block workspace if not verified
   router.post('/auth/login', loginLimiter, async (req, res) => {
     try {
+      const turnstile = await verifyTurnstileForRequest(req, ['login']);
+      if (!turnstile.ok) {
+        res.status(turnstile.status).json({
+          code: turnstile.code,
+          error: turnstile.error,
+          turnstileResetRequired: true,
+        });
+        return;
+      }
+
       const email = clampStr(req.body?.email, 200).toLowerCase();
       const password = typeof req.body?.password === 'string' ? req.body.password : '';
 
@@ -877,7 +912,8 @@ export function createAuthRouter(): express.Router {
       const token = issueAppSessionToken(user);
       setSessionCookie(req, res, token);
 
-      // Capture approximate last-login IP geolocation non-blockingly
+      // Capture approximate last-login IP geolocation + device non-blockingly
+      const loginDevice = parseDeviceInfoFromRequest(req);
       void resolveIpGeoForRequest(req)
         .then((geo) => {
           recordUserGeoEvent({
@@ -885,6 +921,10 @@ export function createAuthRouter(): express.Router {
             email: user.email,
             isSignup: false,
             ...geo,
+            deviceType: loginDevice.deviceType,
+            deviceLabel: loginDevice.deviceLabel,
+            osName: loginDevice.osName,
+            browserName: loginDevice.browserName,
           });
         })
         .catch(() => {});
@@ -927,8 +967,18 @@ export function createAuthRouter(): express.Router {
   });
 
   // 3. POST /api/auth/verify-code — Validate 5-digit code and unlock account
-  router.post('/auth/verify-code', verifyLimiter, (req: AuthedRequest, res) => {
+  router.post('/auth/verify-code', verifyLimiter, async (req: AuthedRequest, res) => {
     try {
+      const turnstile = await verifyTurnstileForRequest(req, ['verify_code']);
+      if (!turnstile.ok) {
+        res.status(turnstile.status).json({
+          code: turnstile.code,
+          error: turnstile.error,
+          turnstileResetRequired: true,
+        });
+        return;
+      }
+
       const rawCode = clampStr(req.body?.code, 10);
       const bodyEmail = clampStr(req.body?.email, 200).toLowerCase();
 
@@ -980,6 +1030,16 @@ export function createAuthRouter(): express.Router {
   // 4. POST /api/auth/resend-code — Rate-limited 60s cooldown resend of a fresh 5-digit code
   router.post('/auth/resend-code', resendLimiter, async (req: AuthedRequest, res) => {
     try {
+      const turnstile = await verifyTurnstileForRequest(req, ['resend_code', 'verify_code']);
+      if (!turnstile.ok) {
+        res.status(turnstile.status).json({
+          code: turnstile.code,
+          error: turnstile.error,
+          turnstileResetRequired: true,
+        });
+        return;
+      }
+
       const bodyEmail = clampStr(req.body?.email, 200).toLowerCase();
       let user: AuthUserRecord | null = null;
       if (req.authUser?.uid) {
@@ -1039,6 +1099,16 @@ export function createAuthRouter(): express.Router {
   // 5. POST /api/auth/forgot-password — Request a 5-digit password reset code
   router.post('/auth/forgot-password', resetLimiter, async (req, res) => {
     try {
+      const turnstile = await verifyTurnstileForRequest(req, ['forgot_password', 'reset_password']);
+      if (!turnstile.ok) {
+        res.status(turnstile.status).json({
+          code: turnstile.code,
+          error: turnstile.error,
+          turnstileResetRequired: true,
+        });
+        return;
+      }
+
       const email = clampStr(req.body?.email, 200).toLowerCase();
       if (!EMAIL_REGEX.test(email)) {
         res.status(400).json({ error: 'Veuillez saisir une adresse e-mail valide.' });
@@ -1091,8 +1161,18 @@ export function createAuthRouter(): express.Router {
   });
 
   // 6. POST /api/auth/reset-password — Verify 5-digit reset code & set new password
-  router.post('/auth/reset-password', resetLimiter, (req, res) => {
+  router.post('/auth/reset-password', resetLimiter, async (req, res) => {
     try {
+      const turnstile = await verifyTurnstileForRequest(req, ['reset_password']);
+      if (!turnstile.ok) {
+        res.status(turnstile.status).json({
+          code: turnstile.code,
+          error: turnstile.error,
+          turnstileResetRequired: true,
+        });
+        return;
+      }
+
       const email = clampStr(req.body?.email, 200).toLowerCase();
       const code = clampStr(req.body?.code, 10);
       const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
@@ -1196,6 +1276,7 @@ export function createAuthRouter(): express.Router {
         email: req.authUser.email,
         provider: 'firebase',
       });
+      const sessionDevice = parseDeviceInfoFromRequest(req);
       void resolveIpGeoForRequest(req)
         .then((geo) => {
           recordUserGeoEvent({
@@ -1203,6 +1284,10 @@ export function createAuthRouter(): express.Router {
             email: req.authUser!.email,
             isSignup: false,
             ...geo,
+            deviceType: sessionDevice.deviceType,
+            deviceLabel: sessionDevice.deviceLabel,
+            osName: sessionDevice.osName,
+            browserName: sessionDevice.browserName,
           });
         })
         .catch(() => {});

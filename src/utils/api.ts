@@ -94,6 +94,35 @@ export interface AppAuthUser {
   provider: 'password' | 'firebase';
 }
 
+export interface TurnstilePublicConfig {
+  enabled: boolean;
+  configured: boolean;
+  misconfigured: boolean;
+  siteKey: string | null;
+}
+
+export async function fetchTurnstileConfig(): Promise<TurnstilePublicConfig> {
+  try {
+    const res = await fetch('/api/auth/turnstile-config', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      return { enabled: false, configured: false, misconfigured: false, siteKey: null };
+    }
+    const data = (await res.json()) as Partial<TurnstilePublicConfig>;
+    return {
+      enabled: Boolean(data.enabled),
+      configured: Boolean(data.configured),
+      misconfigured: Boolean(data.misconfigured),
+      siteKey: typeof data.siteKey === 'string' && data.siteKey ? data.siteKey : null,
+    };
+  } catch {
+    return { enabled: false, configured: false, misconfigured: false, siteKey: null };
+  }
+}
+
 export function authRegisterWithPassword(payload: {
   firstName?: string;
   lastName?: string;
@@ -101,6 +130,7 @@ export function authRegisterWithPassword(payload: {
   email: string;
   password: string;
   accountRole?: 'candidate' | 'recruiter';
+  turnstileToken?: string;
 }) {
   return postJson<{
     user: AppAuthUser;
@@ -113,7 +143,11 @@ export function authRegisterWithPassword(payload: {
   }>('/api/auth/register', payload);
 }
 
-export function authLoginWithPassword(payload: { email: string; password: string }) {
+export function authLoginWithPassword(payload: {
+  email: string;
+  password: string;
+  turnstileToken?: string;
+}) {
   return postJson<{
     user: AppAuthUser;
     token: string;
@@ -124,7 +158,11 @@ export function authLoginWithPassword(payload: { email: string; password: string
   }>('/api/auth/login', payload);
 }
 
-export function authVerifyEmailCode(payload: { email: string; code: string }) {
+export function authVerifyEmailCode(payload: {
+  email: string;
+  code: string;
+  turnstileToken?: string;
+}) {
   return postJson<{
     verified: boolean;
     user: AppAuthUser;
@@ -133,7 +171,10 @@ export function authVerifyEmailCode(payload: { email: string; code: string }) {
   }>('/api/auth/verify-code', payload);
 }
 
-export function authResendVerificationCode(payload: { email: string }) {
+export function authResendVerificationCode(payload: {
+  email: string;
+  turnstileToken?: string;
+}) {
   return postJson<{
     alreadyVerified?: boolean;
     user?: AppAuthUser;
@@ -145,7 +186,10 @@ export function authResendVerificationCode(payload: { email: string }) {
   }>('/api/auth/resend-code', payload);
 }
 
-export function authForgotPassword(payload: { email: string }) {
+export function authForgotPassword(payload: {
+  email: string;
+  turnstileToken?: string;
+}) {
   return postJson<{
     emailSent: boolean;
     emailReason: string;
@@ -158,6 +202,7 @@ export function authResetPassword(payload: {
   email: string;
   code: string;
   newPassword: string;
+  turnstileToken?: string;
 }) {
   return postJson<{
     reset: boolean;
@@ -1562,16 +1607,32 @@ export interface BillingStatusResponse {
     uid: string;
     email: string;
     planId: BillingPlanId;
-    status: 'free' | 'active' | 'trialing' | 'past_due' | 'canceled' | 'incomplete';
+    status: 'free' | 'active' | 'trialing' | 'past_due' | 'canceled' | 'incomplete' | 'suspended' | 'expired';
+    billingSource?: BillingSourceType;
     stripeCustomerId: string;
     stripeSubscriptionId: string;
+    startedAt?: string | null;
+    expiresAt?: string | null;
     currentPeriodEnd: string | null;
+    grantReason?: string;
     updatedAt: string;
   };
 }
 
 export function fetchBillingStatus() {
   return requestJson<BillingStatusResponse>('GET', '/api/billing/status');
+}
+
+export function redeemPromoCodeApi(code: string) {
+  return requestJson<{
+    ok: boolean;
+    code: string;
+    planId: 'candidate_starter' | 'candidate_premium';
+    planName: string;
+    billingSource: 'promotional';
+    subscription: BillingStatusResponse['subscription'];
+    entitlements: BillingEntitlements;
+  }>('POST', '/api/billing/promo/redeem', { code });
 }
 
 export function createBillingCheckout(planId: 'candidate_starter' | 'candidate_premium') {
@@ -1810,6 +1871,13 @@ export interface AdminNewsletterSubscriber {
   email: string;
   lang: string;
   source: string;
+  country?: string;
+  countryCode?: string;
+  city?: string;
+  deviceType?: string;
+  deviceLabel?: string;
+  osName?: string;
+  browserName?: string;
   createdAt: string;
 }
 
@@ -1818,6 +1886,32 @@ export function fetchAdminNewsletterSubscribers() {
     total: number;
     subscribers: AdminNewsletterSubscriber[];
   }>('GET', '/api/admin/newsletter/subscribers');
+}
+
+export async function trackSiteVisit(payload: {
+  visitorId: string;
+  path: string;
+  referrer?: string;
+  lang?: string;
+}): Promise<void> {
+  try {
+    const token = await resolveBearerToken();
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    await fetch('/api/telemetry/visit', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(payload),
+      keepalive: true,
+    });
+  } catch {
+    // Silent telemetry failure so visitor UX is never impacted
+  }
 }
 
 // =============================================================================
@@ -2529,6 +2623,12 @@ export interface SuperAdminUserItem {
   signupIp?: string;
   lastLoginIp?: string;
   lastLoginAt: string;
+  deviceType?: string;
+  deviceLabel?: string;
+  osName?: string;
+  browserName?: string;
+  signupDeviceType?: string;
+  signupDeviceLabel?: string;
   gpsConsentGranted: boolean;
   planId: 'free' | 'candidate_starter' | 'candidate_premium';
   subscriptionStatus: string;
@@ -3026,6 +3126,65 @@ export function fetchUserGeoConsentApi() {
   }>('GET', '/api/auth/geo-consent');
 }
 
+export interface SiteVisitItem {
+  id: number;
+  visitorId: string;
+  isAuthenticated: boolean;
+  uid: string;
+  email: string;
+  path: string;
+  referrer: string;
+  lang: string;
+  country: string;
+  countryCode: string;
+  region: string;
+  city: string;
+  timezone: string;
+  geoSource: string;
+  deviceType: string;
+  deviceLabel: string;
+  osName: string;
+  browserName: string;
+  createdAt: string;
+}
+
+export interface SuperAdminVisitorsResponse {
+  summary: {
+    totalVisits: number;
+    uniqueVisitors: number;
+    anonymousVisits: number;
+    authenticatedVisits: number;
+    visitsToday: number;
+    visitsLast7d: number;
+    newsletterTotal: number;
+  };
+  byDevice: Array<{ deviceType: string; count: number; percent: number }>;
+  byCountry: Array<{
+    country: string;
+    countryCode: string;
+    visits: number;
+    uniqueVisitors: number;
+  }>;
+  recentVisits: SiteVisitItem[];
+}
+
+export function fetchSuperAdminVisitors(params?: {
+  days?: number;
+  country?: string;
+  deviceType?: string;
+  authFilter?: 'all' | 'anonymous' | 'authenticated';
+  limit?: number;
+}) {
+  const qs = new URLSearchParams();
+  if (params?.days) qs.set('days', String(params.days));
+  if (params?.country) qs.set('country', params.country);
+  if (params?.deviceType && params.deviceType !== 'all') qs.set('deviceType', params.deviceType);
+  if (params?.authFilter && params.authFilter !== 'all') qs.set('authFilter', params.authFilter);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return requestJson<SuperAdminVisitorsResponse>('GET', `/api/super-admin/visitors${suffix}`);
+}
+
 export function saveUserGeoConsentApi(payload: {
   consentGranted: boolean;
   lat?: number | null;
@@ -3042,6 +3201,76 @@ export function saveUserGeoConsentApi(payload: {
   }>('POST', '/api/auth/geo-consent', payload);
 }
 
+export interface SuperAdminPromoCodeItem {
+  code: string;
+  planId: 'candidate_starter' | 'candidate_premium';
+  isActive: boolean;
+  status: 'available' | 'used' | 'disabled';
+  maxUses: number;
+  usedCount: number;
+  usedByUid: string;
+  usedByEmail: string;
+  usedByName: string;
+  usedAt: string | null;
+  durationDays: number | null;
+  note: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
+export interface SuperAdminPromoCodesResponse {
+  count: number;
+  summary: {
+    total: number;
+    available: number;
+    used: number;
+    disabled: number;
+    proTotal: number;
+    proAvailable: number;
+    premTotal: number;
+    premAvailable: number;
+  };
+  promoCodes: SuperAdminPromoCodeItem[];
+}
 
+export function fetchSuperAdminPromoCodes(params?: {
+  status?: string;
+  planId?: string;
+  q?: string;
+}) {
+  const qs = new URLSearchParams();
+  if (params?.status && params.status !== 'all') qs.set('status', params.status);
+  if (params?.planId && params.planId !== 'all') qs.set('planId', params.planId);
+  if (params?.q && params.q.trim()) qs.set('q', params.q.trim());
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return requestJson<SuperAdminPromoCodesResponse>(
+    'GET',
+    `/api/super-admin/promo-codes${suffix}`
+  );
+}
+
+export function createSuperAdminPromoCode(payload: {
+  planId: 'candidate_starter' | 'candidate_premium';
+  code?: string;
+  durationDays?: number | null;
+  note?: string;
+}) {
+  return requestJson<{ ok: boolean; promoCode: SuperAdminPromoCodeItem }>(
+    'POST',
+    '/api/super-admin/promo-codes',
+    payload
+  );
+}
+
+export function toggleSuperAdminPromoCode(
+  code: string,
+  payload: { isActive: boolean; reason?: string }
+) {
+  return requestJson<{ ok: boolean; promoCode: SuperAdminPromoCodeItem }>(
+    'PATCH',
+    `/api/super-admin/promo-codes/${encodeURIComponent(code)}/toggle`,
+    payload
+  );
+}
 

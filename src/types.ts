@@ -640,12 +640,20 @@ export interface SalaryVisaReport {
     p75: string;
     executive: string;
   };
+  estimatedNetMonthly?: string;
+  effectiveTaxRate?: string;
+  costOfLivingMonthly?: string;
   marketContext: string;
   visaPathways: Array<{
     name: string;
     eligibility: string;
     typicalTimeline: string;
     employerSponsorshipRequired: boolean;
+  }>;
+  requiredDocuments?: string[];
+  officialImmigrationLinks?: Array<{
+    title: string;
+    url: string;
   }>;
   practicalAdvice: string[];
   disclaimer: string;

@@ -1011,6 +1011,9 @@ export async function notifyOwnerOfNewsletterSubscriber(params: {
   lang: string;
   source: string;
   totalSubscribers: number;
+  country?: string;
+  city?: string;
+  deviceLabel?: string;
 }): Promise<{ notified: boolean; recipients: string[]; sentCount: number; reason: string }> {
   const cleanSubscriber = params.subscriberEmail.trim().toLowerCase();
   const explicitRaw = readWorkerEnv('NEWSLETTER_NOTIFY_EMAIL');
@@ -1040,11 +1043,15 @@ export async function notifyOwnerOfNewsletterSubscriber(params: {
   }
 
   const when = new Date().toLocaleString('fr-FR', { timeZone: 'UTC' });
+  const locationLabel = [params.city, params.country].filter(Boolean).join(', ') || 'Non déterminé';
+  const deviceLabel = params.deviceLabel || 'Non déterminé';
   const subject = `[JOBFOUNDS] Nouvel abonné newsletter : ${cleanSubscriber}`;
   const text = [
     `Une nouvelle personne vient de s'inscrire pour rester informée sur JOBFOUNDS :`,
     ``,
     `Adresse e-mail : ${cleanSubscriber}`,
+    `Pays / Ville : ${locationLabel}`,
+    `Appareil : ${deviceLabel}`,
     `Langue : ${params.lang || 'fr'}`,
     `Source : ${params.source || 'homepage'}`,
     `Date (UTC) : ${when}`,

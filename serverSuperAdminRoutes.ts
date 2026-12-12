@@ -2,15 +2,19 @@ import express from 'express';
 import {
   type BillingPlanId,
   type BillingSource,
+  createPromoCodeAdmin,
   getAllPlanQuotaConfigs,
   getEngineDb,
   getPlanQuotaConfig,
+  getSiteVisitorsAnalyticsForAdmin,
   grantAdminRoleByEmail,
   listAdminRoleRecords,
   listAllSubmissionsForAdmin,
+  listPromoCodes,
   normalizeBillingPlanId,
   normalizeBillingSource,
   revokeAdminRoleByEmail,
+  togglePromoCodeActiveAdmin,
   updatePlanQuotaConfig,
   writeAuditLog,
 } from './serverEngineDb.ts';
@@ -660,6 +664,159 @@ export function createSuperAdminRouter(): express.Router {
     }
   );
 
+  // 8b. Promo codes management (list, create, disable/reactivate)
+  router.get(
+    '/promo-codes',
+    requireAdminPermission('subscriptions.read'),
+    (req: AuthedRequest, res) => {
+      try {
+        const allCodes = listPromoCodes();
+        const filtered = listPromoCodes({
+          status: typeof req.query.status === 'string' ? req.query.status : 'all',
+          planId: typeof req.query.planId === 'string' ? req.query.planId : 'all',
+          query: typeof req.query.q === 'string' ? req.query.q : '',
+        });
+
+        const platformUsers = listSuperAdminUsers({});
+        const userByUid = new Map(platformUsers.map((u) => [u.uid, u]));
+        const userByEmail = new Map(platformUsers.map((u) => [u.email.toLowerCase(), u]));
+
+        const enriched = filtered.map((item) => {
+          const matched =
+            (item.usedByUid ? userByUid.get(item.usedByUid) : undefined) ||
+            (item.usedByEmail ? userByEmail.get(item.usedByEmail.toLowerCase()) : undefined);
+          return {
+            ...item,
+            usedByName: matched?.fullName || (item.usedByEmail ? item.usedByEmail.split('@')[0] : ''),
+          };
+        });
+
+        const summary = {
+          total: allCodes.length,
+          available: allCodes.filter((c) => c.status === 'available').length,
+          used: allCodes.filter((c) => c.status === 'used').length,
+          disabled: allCodes.filter((c) => c.status === 'disabled').length,
+          proTotal: allCodes.filter((c) => c.planId === 'candidate_starter').length,
+          proAvailable: allCodes.filter(
+            (c) => c.planId === 'candidate_starter' && c.status === 'available'
+          ).length,
+          premTotal: allCodes.filter((c) => c.planId === 'candidate_premium').length,
+          premAvailable: allCodes.filter(
+            (c) => c.planId === 'candidate_premium' && c.status === 'available'
+          ).length,
+        };
+
+        res.json({
+          count: enriched.length,
+          summary,
+          promoCodes: enriched,
+        });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Erreur chargement codes promotionnels.',
+        });
+      }
+    }
+  );
+
+  router.post(
+    '/promo-codes',
+    requireAdminPermission('subscriptions.manage'),
+    (req: AuthedRequest, res) => {
+      try {
+        const body = req.body && typeof req.body === 'object' ? req.body : {};
+        const rawPlan = String(body.planId || '').trim().toLowerCase();
+        const planId: 'candidate_starter' | 'candidate_premium' | null =
+          rawPlan === 'candidate_premium' || rawPlan === 'premium'
+            ? 'candidate_premium'
+            : rawPlan === 'candidate_starter' ||
+                rawPlan === 'professional' ||
+                rawPlan === 'pro' ||
+                rawPlan === 'starter'
+              ? 'candidate_starter'
+              : null;
+
+        if (!planId) {
+          res.status(400).json({
+            error: 'Plan invalide. Sélectionnez Professional (candidate_starter) ou Premium (candidate_premium).',
+          });
+          return;
+        }
+
+        const durationDays =
+          body.durationDays !== undefined && body.durationDays !== null && body.durationDays !== ''
+            ? Number(body.durationDays)
+            : null;
+        if (durationDays !== null && (!Number.isFinite(durationDays) || durationDays < 1 || durationDays > 3650)) {
+          res.status(400).json({
+            error: 'La durée doit être vide (sans expiration) ou comprise entre 1 et 3650 jours.',
+          });
+          return;
+        }
+
+        const access = resolveAdminAccess(req.authUser);
+        const result = createPromoCodeAdmin({
+          planId,
+          code: typeof body.code === 'string' && body.code.trim() ? body.code : undefined,
+          durationDays,
+          note: typeof body.note === 'string' ? body.note : '',
+          actorUid: req.authUser!.uid,
+          actorEmail: req.authUser!.email,
+          actorRole: access.role,
+          ipAddress: extractClientIp(req),
+        });
+
+        if (!result.ok) {
+          res.status(result.status).json({ ok: false, error: result.error });
+          return;
+        }
+
+        res.status(201).json({ ok: true, promoCode: result.promoCode });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Erreur création code promotionnel.',
+        });
+      }
+    }
+  );
+
+  router.patch(
+    '/promo-codes/:code/toggle',
+    requireAdminPermission('subscriptions.manage'),
+    (req: AuthedRequest, res) => {
+      try {
+        const codeParam = clampStr(req.params.code, 64);
+        const body = req.body && typeof req.body === 'object' ? req.body : {};
+        if (typeof body.isActive !== 'boolean') {
+          res.status(400).json({ error: 'Paramètre isActive (booléen) requis.' });
+          return;
+        }
+
+        const access = resolveAdminAccess(req.authUser);
+        const result = togglePromoCodeActiveAdmin({
+          code: codeParam,
+          isActive: body.isActive,
+          reason: typeof body.reason === 'string' ? body.reason : '',
+          actorUid: req.authUser!.uid,
+          actorEmail: req.authUser!.email,
+          actorRole: access.role,
+          ipAddress: extractClientIp(req),
+        });
+
+        if (!result.ok) {
+          res.status(result.status).json({ ok: false, error: result.error });
+          return;
+        }
+
+        res.json({ ok: true, promoCode: result.promoCode });
+      } catch (err) {
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Erreur mise à jour du code promotionnel.',
+        });
+      }
+    }
+  );
+
   // 9. Real Stripe Payments & Revenue (strictly excluding complimentary/admin-granted subscriptions)
   router.get('/payments', requireAdminPermission('payments.read'), (req: AuthedRequest, res) => {
     try {
@@ -792,6 +949,32 @@ export function createSuperAdminRouter(): express.Router {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Erreur chargement analytique géographique.',
+      });
+    }
+  });
+
+  // 11b. Site Visitors & Traffic Analytics (anonymous + authenticated visitors, country & device)
+  router.get('/visitors', requireAdminAuth, (req: AuthedRequest, res) => {
+    try {
+      const periodDays = Number(req.query.days || req.query.periodDays || 30);
+      const country = clampStr(req.query.country, 80);
+      const deviceType = clampStr(req.query.deviceType || 'all', 30);
+      const rawAuth = clampStr(req.query.authFilter || 'all', 20);
+      const authFilter: 'all' | 'anonymous' | 'authenticated' =
+        rawAuth === 'anonymous' || rawAuth === 'authenticated' ? rawAuth : 'all';
+      const limit = Number(req.query.limit || 150);
+
+      const analytics = getSiteVisitorsAnalyticsForAdmin({
+        periodDays,
+        country,
+        deviceType,
+        authFilter,
+        limit,
+      });
+      res.json(analytics);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Erreur chargement visiteurs du site.',
       });
     }
   });

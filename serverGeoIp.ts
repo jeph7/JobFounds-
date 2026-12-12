@@ -13,6 +13,89 @@ export interface ResolvedIpGeo {
   source: 'ip_header' | 'ip_lookup' | 'none';
 }
 
+export interface ResolvedDeviceInfo {
+  deviceType: 'Android' | 'iOS' | 'Desktop' | 'Other';
+  deviceLabel: string;
+  osName: string;
+  browserName: string;
+  userAgent: string;
+}
+
+/**
+ * Parses standard HTTP User-Agent and Sec-CH-UA-Platform headers to identify
+ * whether the visitor is on Android, iOS (iPhone/iPad), or Laptop / Desktop.
+ */
+export function parseDeviceInfoFromRequest(req: Request): ResolvedDeviceInfo {
+  const ua = clampStr(req.headers['user-agent'] || '', 300);
+  const chPlatform = clampStr(req.headers['sec-ch-ua-platform'] || '', 40).replace(/"/g, '').toLowerCase();
+  const chMobile = String(req.headers['sec-ch-ua-mobile'] || '').trim();
+  const lower = ua.toLowerCase();
+
+  let deviceType: 'Android' | 'iOS' | 'Desktop' | 'Other' = 'Desktop';
+  let deviceLabel = 'Laptop / Desktop';
+  let osName = 'Inconnu';
+
+  if (lower.includes('android') || chPlatform === 'android') {
+    deviceType = 'Android';
+    deviceLabel = lower.includes('tablet') || (!lower.includes('mobile') && chMobile !== '?1')
+      ? 'Android (Tablette)'
+      : 'Android';
+    osName = 'Android';
+  } else if (
+    lower.includes('iphone') ||
+    lower.includes('ipad') ||
+    lower.includes('ipod') ||
+    lower.includes('ios') ||
+    chPlatform === 'ios'
+  ) {
+    deviceType = 'iOS';
+    deviceLabel = lower.includes('ipad') ? 'iOS (iPad)' : 'iOS (iPhone)';
+    osName = 'iOS';
+  } else if (lower.includes('windows') || chPlatform === 'windows') {
+    deviceType = 'Desktop';
+    deviceLabel = 'Laptop / Desktop (Windows)';
+    osName = 'Windows';
+  } else if (lower.includes('macintosh') || lower.includes('mac os') || chPlatform === 'macos') {
+    deviceType = 'Desktop';
+    deviceLabel = 'Laptop / Desktop (macOS)';
+    osName = 'macOS';
+  } else if (lower.includes('cros') || chPlatform === 'chrome os') {
+    deviceType = 'Desktop';
+    deviceLabel = 'Laptop / Chromebook';
+    osName = 'ChromeOS';
+  } else if (lower.includes('linux') || chPlatform === 'linux') {
+    deviceType = 'Desktop';
+    deviceLabel = 'Laptop / Desktop (Linux)';
+    osName = 'Linux';
+  } else if (!ua) {
+    deviceType = 'Other';
+    deviceLabel = 'Inconnu';
+  }
+
+  let browserName = 'Inconnu';
+  if (lower.includes('edg/') || lower.includes('edga/') || lower.includes('edgios/')) {
+    browserName = 'Edge';
+  } else if (lower.includes('samsungbrowser/')) {
+    browserName = 'Samsung Internet';
+  } else if (lower.includes('opr/') || lower.includes('opera')) {
+    browserName = 'Opera';
+  } else if (lower.includes('firefox/') || lower.includes('fxios/')) {
+    browserName = 'Firefox';
+  } else if (lower.includes('crios/') || lower.includes('chrome/')) {
+    browserName = 'Chrome';
+  } else if (lower.includes('safari/')) {
+    browserName = 'Safari';
+  }
+
+  return {
+    deviceType,
+    deviceLabel,
+    osName,
+    browserName,
+    userAgent: clampStr(ua, 240),
+  };
+}
+
 interface CacheEntry {
   geo: ResolvedIpGeo;
   expiresAt: number;

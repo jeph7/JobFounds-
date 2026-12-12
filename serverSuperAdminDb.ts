@@ -716,6 +716,14 @@ export interface UserGeoProfileRecord {
   gpsAccuracyM: number | null;
   gpsConsentGranted: boolean;
   gpsConsentAt: string | null;
+  signupDeviceType: string;
+  signupDeviceLabel: string;
+  signupOs: string;
+  signupBrowser: string;
+  lastDeviceType: string;
+  lastDeviceLabel: string;
+  lastOs: string;
+  lastBrowser: string;
   updatedAt: string;
 }
 
@@ -749,6 +757,14 @@ function mapUserGeoRow(row: Record<string, any>, includeIp: boolean): UserGeoPro
         : null,
     gpsConsentGranted: Boolean(row.gps_consent_granted),
     gpsConsentAt: row.gps_consent_at ? String(row.gps_consent_at) : null,
+    signupDeviceType: String(row.signup_device_type || ''),
+    signupDeviceLabel: String(row.signup_device_label || ''),
+    signupOs: String(row.signup_os || ''),
+    signupBrowser: String(row.signup_browser || ''),
+    lastDeviceType: String(row.last_device_type || ''),
+    lastDeviceLabel: String(row.last_device_label || ''),
+    lastOs: String(row.last_os || ''),
+    lastBrowser: String(row.last_browser || ''),
     updatedAt: String(row.updated_at || ''),
   };
   if (includeIp) {
@@ -781,11 +797,20 @@ export function recordUserGeoEvent(input: {
   lat: number | null;
   lng: number | null;
   source: 'ip_header' | 'ip_lookup' | 'none';
+  deviceType?: string;
+  deviceLabel?: string;
+  osName?: string;
+  browserName?: string;
 }): void {
   const cleanUid = clampStr(input.uid, 128);
   if (!cleanUid) return;
   const db = getEngineDb();
   const now = new Date().toISOString();
+  const deviceType = clampStr(input.deviceType || '', 30);
+  const deviceLabel = clampStr(input.deviceLabel || '', 60);
+  const osName = clampStr(input.osName || '', 40);
+  const browserName = clampStr(input.browserName || '', 40);
+
   const existing = db
     .prepare('SELECT * FROM user_geo_profiles WHERE uid = ? LIMIT 1')
     .get(cleanUid) as Record<string, any> | undefined;
@@ -798,8 +823,10 @@ export function recordUserGeoEvent(input: {
         signup_lat, signup_lng, signup_geo_source, signup_at,
         last_login_at, last_login_ip, last_login_country, last_login_country_code,
         last_login_region, last_login_city, last_login_timezone,
+        signup_device_type, signup_device_label, signup_os, signup_browser,
+        last_device_type, last_device_label, last_os, last_browser,
         updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       cleanUid,
       clampStr(input.email, 180).toLowerCase(),
@@ -820,13 +847,22 @@ export function recordUserGeoEvent(input: {
       clampStr(input.region, 100),
       clampStr(input.city, 100),
       clampStr(input.timezone, 80),
+      deviceType,
+      deviceLabel,
+      osName,
+      browserName,
+      deviceType,
+      deviceLabel,
+      osName,
+      browserName,
       now
     );
     return;
   }
 
-  // Backfill signup geo if previously empty and we now have a real estimate; always update last_login_*
+  // Backfill signup geo & device if previously empty and we now have real data; always update last_login_*
   const fillSignup = !existing.signup_country && Boolean(input.country);
+  const fillSignupDevice = !existing.signup_device_type && Boolean(deviceType);
   db.prepare(
     `UPDATE user_geo_profiles
      SET email = COALESCE(NULLIF(?, ''), email),
@@ -846,6 +882,14 @@ export function recordUserGeoEvent(input: {
          last_login_region = COALESCE(NULLIF(?, ''), last_login_region),
          last_login_city = COALESCE(NULLIF(?, ''), last_login_city),
          last_login_timezone = COALESCE(NULLIF(?, ''), last_login_timezone),
+         signup_device_type = CASE WHEN ? THEN ? ELSE signup_device_type END,
+         signup_device_label = CASE WHEN ? THEN ? ELSE signup_device_label END,
+         signup_os = CASE WHEN ? THEN ? ELSE signup_os END,
+         signup_browser = CASE WHEN ? THEN ? ELSE signup_browser END,
+         last_device_type = COALESCE(NULLIF(?, ''), last_device_type),
+         last_device_label = COALESCE(NULLIF(?, ''), last_device_label),
+         last_os = COALESCE(NULLIF(?, ''), last_os),
+         last_browser = COALESCE(NULLIF(?, ''), last_browser),
          updated_at = ?
      WHERE uid = ?`
   ).run(
@@ -874,6 +918,18 @@ export function recordUserGeoEvent(input: {
     clampStr(input.region, 100),
     clampStr(input.city, 100),
     clampStr(input.timezone, 80),
+    fillSignupDevice ? 1 : 0,
+    deviceType,
+    fillSignupDevice ? 1 : 0,
+    deviceLabel,
+    fillSignupDevice ? 1 : 0,
+    osName,
+    fillSignupDevice ? 1 : 0,
+    browserName,
+    deviceType,
+    deviceLabel,
+    osName,
+    browserName,
     now,
     cleanUid
   );
@@ -1144,6 +1200,14 @@ export function getGeoAnalyticsForAdmin(options?: {
       lastLoginRegion: geo?.lastLoginRegion || '',
       lastLoginCity: geo?.lastLoginCity || '',
       lastLoginTimezone: geo?.lastLoginTimezone || '',
+      signupDeviceType: geo?.signupDeviceType || '',
+      signupDeviceLabel: geo?.signupDeviceLabel || '',
+      signupOs: geo?.signupOs || '',
+      signupBrowser: geo?.signupBrowser || '',
+      lastDeviceType: geo?.lastDeviceType || '',
+      lastDeviceLabel: geo?.lastDeviceLabel || '',
+      lastOs: geo?.lastOs || '',
+      lastBrowser: geo?.lastBrowser || '',
       gpsLat: geo?.gpsLat ?? null,
       gpsLng: geo?.gpsLng ?? null,
       gpsAccuracyM: geo?.gpsAccuracyM ?? null,
@@ -1384,6 +1448,12 @@ export interface SuperAdminUserListItem {
   city: string;
   region: string;
   timezone: string;
+  deviceType: string;
+  deviceLabel: string;
+  osName: string;
+  browserName: string;
+  signupDeviceType: string;
+  signupDeviceLabel: string;
   signupIp?: string;
   lastLoginIp?: string;
   lastLoginAt: string;
@@ -1478,6 +1548,12 @@ export function listSuperAdminUsers(options?: {
       city: geo?.signupCity || '',
       region: geo?.signupRegion || '',
       timezone: geo?.signupTimezone || '',
+      deviceType: geo?.lastDeviceType || geo?.signupDeviceType || '',
+      deviceLabel: geo?.lastDeviceLabel || geo?.signupDeviceLabel || '',
+      osName: geo?.lastOs || geo?.signupOs || '',
+      browserName: geo?.lastBrowser || geo?.signupBrowser || '',
+      signupDeviceType: geo?.signupDeviceType || '',
+      signupDeviceLabel: geo?.signupDeviceLabel || '',
       ...(includeIp ? { signupIp: geo?.signupIp || '', lastLoginIp: geo?.lastLoginIp || '' } : {}),
       lastLoginAt: geo?.lastLoginAt || u.updatedAt || u.createdAt || '',
       gpsConsentGranted: Boolean(geo?.gpsConsentGranted),

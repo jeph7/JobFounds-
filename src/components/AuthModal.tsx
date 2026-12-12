@@ -15,14 +15,17 @@ import {
 import { Lang } from '../types';
 import { SUPPORTED_LANGUAGES } from '../i18n';
 import { BrandLogo } from './ui';
+import { TurnstileWidget } from './TurnstileWidget';
 import {
   AppAuthUser,
+  TurnstilePublicConfig,
   authForgotPassword,
   authLoginWithPassword,
   authRegisterWithPassword,
   authResendVerificationCode,
   authResetPassword,
   authVerifyEmailCode,
+  fetchTurnstileConfig,
   setAppSessionToken,
 } from '../utils/api';
 
@@ -109,6 +112,33 @@ export function AuthModal({
   const [error, setError] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  // Cloudflare Turnstile protection state
+  const [turnstileConfig, setTurnstileConfig] = useState<TurnstilePublicConfig | null>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    fetchTurnstileConfig()
+      .then((cfg) => {
+        if (active) setTurnstileConfig(cfg);
+      })
+      .catch(() => {
+        if (active) {
+          setTurnstileConfig({
+            enabled: false,
+            configured: false,
+            misconfigured: false,
+            siteKey: null,
+          });
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [open]);
+
   useEffect(() => {
     if (open) {
       setMode(initialMode);
@@ -118,6 +148,8 @@ export function AuthModal({
       }
       setError(null);
       setSuccessMsg(null);
+      setTurnstileToken(null);
+      setTurnstileResetKey((prev) => prev + 1);
     }
   }, [open, initialMode, pendingEmail]);
 
@@ -141,6 +173,74 @@ export function AuthModal({
 
   const strength = getPasswordStrength(password, isFr);
   const codeValue = digits.join('');
+  const turnstileLoading = turnstileConfig === null;
+  const turnstileRequired = Boolean(turnstileConfig?.enabled);
+  const turnstileBlocked =
+    turnstileLoading || (turnstileRequired && (!turnstileConfig?.siteKey || !turnstileToken));
+  const turnstileAction =
+    mode === 'register'
+      ? 'register'
+      : mode === 'login'
+        ? 'login'
+        : mode === 'verify'
+          ? 'verify_code'
+          : mode === 'forgot'
+            ? 'forgot_password'
+            : 'reset_password';
+
+  const resetTurnstileChallenge = () => {
+    setTurnstileToken(null);
+    setTurnstileResetKey((prev) => prev + 1);
+  };
+
+  const ensureTurnstileReady = (): boolean => {
+    if (!turnstileRequired) return true;
+    if (turnstileConfig?.misconfigured || !turnstileConfig?.siteKey) {
+      setError(
+        isFr
+          ? 'La vérification de sécurité Cloudflare Turnstile n’est pas complètement configurée sur le serveur.'
+          : 'Cloudflare Turnstile security verification is not fully configured on the server.'
+      );
+      return false;
+    }
+    if (!turnstileToken) {
+      setError(
+        isFr
+          ? 'Veuillez compléter la vérification anti-robot avant de soumettre le formulaire.'
+          : 'Please complete the anti-bot security verification before submitting.'
+      );
+      return false;
+    }
+    return true;
+  };
+
+  const renderTurnstileBlock = () => {
+    if (!turnstileConfig?.enabled) return null;
+    if (turnstileConfig.misconfigured || !turnstileConfig.siteKey) {
+      return (
+        <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>
+            {isFr
+              ? 'Configuration Cloudflare Turnstile incomplète côté serveur.'
+              : 'Incomplete Cloudflare Turnstile server configuration.'}
+          </span>
+        </div>
+      );
+    }
+    return (
+      <TurnstileWidget
+        siteKey={turnstileConfig.siteKey}
+        action={turnstileAction}
+        lang={lang}
+        resetKey={turnstileResetKey}
+        onTokenChange={(tok) => {
+          setTurnstileToken(tok);
+          if (tok) setError(null);
+        }}
+      />
+    );
+  };
 
   const resetFormErrors = () => {
     setError(null);
@@ -152,6 +252,7 @@ export function AuthModal({
     setShowPassword(false);
     setShowConfirmPassword(false);
     resetFormErrors();
+    resetTurnstileChallenge();
   };
 
   const handleDigitChange = (index: number, rawVal: string) => {
@@ -240,6 +341,8 @@ export function AuthModal({
       return;
     }
 
+    if (!ensureTurnstileReady()) return;
+
     setLoading(true);
     try {
       const fullName = `${trimmedFirst} ${trimmedLast}`.trim();
@@ -249,6 +352,7 @@ export function AuthModal({
         fullName,
         email: trimmedEmail,
         password,
+        turnstileToken: turnstileToken || undefined,
       });
 
       setAppSessionToken(res.token);
@@ -263,6 +367,7 @@ export function AuthModal({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Erreur lors de la création du compte.');
     } finally {
+      if (turnstileRequired) resetTurnstileChallenge();
       setLoading(false);
     }
   };
@@ -281,11 +386,14 @@ export function AuthModal({
       return;
     }
 
+    if (!ensureTurnstileReady()) return;
+
     setLoading(true);
     try {
       const res = await authLoginWithPassword({
         email: trimmedEmail,
         password,
+        turnstileToken: turnstileToken || undefined,
       });
 
       setAppSessionToken(res.token);
@@ -304,6 +412,7 @@ export function AuthModal({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Identifiants invalides.');
     } finally {
+      if (turnstileRequired) resetTurnstileChallenge();
       setLoading(false);
     }
   };
@@ -321,11 +430,14 @@ export function AuthModal({
       return;
     }
 
+    if (!ensureTurnstileReady()) return;
+
     setLoading(true);
     try {
       const res = await authVerifyEmailCode({
         email: verifyEmailTarget,
         code: codeValue,
+        turnstileToken: turnstileToken || undefined,
       });
       setAppSessionToken(res.token);
       setSuccessMsg(
@@ -342,6 +454,7 @@ export function AuthModal({
       setDigits(['', '', '', '', '']);
       digitRefs.current[0]?.focus();
     } finally {
+      if (turnstileRequired) resetTurnstileChallenge();
       setLoading(false);
     }
   };
@@ -349,9 +462,13 @@ export function AuthModal({
   const handleResendCode = async () => {
     if (cooldown > 0 || resendLoading) return;
     resetFormErrors();
+    if (!ensureTurnstileReady()) return;
     setResendLoading(true);
     try {
-      const res = await authResendVerificationCode({ email: verifyEmailTarget });
+      const res = await authResendVerificationCode({
+        email: verifyEmailTarget,
+        turnstileToken: turnstileToken || undefined,
+      });
       if (res.alreadyVerified && res.user && res.token) {
         setAppSessionToken(res.token);
         onAuthenticated(res.user, res.token);
@@ -374,6 +491,7 @@ export function AuthModal({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Impossible de renvoyer le code.');
     } finally {
+      if (turnstileRequired) resetTurnstileChallenge();
       setResendLoading(false);
     }
   };
@@ -392,9 +510,14 @@ export function AuthModal({
       return;
     }
 
+    if (!ensureTurnstileReady()) return;
+
     setLoading(true);
     try {
-      const res = await authForgotPassword({ email: trimmedEmail });
+      const res = await authForgotPassword({
+        email: trimmedEmail,
+        turnstileToken: turnstileToken || undefined,
+      });
       setVerifyEmailTarget(trimmedEmail);
       setEmailDeliveryOk(res.emailSent);
       setEmailDeliveryNotice(res.emailReason || '');
@@ -410,6 +533,7 @@ export function AuthModal({
         err instanceof Error ? err.message : 'Impossible d’envoyer le code de réinitialisation.'
       );
     } finally {
+      if (turnstileRequired) resetTurnstileChallenge();
       setLoading(false);
     }
   };
@@ -443,12 +567,15 @@ export function AuthModal({
       return;
     }
 
+    if (!ensureTurnstileReady()) return;
+
     setLoading(true);
     try {
       const res = await authResetPassword({
         email: verifyEmailTarget,
         code: codeValue,
         newPassword: password,
+        turnstileToken: turnstileToken || undefined,
       });
       setAppSessionToken(res.token);
 
@@ -480,6 +607,7 @@ export function AuthModal({
         err instanceof Error ? err.message : 'Code invalide ou erreur lors de la réinitialisation.'
       );
     } finally {
+      if (turnstileRequired) resetTurnstileChallenge();
       setLoading(false);
     }
   };
@@ -487,9 +615,13 @@ export function AuthModal({
   const handleResendResetCode = async () => {
     if (cooldown > 0 || resendLoading) return;
     resetFormErrors();
+    if (!ensureTurnstileReady()) return;
     setResendLoading(true);
     try {
-      const res = await authForgotPassword({ email: verifyEmailTarget });
+      const res = await authForgotPassword({
+        email: verifyEmailTarget,
+        turnstileToken: turnstileToken || undefined,
+      });
       setEmailDeliveryOk(res.emailSent);
       setEmailDeliveryNotice(res.emailReason || '');
       setCooldown(res.cooldownSeconds || 60);
@@ -507,6 +639,7 @@ export function AuthModal({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Impossible de renvoyer le code.');
     } finally {
+      if (turnstileRequired) resetTurnstileChallenge();
       setResendLoading(false);
     }
   };
@@ -922,10 +1055,12 @@ export function AuthModal({
                 )}
               </div>
 
+              {renderTurnstileBlock()}
+
               <button
                 type="submit"
-                disabled={loading}
-                className="w-full py-2.5 px-5 text-sm font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-60 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 mt-1"
+                disabled={loading || turnstileBlocked}
+                className="w-full py-2.5 px-5 text-sm font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-60 disabled:cursor-not-allowed rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 mt-1"
               >
                 {loading ? (
                   <>
@@ -1023,10 +1158,12 @@ export function AuthModal({
                 </div>
               </div>
 
+              {renderTurnstileBlock()}
+
               <button
                 type="submit"
-                disabled={loading}
-                className="w-full py-2.5 px-5 text-sm font-semibold text-white bg-jf-navy hover:bg-jf-dark disabled:opacity-60 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 mt-1"
+                disabled={loading || turnstileBlocked}
+                className="w-full py-2.5 px-5 text-sm font-semibold text-white bg-jf-navy hover:bg-jf-dark disabled:opacity-60 disabled:cursor-not-allowed rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2 mt-1"
               >
                 {loading ? (
                   <>
@@ -1064,10 +1201,12 @@ export function AuthModal({
                 ))}
               </div>
 
+              {renderTurnstileBlock()}
+
               <button
                 type="submit"
-                disabled={loading || codeValue.length !== 5}
-                className="w-full py-2.5 px-5 text-sm font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2"
+                disabled={loading || codeValue.length !== 5 || turnstileBlocked}
+                className="w-full py-2.5 px-5 text-sm font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2"
               >
                 {loading ? (
                   <>
@@ -1085,9 +1224,9 @@ export function AuthModal({
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
                 <button
                   type="button"
-                  disabled={cooldown > 0 || resendLoading}
+                  disabled={cooldown > 0 || resendLoading || turnstileBlocked}
                   onClick={handleResendCode}
-                  className="font-semibold text-jf-blue hover:text-jf-navy disabled:text-slate-400 transition-colors inline-flex items-center gap-1.5"
+                  className="font-semibold text-jf-blue hover:text-jf-navy disabled:text-slate-400 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${resendLoading ? 'animate-spin' : ''}`} />
                   <span className="tabular-nums">
@@ -1138,10 +1277,12 @@ export function AuthModal({
                 </div>
               </div>
 
+              {renderTurnstileBlock()}
+
               <button
                 type="submit"
-                disabled={loading}
-                className="w-full py-2.5 px-5 text-sm font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-60 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2"
+                disabled={loading || turnstileBlocked}
+                className="w-full py-2.5 px-5 text-sm font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-60 disabled:cursor-not-allowed rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2"
               >
                 {loading ? (
                   <>
@@ -1292,10 +1433,12 @@ export function AuthModal({
                 )}
               </div>
 
+              {renderTurnstileBlock()}
+
               <button
                 type="submit"
-                disabled={loading || codeValue.length !== 5}
-                className="w-full py-2.5 px-5 text-sm font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2"
+                disabled={loading || codeValue.length !== 5 || turnstileBlocked}
+                className="w-full py-2.5 px-5 text-sm font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 disabled:cursor-not-allowed rounded-lg shadow-xs transition-colors flex items-center justify-center gap-2"
               >
                 {loading ? (
                   <>
@@ -1313,9 +1456,9 @@ export function AuthModal({
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
                 <button
                   type="button"
-                  disabled={cooldown > 0 || resendLoading}
+                  disabled={cooldown > 0 || resendLoading || turnstileBlocked}
                   onClick={handleResendResetCode}
-                  className="font-semibold text-jf-blue hover:text-jf-navy disabled:text-slate-400 transition-colors inline-flex items-center gap-1.5"
+                  className="font-semibold text-jf-blue hover:text-jf-navy disabled:text-slate-400 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${resendLoading ? 'animate-spin' : ''}`} />
                   <span className="tabular-nums">

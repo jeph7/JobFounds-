@@ -17,6 +17,7 @@ import {
   getPlanQuotaConfig,
   normalizeBillingPlanId,
   normalizeQuotaPlanId,
+  redeemPromoCodeForUser,
   updatePlanQuotaConfig,
   upsertBillingSubscription,
   writeAuditLog,
@@ -31,6 +32,7 @@ import {
   type AuthedRequest,
   type VerifiedAuthUser,
   createRateLimiter,
+  extractClientIp,
   isAdminAuthUser,
   requireAdminAuth,
   requireFirebaseAuth,
@@ -1390,9 +1392,13 @@ export function createBillingRouter(): express.Router {
         email: req.authUser?.email || '',
         planId: 'free',
         status: 'free',
+        billingSource: 'free',
         stripeCustomerId: '',
         stripeSubscriptionId: '',
+        startedAt: null,
+        expiresAt: null,
         currentPeriodEnd: null,
+        grantReason: '',
         updatedAt: '',
       },
     });
@@ -2016,6 +2022,76 @@ export function createBillingRouter(): express.Router {
       res.status(502).json({ error: 'Erreur réseau lors de la connexion au portail Stripe.' });
     }
   });
+
+  // Strict rate limiter for single-use promotional code redemption (blocks brute-force guessing)
+  const promoRedeemLimiter = createRateLimiter({
+    windowMs: 15 * 60_000,
+    maxAuthenticated: 12,
+    maxGuest: 6,
+    bucketPrefix: 'promo-code-redeem',
+  });
+
+  // Exclusively server-side single-use promo code validation & plan activation (no Stripe charge / no card)
+  router.post(
+    '/promo/redeem',
+    promoRedeemLimiter,
+    requireFirebaseAuth,
+    (req: AuthedRequest, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+      try {
+        const rawCode =
+          req.body && typeof req.body === 'object' && typeof req.body.code === 'string'
+            ? req.body.code
+            : '';
+
+        const result = redeemPromoCodeForUser({
+          code: rawCode,
+          uid: req.authUser!.uid,
+          email: req.authUser!.email || '',
+          ipAddress: extractClientIp(req),
+        });
+
+        if (!result.ok) {
+          res.status(result.status).json({
+            ok: false,
+            code: result.errorCode,
+            error: result.error,
+          });
+          return;
+        }
+
+        const planName =
+          result.promoCode.planId === 'candidate_premium' ? 'Premium' : 'Professional';
+        const notifyEmail = (req.authUser?.email || result.subscription.email || '').trim();
+        if (notifyEmail) {
+          void sendBillingLifecycleEmail({
+            to: notifyEmail,
+            subject: `[JOBFOUNDS] Abonnement ${planName} activé par code promotionnel`,
+            headline: `Votre abonnement ${planName} (Promotionnel) est actif`,
+            bodyText: `Votre code promotionnel (${result.promoCode.code}) a bien été validé.\n\nVotre plan ${planName} est activé gratuitement, sans carte bancaire et sans facturation Stripe. Toutes les fonctionnalités et quotas de votre formule sont disponibles immédiatement.`,
+          }).catch(() => {});
+        }
+
+        res.json({
+          ok: true,
+          code: result.promoCode.code,
+          planId: result.promoCode.planId,
+          planName,
+          billingSource: 'promotional',
+          subscription: result.subscription,
+          entitlements: getUserEntitlements(req.authUser),
+        });
+      } catch (err) {
+        res.status(500).json({
+          ok: false,
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Erreur lors de la validation du code promotionnel.',
+        });
+      }
+    }
+  );
 
   return router;
 }

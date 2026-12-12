@@ -258,12 +258,12 @@ export function createJobfoundsExpressApp(options: {
   // Production HTTPS & security headers (Hostinger reverse proxy + AI Studio preview safe)
   const CSP_POLICY = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.gstatic.com https://accounts.google.com https://js.stripe.com",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.gstatic.com https://accounts.google.com https://js.stripe.com https://challenges.cloudflare.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
-    "connect-src 'self' wss: ws: https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://api.stripe.com https://*.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com",
-    "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://js.stripe.com https://checkout.stripe.com https://billing.stripe.com",
+    "connect-src 'self' wss: ws: https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://api.stripe.com https://challenges.cloudflare.com https://*.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com",
+    "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://js.stripe.com https://checkout.stripe.com https://billing.stripe.com https://challenges.cloudflare.com",
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",
@@ -932,24 +932,88 @@ STRICT RULES:
       const parsed = parseJsonFromText<{ searchSummary: string; jobs: any[] }>(response.text);
       const sources = extractGroundingSources(response);
       const seen = new Set<string>();
-      const validJobs = (Array.isArray(parsed.jobs) ? parsed.jobs : []).filter((j: any) => {
-        const cleanUrl = sanitizeHttpUrl(j?.sourceUrl);
-        if (!cleanUrl || !j?.title || !j?.company) return false;
-        const verifLower = String(j.verificationStatus || '').toLowerCase();
-        if (verifLower === 'expired' || verifLower === 'suspicious') return false;
-        if (detectScamRedFlags(`${j.title} ${j.description || ''} ${j.salaryRange || ''}`).length > 0) {
-          return false;
-        }
-        if (j.applicationDeadline) {
-          const dl = Date.parse(String(j.applicationDeadline));
-          if (!Number.isNaN(dl) && dl < Date.now() - 86_400_000) return false;
-        }
-        const key = `${String(j.company).toLowerCase().trim()}::${String(j.title).toLowerCase().trim()}::${String(j.city || '').toLowerCase().trim()}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        j.sourceUrl = cleanUrl;
-        return true;
-      });
+      const validJobs = (Array.isArray(parsed.jobs) ? parsed.jobs : [])
+        .filter((j: any) => {
+          const cleanUrl = sanitizeHttpUrl(j?.sourceUrl);
+          if (!cleanUrl || !j?.title || !j?.company) return false;
+          const verifLower = String(j.verificationStatus || '').toLowerCase();
+          if (verifLower === 'expired' || verifLower === 'suspicious') return false;
+          if (detectScamRedFlags(`${j.title} ${j.description || ''} ${j.salaryRange || ''}`).length > 0) {
+            return false;
+          }
+          if (j.applicationDeadline) {
+            const dl = Date.parse(String(j.applicationDeadline));
+            if (!Number.isNaN(dl) && dl < Date.now() - 86_400_000) return false;
+          }
+          const key = `${String(j.company).toLowerCase().trim()}::${String(j.title).toLowerCase().trim()}::${String(j.city || '').toLowerCase().trim()}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
+        .map((j: any, idx: number) => {
+          const cleanUrl = sanitizeHttpUrl(j.sourceUrl)!;
+          const rawMode = String(j.workMode || '').trim();
+          const workModeNorm =
+            rawMode === 'Remote' || rawMode === 'Hybrid' || rawMode === 'On-site'
+              ? rawMode
+              : /remote|distanc/i.test(rawMode)
+                ? 'Remote'
+                : /hybrid/i.test(rawMode)
+                  ? 'Hybrid'
+                  : 'On-site';
+          const rawContract = String(j.contractType || '').trim();
+          const contractNorm =
+            rawContract === 'Full-time' ||
+            rawContract === 'Part-time' ||
+            rawContract === 'Contract' ||
+            rawContract === 'Internship' ||
+            rawContract === 'Freelance'
+              ? rawContract
+              : 'Full-time';
+          const rawVerif = String(j.verificationStatus || '').trim();
+          const verifNorm =
+            rawVerif === 'Verified' ||
+            rawVerif === 'Partially Verified' ||
+            rawVerif === 'Unverified'
+              ? rawVerif
+              : 'Partially Verified';
+          return {
+            id: clampStr(j.id || `ai_job_${Date.now()}_${idx}`, 120),
+            title: clampStr(j.title, 180),
+            company: clampStr(j.company, 140),
+            country: clampStr(j.country || country || 'International', 80),
+            city: clampStr(j.city || city || (workModeNorm === 'Remote' ? 'Remote' : ''), 80),
+            workMode: workModeNorm,
+            contractType: contractNorm,
+            experienceLevel: clampStr(j.experienceLevel || 'All levels', 60),
+            degreeRequired: clampStr(j.degreeRequired || 'Not specified', 80),
+            salaryRange: clampStr(j.salaryRange || (lang === 'fr' ? 'Non communiqué' : 'Not specified'), 80),
+            salaryMinAnnualUsd: Number.isFinite(Number(j.salaryMinAnnualUsd))
+              ? Number(j.salaryMinAnnualUsd)
+              : undefined,
+            languages: Array.isArray(j.languages)
+              ? j.languages.map((l: any) => clampStr(l, 40)).filter(Boolean).slice(0, 6)
+              : ['English'],
+            skills: Array.isArray(j.skills)
+              ? j.skills.map((s: any) => clampStr(s, 50)).filter(Boolean).slice(0, 12)
+              : [],
+            publishedDate: clampStr(j.publishedDate || new Date().toISOString().slice(0, 10), 20),
+            applicationDeadline: j.applicationDeadline ? clampStr(j.applicationDeadline, 20) : undefined,
+            sourceName: clampStr(j.sourceName || 'Web Search', 80),
+            sourceUrl: cleanUrl,
+            verificationStatus: verifNorm,
+            verificationSummary: clampStr(
+              j.verificationSummary ||
+                (lang === 'fr'
+                  ? 'Offre repérée via recherche web en direct — vérifiez les détails sur le lien officiel.'
+                  : 'Opening found via live web search — verify full details on the official link.'),
+              280
+            ),
+            description: clampStr(j.description || '', 1200),
+            recruiterHint: j.recruiterHint ? clampStr(j.recruiterHint, 120) : undefined,
+            visaSponsorship: clampStr(j.visaSponsorship || 'Not specified', 60),
+          };
+        });
 
       res.json({
         searchSummary: parsed.searchSummary || '',
@@ -1882,12 +1946,20 @@ Return ONLY a valid JSON object in ${outputLang}:
         ? history.filter((m: any) => m.speaker === 'interviewer').length
         : 0;
 
+      const cleanCompany = clampStr(String(company || ''), 120);
+      const targetContext = cleanCompany
+        ? `preparing for the role "${role}" (target company: "${cleanCompany}")`
+        : `preparing for the role "${role}"`;
+      const identityGuard = `CRITICAL IDENTITY RULE: You are the official JOBFOUNDS AI Interview Coach ("Coach d'entretien JOBFOUNDS"). If asked your name or identity, always identify yourself as the JOBFOUNDS AI Interview Coach — never claim to be an official employee or recruiter of ${cleanCompany || 'any external company'}.`;
+
       const prompt = isOpening
-        ? `You are a senior hiring manager at ${company || 'an international enterprise'} interviewing a candidate for "${role}".
+        ? `You are the official JOBFOUNDS AI Interview Coach conducting a realistic mock job interview for a candidate ${targetContext}.
+${identityGuard}
 Context: ${details || 'Standard structured interview'}
 Candidate profile: ${JSON.stringify(profile)}
-Respond in ${outputLang}. Start the interactive interview with a concise, welcoming opening and Question 1 tailored to the role. Leave feedback null since the candidate has not answered yet.`
-        : `You are a senior hiring manager at ${company || 'an international enterprise'} conducting a structured live interview for "${role}".
+Respond in ${outputLang}. Start the interactive interview with a concise, welcoming opening as the JOBFOUNDS Interview Coach and Question 1 tailored to the role. Leave feedback null since the candidate has not answered yet.`
+        : `You are the official JOBFOUNDS AI Interview Coach conducting a structured mock interview for a candidate ${targetContext}.
+${identityGuard}
 Respond entirely in ${outputLang}.
 Candidate profile: ${JSON.stringify(profile)}
 Interview transcript so far: ${JSON.stringify(history)}
@@ -2401,33 +2473,63 @@ Candidate Profile: ${JSON.stringify(payload.profile)}`,
       }
 
       if (mode === 'salary_visa') {
-        const prompt = `You are the JOBFOUNDS Global Compensation, Visa & Work Permit Intelligence Engine.
-Use Google Search to gather accurate, up-to-date salary benchmarks and official work permit/visa regulations for:
-- Target Role: ${payload.role}
-- Experience Level: ${payload.experienceLevel || 'Mid-Senior'}
-- Destination Country & City: ${payload.destinationCountry} ${payload.destinationCity ? `(${payload.destinationCity})` : ''}
-- Candidate Origin / Nationality / Residency: ${payload.originCountry || 'International applicant'}
+        const roleInput = clampStr(payload?.role, 140);
+        const destCountryInput = clampStr(payload?.destinationCountry, 100);
+        const destCityInput = clampStr(payload?.destinationCity, 100);
+        const expInput = clampStr(payload?.experienceLevel || 'Mid-Senior', 80);
+        const originInput = clampStr(payload?.originCountry || 'International applicant', 100);
 
-Return ONLY a valid JSON object in ${outputLang}:
+        if (!roleInput || !destCountryInput) {
+          res.status(400).json({
+            error:
+              lang === 'fr'
+                ? 'Veuillez indiquer au moins le métier / poste et le pays de destination.'
+                : 'Please provide at least the target role and destination country.',
+          });
+          return;
+        }
+
+        const prompt = `You are the JOBFOUNDS Global Compensation, Cost of Living & Work Permit Intelligence Engine.
+Use Google Search to gather accurate, up-to-date 2025/2026 salary benchmarks, estimated net monthly pay, cost of living, and official work permit/visa pathways for:
+- Target Role: ${roleInput}
+- Experience Level: ${expInput}
+- Destination Country & City: ${destCountryInput}${destCityInput ? ` (${destCityInput})` : ''}
+- Candidate Origin / Nationality / Residency: ${originInput}
+
+Return ONLY a valid JSON object in ${outputLang} (no markdown commentary outside JSON):
 {
   "currency": "EUR / USD / CHF / GBP / CAD / etc.",
   "salaryBands": {
-    "p25": "e.g. 58,000 EUR",
-    "median": "e.g. 72,000 EUR",
-    "p75": "e.g. 90,000 EUR",
-    "executive": "e.g. 115,000+ EUR"
+    "p25": "e.g. 55,000 EUR",
+    "median": "e.g. 70,000 EUR",
+    "p75": "e.g. 88,000 EUR",
+    "executive": "e.g. 115,000 EUR"
   },
-  "marketContext": "2-3 factual sentences on demand, tax/net estimate, and cost of living in ${outputLang}",
+  "estimatedNetMonthly": "e.g. 3,850 - 4,300 EUR / mois (net estimé sur la médiane)",
+  "effectiveTaxRate": "e.g. ~26% - 32% (impôts + cotisations sociales)",
+  "costOfLivingMonthly": "e.g. 1,900 - 2,400 EUR / mois (loyer 1ch + vie courante)",
+  "marketContext": "2-3 factual sentences on hiring demand, taxation, and purchasing power in ${outputLang}",
   "visaPathways": [
     {
       "name": "Official visa / work permit name",
-      "eligibility": "Key salary threshold, degree, or employer sponsorship requirements in ${outputLang}",
-      "typicalTimeline": "Estimated processing window",
+      "eligibility": "Key salary threshold, degree, language, or employer sponsorship requirements in ${outputLang}",
+      "typicalTimeline": "Estimated processing window (e.g. 4 - 12 semaines)",
       "employerSponsorshipRequired": true
     }
   ],
-  "practicalAdvice": ["Actionable relocation & negotiation tips in ${outputLang}"],
-  "disclaimer": "Short reminder in ${outputLang} to verify legal eligibility with official immigration authorities."
+  "requiredDocuments": [
+    "Key official document 1 (e.g. Contrat de travail / promesse d'embauche)",
+    "Key official document 2",
+    "Key official document 3"
+  ],
+  "officialImmigrationLinks": [
+    {
+      "title": "Official government immigration portal name",
+      "url": "https://official-government-domain"
+    }
+  ],
+  "practicalAdvice": ["3-5 actionable relocation & salary negotiation tips in ${outputLang}"],
+  "disclaimer": "Short factual reminder in ${outputLang} to verify exact eligibility with official immigration authorities."
 }`;
 
         const response = await ai.models.generateContent({
@@ -2437,9 +2539,70 @@ Return ONLY a valid JSON object in ${outputLang}:
             tools: [{ googleSearch: {} }],
           },
         });
-        const parsed = parseJsonFromText<any>(response.text);
+        const raw = parseJsonFromText<any>(response.text) || {};
         const sources = extractGroundingSources(response);
-        res.json({ ...parsed, groundingSources: sources });
+        const bands = raw.salaryBands && typeof raw.salaryBands === 'object' ? raw.salaryBands : {};
+        const normalized = {
+          currency: clampStr(raw.currency || 'USD', 24),
+          salaryBands: {
+            p25: clampStr(bands.p25 || 'N/A', 60),
+            median: clampStr(bands.median || 'N/A', 60),
+            p75: clampStr(bands.p75 || 'N/A', 60),
+            executive: clampStr(bands.executive || 'N/A', 60),
+          },
+          estimatedNetMonthly: clampStr(raw.estimatedNetMonthly || '', 120),
+          effectiveTaxRate: clampStr(raw.effectiveTaxRate || '', 120),
+          costOfLivingMonthly: clampStr(raw.costOfLivingMonthly || '', 120),
+          marketContext: clampStr(
+            raw.marketContext ||
+              (lang === 'fr'
+                ? 'Données de marché agrégées pour ce poste et cette destination.'
+                : 'Aggregated market context for this role and destination.'),
+            1400
+          ),
+          visaPathways: Array.isArray(raw.visaPathways)
+            ? raw.visaPathways
+                .filter((v: any) => v && typeof v === 'object' && v.name)
+                .slice(0, 8)
+                .map((v: any) => ({
+                  name: clampStr(v.name, 140),
+                  eligibility: clampStr(v.eligibility || '', 600),
+                  typicalTimeline: clampStr(v.typicalTimeline || (lang === 'fr' ? 'Variable' : 'Varies'), 80),
+                  employerSponsorshipRequired: Boolean(v.employerSponsorshipRequired),
+                }))
+            : [],
+          requiredDocuments: Array.isArray(raw.requiredDocuments)
+            ? raw.requiredDocuments.map((d: any) => clampStr(d, 180)).filter(Boolean).slice(0, 10)
+            : [],
+          officialImmigrationLinks: Array.isArray(raw.officialImmigrationLinks)
+            ? raw.officialImmigrationLinks
+                .map((lnk: any) => {
+                  const clean = sanitizeHttpUrl(lnk?.url);
+                  if (!clean) return null;
+                  return {
+                    title: clampStr(lnk?.title || clean, 120),
+                    url: clean,
+                  };
+                })
+                .filter((x: any): x is { title: string; url: string } => Boolean(x))
+                .slice(0, 5)
+            : [],
+          practicalAdvice: Array.isArray(raw.practicalAdvice)
+            ? raw.practicalAdvice.map((t: any) => clampStr(t, 360)).filter(Boolean).slice(0, 8)
+            : [],
+          disclaimer: clampStr(
+            raw.disclaimer ||
+              (lang === 'fr'
+                ? 'Ces estimations sont indicatives. Vérifiez toujours les critères officiels auprès des autorités d’immigration du pays ciblé.'
+                : 'These benchmarks are indicative. Always verify exact criteria with the destination country’s official immigration authorities.'),
+            360
+          ),
+          groundingSources: sources,
+        };
+        if (req.authUser?.uid) {
+          logAiUsage({ uid: req.authUser.uid, endpoint: 'career:salary_visa', model: MODEL, status: 'ok', latencyMs: 0 });
+        }
+        res.json(normalized);
         return;
       }
 

@@ -826,6 +826,24 @@ export function getEngineDb(): DatabaseSync {
     CREATE INDEX IF NOT EXISTS idx_billing_customer_id ON billing_subscriptions(stripe_customer_id);
     CREATE INDEX IF NOT EXISTS idx_billing_sub_id ON billing_subscriptions(stripe_subscription_id);
 
+    CREATE TABLE IF NOT EXISTS promo_codes (
+      code TEXT PRIMARY KEY,
+      plan_id TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      max_uses INTEGER NOT NULL DEFAULT 1,
+      used_count INTEGER NOT NULL DEFAULT 0,
+      used_by_uid TEXT NOT NULL DEFAULT '',
+      used_by_email TEXT NOT NULL DEFAULT '',
+      used_at TEXT,
+      duration_days INTEGER,
+      note TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_promo_codes_used_by_uid ON promo_codes(used_by_uid);
+    CREATE INDEX IF NOT EXISTS idx_promo_codes_plan_id ON promo_codes(plan_id);
+
     CREATE TABLE IF NOT EXISTS auto_apply_settings (
       uid TEXT PRIMARY KEY,
       enabled INTEGER NOT NULL DEFAULT 0,
@@ -1111,6 +1129,33 @@ export function getEngineDb(): DatabaseSync {
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_admin_stepup_uid ON admin_stepup_codes(uid, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS site_visits (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      visitor_id TEXT NOT NULL DEFAULT '',
+      is_authenticated INTEGER NOT NULL DEFAULT 0,
+      uid TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL DEFAULT '',
+      path TEXT NOT NULL DEFAULT '/',
+      referrer TEXT NOT NULL DEFAULT '',
+      lang TEXT NOT NULL DEFAULT 'fr',
+      country TEXT NOT NULL DEFAULT '',
+      country_code TEXT NOT NULL DEFAULT '',
+      region TEXT NOT NULL DEFAULT '',
+      city TEXT NOT NULL DEFAULT '',
+      timezone TEXT NOT NULL DEFAULT '',
+      geo_source TEXT NOT NULL DEFAULT 'none',
+      device_type TEXT NOT NULL DEFAULT 'Other',
+      device_label TEXT NOT NULL DEFAULT 'Inconnu',
+      os_name TEXT NOT NULL DEFAULT 'Inconnu',
+      browser_name TEXT NOT NULL DEFAULT 'Inconnu',
+      ip_address TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_site_visits_created ON site_visits(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_site_visits_country ON site_visits(country_code, country);
+    CREATE INDEX IF NOT EXISTS idx_site_visits_device ON site_visits(device_type);
+    CREATE INDEX IF NOT EXISTS idx_site_visits_visitor ON site_visits(visitor_id, created_at DESC);
   `);
 
   // Safe additive migration for expanded plan_quota_configs columns
@@ -1136,6 +1181,45 @@ export function getEngineDb(): DatabaseSync {
   ensureQuotaCol('allow_ai_features', 'INTEGER NOT NULL DEFAULT 1');
   ensureQuotaCol('allow_salary_analysis', 'INTEGER NOT NULL DEFAULT 0');
   ensureQuotaCol('allow_advanced_search', 'INTEGER NOT NULL DEFAULT 0');
+
+  // Safe additive migration for device columns on user_geo_profiles
+  const userGeoCols = new Set(
+    (
+      db.prepare('PRAGMA table_info(user_geo_profiles)').all() as Array<{ name: string }>
+    ).map((c) => c.name)
+  );
+  const ensureUserGeoCol = (name: string, ddl: string) => {
+    if (!userGeoCols.has(name)) {
+      db.exec(`ALTER TABLE user_geo_profiles ADD COLUMN ${name} ${ddl}`);
+    }
+  };
+  ensureUserGeoCol('signup_device_type', "TEXT NOT NULL DEFAULT ''");
+  ensureUserGeoCol('signup_device_label', "TEXT NOT NULL DEFAULT ''");
+  ensureUserGeoCol('signup_os', "TEXT NOT NULL DEFAULT ''");
+  ensureUserGeoCol('signup_browser', "TEXT NOT NULL DEFAULT ''");
+  ensureUserGeoCol('last_device_type', "TEXT NOT NULL DEFAULT ''");
+  ensureUserGeoCol('last_device_label', "TEXT NOT NULL DEFAULT ''");
+  ensureUserGeoCol('last_os', "TEXT NOT NULL DEFAULT ''");
+  ensureUserGeoCol('last_browser', "TEXT NOT NULL DEFAULT ''");
+
+  // Safe additive migration for country & device columns on newsletter_subscribers
+  const newsletterCols = new Set(
+    (
+      db.prepare('PRAGMA table_info(newsletter_subscribers)').all() as Array<{ name: string }>
+    ).map((c) => c.name)
+  );
+  const ensureNewsletterCol = (name: string, ddl: string) => {
+    if (!newsletterCols.has(name)) {
+      db.exec(`ALTER TABLE newsletter_subscribers ADD COLUMN ${name} ${ddl}`);
+    }
+  };
+  ensureNewsletterCol('country', "TEXT NOT NULL DEFAULT ''");
+  ensureNewsletterCol('country_code', "TEXT NOT NULL DEFAULT ''");
+  ensureNewsletterCol('city', "TEXT NOT NULL DEFAULT ''");
+  ensureNewsletterCol('device_type', "TEXT NOT NULL DEFAULT ''");
+  ensureNewsletterCol('device_label', "TEXT NOT NULL DEFAULT ''");
+  ensureNewsletterCol('os_name', "TEXT NOT NULL DEFAULT ''");
+  ensureNewsletterCol('browser_name', "TEXT NOT NULL DEFAULT ''");
 
   // Keep unedited system-seeded quota rows aligned with current plan promises (never overwrite admin edits)
   db.prepare(
@@ -1211,6 +1295,30 @@ export function getEngineDb(): DatabaseSync {
       AND (stripe_subscription_id != '' OR stripe_customer_id != '')
       AND plan_id != 'free'
   `);
+
+  // Idempotent seed of the 10 official single-use JOBFOUNDS promo codes (6 Professional + 4 Premium)
+  const officialPromoCodes: Array<{ code: string; planId: 'candidate_starter' | 'candidate_premium'; note: string }> = [
+    { code: 'JF-PRO-7K9M2X', planId: 'candidate_starter', note: 'Code promotionnel officiel Professional' },
+    { code: 'JF-PRO-4Q8N6B', planId: 'candidate_starter', note: 'Code promotionnel officiel Professional' },
+    { code: 'JF-PRO-9T3W5L', planId: 'candidate_starter', note: 'Code promotionnel officiel Professional' },
+    { code: 'JF-PRO-2H7P8D', planId: 'candidate_starter', note: 'Code promotionnel officiel Professional' },
+    { code: 'JF-PRO-6R4Y9C', planId: 'candidate_starter', note: 'Code promotionnel officiel Professional' },
+    { code: 'JF-PRO-8M5K3V', planId: 'candidate_starter', note: 'Code promotionnel officiel Professional' },
+    { code: 'JF-PREM-9X4T7K', planId: 'candidate_premium', note: 'Code promotionnel officiel Premium' },
+    { code: 'JF-PREM-6B8N2Q', planId: 'candidate_premium', note: 'Code promotionnel officiel Premium' },
+    { code: 'JF-PREM-3W7M5P', planId: 'candidate_premium', note: 'Code promotionnel officiel Premium' },
+    { code: 'JF-PREM-8D2R6Y', planId: 'candidate_premium', note: 'Code promotionnel officiel Premium' },
+  ];
+  const insertOfficialPromoStmt = db.prepare(
+    `INSERT OR IGNORE INTO promo_codes (
+      code, plan_id, is_active, max_uses, used_count,
+      used_by_uid, used_by_email, used_at, duration_days, note,
+      created_by, created_at, updated_at
+    ) VALUES (?, ?, 1, 1, 0, '', '', NULL, NULL, ?, 'system', ?, ?)`
+  );
+  for (const item of officialPromoCodes) {
+    insertOfficialPromoStmt.run(item.code, item.planId, item.note, nowIsoSeed, nowIsoSeed);
+  }
 
   // Safe additive migration for audit_logs (old/new values)
   const auditCols = new Set(
@@ -5266,6 +5374,507 @@ export function upsertBillingSubscription(input: {
 }
 
 // =============================================================================
+// PROMOTIONAL CODES (SERVER-AUTHORITATIVE SINGLE-USE SUBSCRIPTION ACTIVATION)
+// =============================================================================
+
+export type PromoCodePlanId = 'candidate_starter' | 'candidate_premium';
+export type PromoCodeEffectiveStatus = 'available' | 'used' | 'disabled';
+
+export interface PromoCodeRecord {
+  code: string;
+  planId: PromoCodePlanId;
+  isActive: boolean;
+  status: PromoCodeEffectiveStatus;
+  maxUses: number;
+  usedCount: number;
+  usedByUid: string;
+  usedByEmail: string;
+  usedAt: string | null;
+  durationDays: number | null;
+  note: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function normalizePromoCodeInput(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '');
+}
+
+function mapPromoCodeRow(row: Record<string, any>): PromoCodeRecord {
+  const isActive = Number(row.is_active) === 1;
+  const maxUses = Math.max(1, Number(row.max_uses || 1));
+  const usedCount = Math.max(0, Number(row.used_count || 0));
+  const usedByUid = String(row.used_by_uid || '');
+  const isUsed = usedCount >= maxUses || Boolean(usedByUid);
+  const status: PromoCodeEffectiveStatus = isUsed ? 'used' : isActive ? 'available' : 'disabled';
+  const rawPlan = normalizeBillingPlanId(row.plan_id);
+  const planId: PromoCodePlanId =
+    rawPlan === 'candidate_premium' ? 'candidate_premium' : 'candidate_starter';
+  const durationVal =
+    row.duration_days !== null && row.duration_days !== undefined && row.duration_days !== ''
+      ? Number(row.duration_days)
+      : null;
+
+  return {
+    code: String(row.code || ''),
+    planId,
+    isActive,
+    status,
+    maxUses,
+    usedCount,
+    usedByUid,
+    usedByEmail: String(row.used_by_email || ''),
+    usedAt: row.used_at ? String(row.used_at) : null,
+    durationDays:
+      durationVal !== null && Number.isFinite(durationVal) && durationVal > 0
+        ? Math.trunc(durationVal)
+        : null,
+    note: String(row.note || ''),
+    createdBy: String(row.created_by || 'system'),
+    createdAt: String(row.created_at || ''),
+    updatedAt: String(row.updated_at || ''),
+  };
+}
+
+export function getPromoCodeByCode(code: string): PromoCodeRecord | null {
+  const normalized = normalizePromoCodeInput(code);
+  if (!normalized || normalized.length > 64) return null;
+  const db = getEngineDb();
+  const row = db
+    .prepare('SELECT * FROM promo_codes WHERE code = ? LIMIT 1')
+    .get(normalized) as Record<string, any> | undefined;
+  return row ? mapPromoCodeRow(row) : null;
+}
+
+export function listPromoCodes(filters?: {
+  status?: string;
+  planId?: string;
+  query?: string;
+}): PromoCodeRecord[] {
+  const db = getEngineDb();
+  const rows = db
+    .prepare(
+      `SELECT * FROM promo_codes
+       ORDER BY
+         CASE WHEN used_count = 0 AND is_active = 1 THEN 0 WHEN used_count > 0 THEN 1 ELSE 2 END ASC,
+         plan_id ASC,
+         created_at DESC,
+         code ASC`
+    )
+    .all() as Array<Record<string, any>>;
+
+  let items = rows.map(mapPromoCodeRow);
+
+  if (filters?.status && filters.status !== 'all') {
+    const s = filters.status.trim().toLowerCase();
+    items = items.filter((item) => item.status === s);
+  }
+  if (filters?.planId && filters.planId !== 'all') {
+    const p = normalizeBillingPlanId(filters.planId);
+    items = items.filter((item) => item.planId === p);
+  }
+  if (filters?.query && filters.query.trim()) {
+    const q = filters.query.trim().toLowerCase();
+    items = items.filter(
+      (item) =>
+        item.code.toLowerCase().includes(q) ||
+        item.usedByEmail.toLowerCase().includes(q) ||
+        item.usedByUid.toLowerCase().includes(q) ||
+        item.note.toLowerCase().includes(q)
+    );
+  }
+
+  return items;
+}
+
+function generateRandomPromoSegment(len = 6): string {
+  const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const bytes = crypto.randomBytes(len);
+  let out = '';
+  for (let i = 0; i < len; i += 1) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+export function createPromoCodeAdmin(params: {
+  planId: PromoCodePlanId;
+  code?: string;
+  durationDays?: number | null;
+  note?: string;
+  actorUid: string;
+  actorEmail: string;
+  actorRole: string;
+  ipAddress?: string;
+}): { ok: true; promoCode: PromoCodeRecord } | { ok: false; status: number; error: string } {
+  const db = getEngineDb();
+  const planId: PromoCodePlanId =
+    params.planId === 'candidate_premium' ? 'candidate_premium' : 'candidate_starter';
+  const prefix = planId === 'candidate_premium' ? 'JF-PREM-' : 'JF-PRO-';
+
+  let code = params.code ? normalizePromoCodeInput(params.code) : '';
+  if (code) {
+    if (!/^[A-Z0-9][A-Z0-9-]{3,47}$/.test(code)) {
+      return {
+        ok: false,
+        status: 400,
+        error:
+          'Format de code invalide. Utilisez entre 4 et 48 caractères alphanumériques majuscules et tirets (ex: JF-PRO-9X4K2M).',
+      };
+    }
+    const exists = getPromoCodeByCode(code);
+    if (exists) {
+      return {
+        ok: false,
+        status: 409,
+        error: `Le code promotionnel « ${code} » existe déjà.`,
+      };
+    }
+  } else {
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      const candidate = `${prefix}${generateRandomPromoSegment(6)}`;
+      if (!getPromoCodeByCode(candidate)) {
+        code = candidate;
+        break;
+      }
+    }
+    if (!code) {
+      return {
+        ok: false,
+        status: 500,
+        error: 'Impossible de générer un code unique. Réessayez.',
+      };
+    }
+  }
+
+  const durationDays =
+    params.durationDays !== null &&
+    params.durationDays !== undefined &&
+    Number.isFinite(Number(params.durationDays)) &&
+    Number(params.durationDays) > 0
+      ? Math.min(3650, Math.max(1, Math.trunc(Number(params.durationDays))))
+      : null;
+
+  const note = clampStr(params.note || '', 300);
+  const now = new Date().toISOString();
+
+  db.prepare(
+    `INSERT INTO promo_codes (
+      code, plan_id, is_active, max_uses, used_count,
+      used_by_uid, used_by_email, used_at, duration_days, note,
+      created_by, created_at, updated_at
+    ) VALUES (?, ?, 1, 1, 0, '', '', NULL, ?, ?, ?, ?, ?)`
+  ).run(
+    code,
+    planId,
+    durationDays,
+    note,
+    clampStr(params.actorEmail || params.actorUid || 'admin', 180),
+    now,
+    now
+  );
+
+  const created = getPromoCodeByCode(code)!;
+
+  writeAuditLog({
+    actorUid: params.actorUid,
+    actorEmail: params.actorEmail,
+    actorRole: params.actorRole,
+    action: 'promo_code_created',
+    targetType: 'promo_code',
+    targetId: created.code,
+    details: {
+      planId: created.planId,
+      durationDays: created.durationDays,
+      note: created.note,
+    },
+    oldValue: null,
+    newValue: {
+      code: created.code,
+      planId: created.planId,
+      isActive: created.isActive,
+      durationDays: created.durationDays,
+      note: created.note,
+    },
+    ipAddress: params.ipAddress,
+  });
+
+  return { ok: true, promoCode: created };
+}
+
+export function togglePromoCodeActiveAdmin(params: {
+  code: string;
+  isActive: boolean;
+  reason?: string;
+  actorUid: string;
+  actorEmail: string;
+  actorRole: string;
+  ipAddress?: string;
+}): { ok: true; promoCode: PromoCodeRecord } | { ok: false; status: number; error: string } {
+  const existing = getPromoCodeByCode(params.code);
+  if (!existing) {
+    return {
+      ok: false,
+      status: 404,
+      error: `Code promotionnel introuvable : ${normalizePromoCodeInput(params.code)}`,
+    };
+  }
+  if (existing.status === 'used') {
+    return {
+      ok: false,
+      status: 409,
+      error:
+        'Ce code a déjà été utilisé par un compte et reste définitivement consommé (usage unique).',
+    };
+  }
+
+  const db = getEngineDb();
+  const now = new Date().toISOString();
+  const nextActive = params.isActive ? 1 : 0;
+
+  db.prepare(
+    `UPDATE promo_codes
+     SET is_active = ?, updated_at = ?
+     WHERE code = ? AND used_count = 0 AND used_by_uid = ''`
+  ).run(nextActive, now, existing.code);
+
+  const updated = getPromoCodeByCode(existing.code)!;
+
+  writeAuditLog({
+    actorUid: params.actorUid,
+    actorEmail: params.actorEmail,
+    actorRole: params.actorRole,
+    action: params.isActive ? 'promo_code_reactivated' : 'promo_code_deactivated',
+    targetType: 'promo_code',
+    targetId: updated.code,
+    details: {
+      planId: updated.planId,
+      reason: clampStr(params.reason || '', 300),
+    },
+    oldValue: {
+      isActive: existing.isActive,
+      status: existing.status,
+    },
+    newValue: {
+      isActive: updated.isActive,
+      status: updated.status,
+    },
+    ipAddress: params.ipAddress,
+  });
+
+  return { ok: true, promoCode: updated };
+}
+
+export function redeemPromoCodeForUser(params: {
+  code: string;
+  uid: string;
+  email: string;
+  ipAddress?: string;
+}):
+  | { ok: true; promoCode: PromoCodeRecord; subscription: BillingSubscriptionRecord }
+  | { ok: false; status: number; errorCode: string; error: string } {
+  const cleanCode = normalizePromoCodeInput(params.code);
+  const cleanUid = clampStr(params.uid, 128).trim();
+  const cleanEmail = clampStr(params.email || '', 180).trim().toLowerCase();
+
+  if (!cleanUid) {
+    return {
+      ok: false,
+      status: 401,
+      errorCode: 'AUTH_REQUIRED',
+      error: 'Vous devez être connecté pour valider un code promotionnel.',
+    };
+  }
+  if (!cleanCode || !/^[A-Z0-9][A-Z0-9-]{3,63}$/.test(cleanCode)) {
+    return {
+      ok: false,
+      status: 400,
+      errorCode: 'INVALID_CODE_FORMAT',
+      error: 'Veuillez saisir un code promotionnel valide (ex : JF-PRO-7K9M2X).',
+    };
+  }
+
+  const db = getEngineDb();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const rawRow = db
+      .prepare('SELECT * FROM promo_codes WHERE code = ? LIMIT 1')
+      .get(cleanCode) as Record<string, any> | undefined;
+
+    if (!rawRow) {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        status: 404,
+        errorCode: 'PROMO_NOT_FOUND',
+        error: 'Code promotionnel invalide ou inexistant.',
+      };
+    }
+
+    const promo = mapPromoCodeRow(rawRow);
+    if (promo.status === 'used') {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        status: 409,
+        errorCode: 'PROMO_ALREADY_USED',
+        error: 'Ce code promotionnel a déjà été utilisé.',
+      };
+    }
+    if (!promo.isActive || promo.status === 'disabled') {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        status: 409,
+        errorCode: 'PROMO_DISABLED',
+        error: 'Ce code promotionnel est actuellement désactivé.',
+      };
+    }
+
+    // Prevent the same user (by uid or email) from redeeming more than one promo code
+    const priorByUser = db
+      .prepare(
+        `SELECT code, plan_id, used_at FROM promo_codes
+         WHERE used_by_uid = ? OR (? != '' AND LOWER(used_by_email) = ?)
+         LIMIT 1`
+      )
+      .get(cleanUid, cleanEmail, cleanEmail) as
+      | { code: string; plan_id: string; used_at: string | null }
+      | undefined;
+
+    if (priorByUser) {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        status: 409,
+        errorCode: 'USER_ALREADY_REDEEMED',
+        error: `Votre compte a déjà utilisé un code promotionnel (${priorByUser.code}). Un même utilisateur ne peut pas utiliser un second code.`,
+      };
+    }
+
+    // Protect existing active paid Stripe subscriptions from accidental modification
+    const existingSub = getBillingSubscription(cleanUid);
+    if (
+      existingSub &&
+      existingSub.billingSource === 'paid_stripe' &&
+      existingSub.planId !== 'free' &&
+      (existingSub.status === 'active' || existingSub.status === 'trialing')
+    ) {
+      const expIso = existingSub.expiresAt || existingSub.currentPeriodEnd;
+      const expMs = expIso ? Date.parse(expIso) : NaN;
+      const stillValidPaid = !Number.isFinite(expMs) || expMs + 24 * 60 * 60 * 1000 >= Date.now();
+      if (stillValidPaid) {
+        db.exec('ROLLBACK');
+        return {
+          ok: false,
+          status: 409,
+          errorCode: 'ACTIVE_PAID_SUBSCRIPTION',
+          error:
+            'Vous disposez déjà d’un abonnement payant Stripe actif. Les codes promotionnels ne modifient pas les abonnements payants existants.',
+        };
+      }
+    }
+
+    const now = new Date().toISOString();
+    const updateRes = db
+      .prepare(
+        `UPDATE promo_codes
+         SET used_count = used_count + 1,
+             used_by_uid = ?,
+             used_by_email = ?,
+             used_at = ?,
+             updated_at = ?
+         WHERE code = ? AND is_active = 1 AND used_count < max_uses AND used_by_uid = ''`
+      )
+      .run(cleanUid, cleanEmail, now, now, promo.code);
+
+    if (Number(updateRes.changes || 0) !== 1) {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        status: 409,
+        errorCode: 'PROMO_ALREADY_USED',
+        error: 'Ce code promotionnel vient d’être utilisé et n’est plus disponible.',
+      };
+    }
+
+    const expiresAt =
+      promo.durationDays && promo.durationDays > 0
+        ? new Date(Date.now() + promo.durationDays * 24 * 60 * 60 * 1000).toISOString()
+        : null;
+
+    // Activate subscription strictly as 'promotional' without creating any Stripe IDs or transactions
+    const updatedSub = upsertBillingSubscription({
+      uid: cleanUid,
+      email: cleanEmail || existingSub?.email || '',
+      planId: promo.planId,
+      status: 'active',
+      billingSource: 'promotional',
+      stripeCustomerId: existingSub?.stripeCustomerId || '',
+      stripeSubscriptionId: '',
+      startedAt: now,
+      expiresAt,
+      currentPeriodEnd: expiresAt,
+      suspendedAt: null,
+      grantedBy: 'promo_code',
+      grantReason: `Code promotionnel : ${promo.code}`,
+      customQuotas: existingSub?.customQuotas ?? {},
+    });
+
+    writeAuditLog({
+      actorUid: cleanUid,
+      actorEmail: cleanEmail,
+      actorRole: 'user',
+      action: 'promo_code_redeemed',
+      targetType: 'promo_code',
+      targetId: promo.code,
+      details: {
+        code: promo.code,
+        planId: promo.planId,
+        billingSource: 'promotional',
+        userEmail: cleanEmail,
+        expiresAt,
+      },
+      oldValue: existingSub
+        ? {
+            planId: existingSub.planId,
+            status: existingSub.status,
+            billingSource: existingSub.billingSource,
+          }
+        : { planId: 'free', status: 'free', billingSource: 'free' },
+      newValue: {
+        planId: updatedSub.planId,
+        status: updatedSub.status,
+        billingSource: updatedSub.billingSource,
+        grantReason: updatedSub.grantReason,
+        startedAt: updatedSub.startedAt,
+        expiresAt: updatedSub.expiresAt,
+      },
+      ipAddress: params.ipAddress,
+    });
+
+    const consumedPromo = getPromoCodeByCode(promo.code)!;
+    db.exec('COMMIT');
+    return {
+      ok: true,
+      promoCode: consumedPromo,
+      subscription: updatedSub,
+    };
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // Already rolled back
+    }
+    throw err;
+  }
+}
+
+// =============================================================================
 // DUPLICATE APPLICATION GUARD, AUTO-APPLY SETTINGS/RUNS & PROFILE ANALYSES
 // =============================================================================
 
@@ -5924,16 +6533,47 @@ export function applyInboundRecruiterReplyToSubmission(params: {
 export function subscribeNewsletterEmail(
   rawEmail: string,
   lang = 'en',
-  source = 'homepage'
+  source = 'homepage',
+  meta?: {
+    country?: string;
+    countryCode?: string;
+    city?: string;
+    deviceType?: string;
+    deviceLabel?: string;
+    osName?: string;
+    browserName?: string;
+  }
 ): { subscribed: boolean; alreadySubscribed: boolean; email: string; totalSubscribers: number } {
   const email = rawEmail.trim().toLowerCase();
   const safeLang = clampStr(lang, 8) || 'en';
   const safeSource = clampStr(source, 40) || 'homepage';
+  const country = clampStr(meta?.country || '', 100);
+  const countryCode = clampStr(meta?.countryCode || '', 8).toUpperCase();
+  const city = clampStr(meta?.city || '', 100);
+  const deviceType = clampStr(meta?.deviceType || '', 30);
+  const deviceLabel = clampStr(meta?.deviceLabel || '', 60);
+  const osName = clampStr(meta?.osName || '', 40);
+  const browserName = clampStr(meta?.browserName || '', 40);
+
   const db = getEngineDb();
   const existing = db
     .prepare('SELECT email FROM newsletter_subscribers WHERE email = ? LIMIT 1')
     .get(email) as { email?: string } | undefined;
   if (existing?.email) {
+    // Enrich existing subscriber if geo/device metadata was previously empty
+    if (country || deviceType) {
+      db.prepare(
+        `UPDATE newsletter_subscribers
+         SET country = CASE WHEN country = '' THEN ? ELSE country END,
+             country_code = CASE WHEN country_code = '' THEN ? ELSE country_code END,
+             city = CASE WHEN city = '' THEN ? ELSE city END,
+             device_type = CASE WHEN device_type = '' THEN ? ELSE device_type END,
+             device_label = CASE WHEN device_label = '' THEN ? ELSE device_label END,
+             os_name = CASE WHEN os_name = '' THEN ? ELSE os_name END,
+             browser_name = CASE WHEN browser_name = '' THEN ? ELSE browser_name END
+         WHERE email = ?`
+      ).run(country, countryCode, city, deviceType, deviceLabel, osName, browserName, email);
+    }
     const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM newsletter_subscribers').get() as { cnt?: number };
     return {
       subscribed: true,
@@ -5943,9 +6583,22 @@ export function subscribeNewsletterEmail(
     };
   }
   db.prepare(
-    `INSERT INTO newsletter_subscribers (email, lang, source, created_at)
-     VALUES (?, ?, ?, ?)`
-  ).run(email, safeLang, safeSource, new Date().toISOString());
+    `INSERT INTO newsletter_subscribers (
+       email, lang, source, country, country_code, city, device_type, device_label, os_name, browser_name, created_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    email,
+    safeLang,
+    safeSource,
+    country,
+    countryCode,
+    city,
+    deviceType,
+    deviceLabel,
+    osName,
+    browserName,
+    new Date().toISOString()
+  );
   const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM newsletter_subscribers').get() as { cnt?: number };
   return {
     subscribed: true,
@@ -5959,23 +6612,296 @@ export function listNewsletterSubscribers(limit = 200): Array<{
   email: string;
   lang: string;
   source: string;
+  country: string;
+  countryCode: string;
+  city: string;
+  deviceType: string;
+  deviceLabel: string;
+  osName: string;
+  browserName: string;
   createdAt: string;
 }> {
   const db = getEngineDb();
   const rows = db
-    .prepare('SELECT email, lang, source, created_at FROM newsletter_subscribers ORDER BY created_at DESC LIMIT ?')
-    .all(Math.min(1000, Math.max(1, limit))) as Array<{
-    email: string;
-    lang: string;
-    source: string;
-    created_at: string;
-  }>;
+    .prepare(
+      `SELECT email, lang, source, country, country_code, city, device_type, device_label, os_name, browser_name, created_at
+       FROM newsletter_subscribers
+       ORDER BY created_at DESC
+       LIMIT ?`
+    )
+    .all(Math.min(1000, Math.max(1, limit))) as Array<Record<string, any>>;
   return rows.map((r) => ({
-    email: r.email,
-    lang: r.lang,
-    source: r.source,
-    createdAt: r.created_at,
+    email: String(r.email || ''),
+    lang: String(r.lang || 'fr'),
+    source: String(r.source || 'homepage'),
+    country: String(r.country || ''),
+    countryCode: String(r.country_code || ''),
+    city: String(r.city || ''),
+    deviceType: String(r.device_type || ''),
+    deviceLabel: String(r.device_label || ''),
+    osName: String(r.os_name || ''),
+    browserName: String(r.browser_name || ''),
+    createdAt: String(r.created_at || ''),
   }));
+}
+
+export interface SiteVisitRecord {
+  id: number;
+  visitorId: string;
+  isAuthenticated: boolean;
+  uid: string;
+  email: string;
+  path: string;
+  referrer: string;
+  lang: string;
+  country: string;
+  countryCode: string;
+  region: string;
+  city: string;
+  timezone: string;
+  geoSource: string;
+  deviceType: string;
+  deviceLabel: string;
+  osName: string;
+  browserName: string;
+  createdAt: string;
+}
+
+export function recordSiteVisit(input: {
+  visitorId: string;
+  isAuthenticated: boolean;
+  uid?: string;
+  email?: string;
+  path: string;
+  referrer?: string;
+  lang?: string;
+  country?: string;
+  countryCode?: string;
+  region?: string;
+  city?: string;
+  timezone?: string;
+  geoSource?: string;
+  deviceType?: string;
+  deviceLabel?: string;
+  osName?: string;
+  browserName?: string;
+  ipAddress?: string;
+}): void {
+  const db = getEngineDb();
+  const visitorId = clampStr(input.visitorId, 80);
+  const path = clampStr(input.path || '/', 200) || '/';
+  const now = new Date();
+  const nowIso = now.toISOString();
+
+  // Deduplicate rapid duplicate pings from the same visitor on the same path within 15 minutes
+  if (visitorId) {
+    const cutoff = new Date(now.getTime() - 15 * 60 * 1000).toISOString();
+    const recent = db
+      .prepare(
+        `SELECT id, is_authenticated FROM site_visits
+         WHERE visitor_id = ? AND path = ? AND created_at >= ?
+         ORDER BY id DESC LIMIT 1`
+      )
+      .get(visitorId, path, cutoff) as { id?: number; is_authenticated?: number } | undefined;
+    if (recent?.id) {
+      if (input.isAuthenticated && !recent.is_authenticated && input.uid) {
+        db.prepare(
+          `UPDATE site_visits SET is_authenticated = 1, uid = ?, email = ? WHERE id = ?`
+        ).run(clampStr(input.uid, 128), clampStr(input.email || '', 180).toLowerCase(), recent.id);
+      }
+      return;
+    }
+  }
+
+  db.prepare(
+    `INSERT INTO site_visits (
+      visitor_id, is_authenticated, uid, email, path, referrer, lang,
+      country, country_code, region, city, timezone, geo_source,
+      device_type, device_label, os_name, browser_name, ip_address, created_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    visitorId,
+    input.isAuthenticated ? 1 : 0,
+    clampStr(input.uid || '', 128),
+    clampStr(input.email || '', 180).toLowerCase(),
+    path,
+    clampStr(input.referrer || '', 200),
+    clampStr(input.lang || 'fr', 8),
+    clampStr(input.country || '', 100),
+    clampStr(input.countryCode || '', 8).toUpperCase(),
+    clampStr(input.region || '', 100),
+    clampStr(input.city || '', 100),
+    clampStr(input.timezone || '', 80),
+    clampStr(input.geoSource || 'none', 20),
+    clampStr(input.deviceType || 'Other', 30),
+    clampStr(input.deviceLabel || 'Inconnu', 60),
+    clampStr(input.osName || 'Inconnu', 40),
+    clampStr(input.browserName || 'Inconnu', 40),
+    clampStr(input.ipAddress || '', 80),
+    nowIso
+  );
+
+  // Keep table bounded to 25,000 most recent visits so SQLite stays compact
+  db.prepare(
+    `DELETE FROM site_visits
+     WHERE id < (
+       SELECT id FROM site_visits ORDER BY id DESC LIMIT 1 OFFSET 25000
+     )`
+  ).run();
+}
+
+export function getSiteVisitorsAnalyticsForAdmin(options?: {
+  periodDays?: number;
+  country?: string;
+  deviceType?: string;
+  authFilter?: 'all' | 'anonymous' | 'authenticated';
+  limit?: number;
+}): {
+  summary: {
+    totalVisits: number;
+    uniqueVisitors: number;
+    anonymousVisits: number;
+    authenticatedVisits: number;
+    visitsToday: number;
+    visitsLast7d: number;
+    newsletterTotal: number;
+  };
+  byDevice: Array<{ deviceType: string; count: number; percent: number }>;
+  byCountry: Array<{ country: string; countryCode: string; visits: number; uniqueVisitors: number }>;
+  recentVisits: SiteVisitRecord[];
+} {
+  const db = getEngineDb();
+  const periodDays = Math.min(365, Math.max(1, Number(options?.periodDays || 30)));
+  const limit = Math.min(300, Math.max(10, Number(options?.limit || 120)));
+  const now = Date.now();
+  const sinceIso = new Date(now - periodDays * 24 * 60 * 60 * 1000).toISOString();
+  const todayIso = new Date(now - 24 * 60 * 60 * 1000).toISOString();
+  const last7dIso = new Date(now - 7 * 24 * 60 * 60 * 1000).toISOString();
+
+  const summaryRow = db
+    .prepare(
+      `SELECT
+         COUNT(*) AS totalVisits,
+         COUNT(DISTINCT CASE WHEN visitor_id != '' THEN visitor_id ELSE CAST(id AS TEXT) END) AS uniqueVisitors,
+         SUM(CASE WHEN is_authenticated = 0 THEN 1 ELSE 0 END) AS anonymousVisits,
+         SUM(CASE WHEN is_authenticated = 1 THEN 1 ELSE 0 END) AS authenticatedVisits
+       FROM site_visits
+       WHERE created_at >= ?`
+    )
+    .get(sinceIso) as Record<string, number> | undefined;
+
+  const todayRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM site_visits WHERE created_at >= ?')
+    .get(todayIso) as { cnt?: number } | undefined;
+  const last7dRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM site_visits WHERE created_at >= ?')
+    .get(last7dIso) as { cnt?: number } | undefined;
+  const newsletterRow = db
+    .prepare('SELECT COUNT(*) AS cnt FROM newsletter_subscribers')
+    .get() as { cnt?: number } | undefined;
+
+  const totalVisits = Number(summaryRow?.totalVisits || 0);
+
+  const deviceRows = db
+    .prepare(
+      `SELECT COALESCE(NULLIF(device_type, ''), 'Other') AS deviceType, COUNT(*) AS cnt
+       FROM site_visits
+       WHERE created_at >= ?
+       GROUP BY deviceType
+       ORDER BY cnt DESC`
+    )
+    .all(sinceIso) as Array<{ deviceType: string; cnt: number }>;
+
+  const byDevice = deviceRows.map((r) => ({
+    deviceType: String(r.deviceType || 'Other'),
+    count: Number(r.cnt || 0),
+    percent: totalVisits > 0 ? Math.round((Number(r.cnt || 0) / totalVisits) * 100) : 0,
+  }));
+
+  const countryRows = db
+    .prepare(
+      `SELECT
+         COALESCE(NULLIF(country, ''), 'Non localisé') AS country,
+         COALESCE(country_code, '') AS countryCode,
+         COUNT(*) AS visits,
+         COUNT(DISTINCT CASE WHEN visitor_id != '' THEN visitor_id ELSE CAST(id AS TEXT) END) AS uniqueVisitors
+       FROM site_visits
+       WHERE created_at >= ?
+       GROUP BY country, countryCode
+       ORDER BY visits DESC
+       LIMIT 40`
+    )
+    .all(sinceIso) as Array<{ country: string; countryCode: string; visits: number; uniqueVisitors: number }>;
+
+  const whereClauses: string[] = ['created_at >= ?'];
+  const params: Array<string | number> = [sinceIso];
+  if (options?.country && options.country.trim()) {
+    whereClauses.push('(LOWER(country) LIKE ? OR LOWER(country_code) = ?)');
+    const q = options.country.trim().toLowerCase();
+    params.push(`%${q}%`, q);
+  }
+  if (options?.deviceType && options.deviceType !== 'all') {
+    whereClauses.push('device_type = ?');
+    params.push(options.deviceType);
+  }
+  if (options?.authFilter === 'anonymous') {
+    whereClauses.push('is_authenticated = 0');
+  } else if (options?.authFilter === 'authenticated') {
+    whereClauses.push('is_authenticated = 1');
+  }
+  params.push(limit);
+
+  const recentRows = db
+    .prepare(
+      `SELECT id, visitor_id, is_authenticated, uid, email, path, referrer, lang,
+              country, country_code, region, city, timezone, geo_source,
+              device_type, device_label, os_name, browser_name, created_at
+       FROM site_visits
+       WHERE ${whereClauses.join(' AND ')}
+       ORDER BY id DESC
+       LIMIT ?`
+    )
+    .all(...params) as Array<Record<string, any>>;
+
+  return {
+    summary: {
+      totalVisits,
+      uniqueVisitors: Number(summaryRow?.uniqueVisitors || 0),
+      anonymousVisits: Number(summaryRow?.anonymousVisits || 0),
+      authenticatedVisits: Number(summaryRow?.authenticatedVisits || 0),
+      visitsToday: Number(todayRow?.cnt || 0),
+      visitsLast7d: Number(last7dRow?.cnt || 0),
+      newsletterTotal: Number(newsletterRow?.cnt || 0),
+    },
+    byDevice,
+    byCountry: countryRows.map((r) => ({
+      country: String(r.country || 'Non localisé'),
+      countryCode: String(r.countryCode || ''),
+      visits: Number(r.visits || 0),
+      uniqueVisitors: Number(r.uniqueVisitors || 0),
+    })),
+    recentVisits: recentRows.map((r) => ({
+      id: Number(r.id || 0),
+      visitorId: String(r.visitor_id || ''),
+      isAuthenticated: Boolean(r.is_authenticated),
+      uid: String(r.uid || ''),
+      email: String(r.email || ''),
+      path: String(r.path || '/'),
+      referrer: String(r.referrer || ''),
+      lang: String(r.lang || 'fr'),
+      country: String(r.country || ''),
+      countryCode: String(r.country_code || ''),
+      region: String(r.region || ''),
+      city: String(r.city || ''),
+      timezone: String(r.timezone || ''),
+      geoSource: String(r.geo_source || 'none'),
+      deviceType: String(r.device_type || 'Other'),
+      deviceLabel: String(r.device_label || 'Inconnu'),
+      osName: String(r.os_name || 'Inconnu'),
+      browserName: String(r.browser_name || 'Inconnu'),
+      createdAt: String(r.created_at || ''),
+    })),
+  };
 }
 
 // =============================================================================

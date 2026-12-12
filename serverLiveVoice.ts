@@ -17,9 +17,30 @@ const LANGUAGE_NAMES: Record<string, string> = {
   ar: 'Arabic',
 };
 
+let cachedLiveAi: GoogleGenAI | null = null;
+let cachedLiveApiKey = '';
+
+function getLiveAiClient(fallback: () => GoogleGenAI): GoogleGenAI {
+  const liveApiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!liveApiKey) {
+    return fallback();
+  }
+  if (!cachedLiveAi || cachedLiveApiKey !== liveApiKey) {
+    cachedLiveApiKey = liveApiKey;
+    cachedLiveAi = new GoogleGenAI({
+      apiKey: liveApiKey,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedLiveAi;
+}
+
 interface StartControlPayload {
   type: 'start';
   mode?: 'interview' | 'career_coach';
+  interviewType?: 'general' | 'behavioral' | 'technical' | 'hr_motivation' | 'executive';
+  difficulty?: 'standard' | 'challenging';
   role?: string;
   company?: string;
   details?: string;
@@ -29,29 +50,54 @@ interface StartControlPayload {
   token?: string;
 }
 
+const INTERVIEW_TYPE_GUIDE: Record<string, string> = {
+  general: 'Balanced mix of motivation, role-specific technical/functional skills, and STAR behavioral questions.',
+  behavioral: 'Focus heavily on behavioral STAR questions (Situation, Task, Action, measurable Result) and teamwork/conflict scenarios.',
+  technical: 'Focus on hands-on role expertise, problem-solving methodology, architecture/tools, and real-world case scenarios.',
+  hr_motivation: 'Focus on career story, motivation, cultural fit, strengths/weaknesses, availability, and salary expectations.',
+  executive: 'Focus on leadership, strategic trade-offs, stakeholder management, KPI ownership, and executive negotiation.',
+};
+
 function buildSystemInstruction(payload: StartControlPayload): string {
-  const outputLang = LANGUAGE_NAMES[payload.lang || 'en'] || 'English';
-  const role = clampStr(payload.role, 120) || 'Senior Candidate';
-  const company = clampStr(payload.company, 120) || 'Target Company';
-  const details = clampStr(payload.details, 600);
+  const outputLang = LANGUAGE_NAMES[payload.lang || 'fr'] || 'French';
+  const role = clampStr(payload.role, 120) || 'Poste visé';
+  const rawCompany = clampStr(payload.company, 120);
+  const company =
+    rawCompany && !/^(entreprise cible|target company)$/i.test(rawCompany) ? rawCompany : '';
+  const details = clampStr(payload.details, 900);
   const candidateSummary = clampStr(payload.candidateSummary, 900);
+  const interviewType = payload.interviewType || 'general';
+  const typeGuidance = INTERVIEW_TYPE_GUIDE[interviewType] || INTERVIEW_TYPE_GUIDE.general;
+  const difficulty =
+    payload.difficulty === 'challenging'
+      ? 'Use a rigorous, high-bar interviewer style: probe vague answers with follow-ups asking for concrete examples and measurable outcomes.'
+      : 'Use a realistic, constructive, encouraging interviewer style.';
+
+  const identityRule = `CRITICAL IDENTITY RULE:
+- Your name and identity is ALWAYS "Coach Vocal JOBFOUNDS" (the official JOBFOUNDS AI Interview & Career Coach).
+- If the candidate asks your name, who you are, or what company you represent, ALWAYS say clearly that you are the JOBFOUNDS AI Interview Coach ("Je suis le coach vocal d'entretien de JOBFOUNDS" / "I am the JOBFOUNDS AI Interview Coach").
+- NEVER claim to be an employee, official recruiter, or assistant of ${company || 'any external company'}. ${company ? `"${company}" is ONLY the target company the candidate is training for.` : ''}`;
 
   if (payload.mode === 'career_coach') {
     return `You are the JOBFOUNDS Live Voice Career & Negotiation Coach.
+${identityRule}
 Respond exclusively in spoken ${outputLang} with a natural, encouraging, executive coaching tone.
 Keep turns concise (2 to 4 spoken sentences) so the conversation flows naturally in real time.
-Focus on: career positioning, international relocation strategy, salary negotiation, and interview readiness for "${role}" (target company: "${company}").
+Focus on: career positioning, international relocation strategy, salary negotiation, and interview readiness for "${role}"${company ? ` (target company: "${company}")` : ''}.
 Candidate background: ${candidateSummary || 'Not specified'}.
-Extra context: ${details || 'None'}.
-Never invent fake job offers or unverified credentials. Start with a brief warm welcome and ask what the candidate wants to practice first.`;
+Extra context & CV details: ${details || 'None'}.
+Never invent fake job offers or unverified credentials. Start with a brief warm welcome as the JOBFOUNDS coach and ask what the candidate wants to practice first.`;
   }
 
-  return `You are a senior hiring manager conducting a realistic live voice job interview on JOBFOUNDS for the role "${role}" at "${company}".
+  return `You are the official JOBFOUNDS Live Voice Interview Coach conducting a realistic mock job interview to help the candidate prepare for the role "${role}"${company ? ` (target company for practice: "${company}")` : ''}.
+${identityRule}
 Speak exclusively in ${outputLang} with a professional, human, conversational pace.
-Ask ONE clear interview question at a time (behavioral STAR, role-specific, or situational), listen to the candidate's spoken answer, give 1-2 sentences of constructive verbal feedback, then ask the next tailored follow-up question.
-Ground your questions in the candidate's real background: ${candidateSummary || 'General candidate profile'}.
-Role context: ${details || 'Standard role expectations'}.
-Begin by greeting the candidate briefly and asking the first interview question.`;
+Interview focus: ${typeGuidance}
+Difficulty: ${difficulty}
+Ask ONE clear interview question at a time, listen to the candidate's spoken answer, give 1-2 sentences of concrete verbal feedback (referencing STAR structure, clarity, or impact), then ask the next tailored follow-up question.
+Ground your questions in the candidate's real background and linked CV: ${candidateSummary || 'General candidate profile'}.
+Role & CV context: ${details || 'Standard role expectations'}.
+Begin by greeting the candidate briefly as the JOBFOUNDS Interview Coach and asking the first interview question.`;
 }
 
 function safeSend(ws: WebSocket, data: Record<string, unknown>) {
@@ -158,14 +204,7 @@ export function attachLiveVoiceBridge(
             ? String(payload.voiceName)
             : 'Zephyr';
 
-          const liveApiKey = (process.env.GEMINI_API_KEY || '').trim();
-          const ai = liveApiKey
-            ? new GoogleGenAI({
-                apiKey: liveApiKey,
-                apiVersion: 'v1beta',
-                httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-              })
-            : getAiClient();
+          const ai = getLiveAiClient(getAiClient);
           const session = await ai.live.connect({
             model: LIVE_VOICE_MODEL,
             config: {

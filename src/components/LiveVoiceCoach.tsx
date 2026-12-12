@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AudioWaveform,
+  Check,
+  Clock,
+  Copy,
+  FileCheck2,
   Loader2,
   Mic,
   MicOff,
@@ -7,7 +12,6 @@ import {
   PhoneOff,
   Send,
   Volume2,
-  AudioWaveform,
 } from 'lucide-react';
 import { auth } from '../firebase';
 import { L } from '../i18n';
@@ -19,12 +23,33 @@ interface LiveVoiceCoachProps {
   role: string;
   company: string;
   details?: string;
+  onGenerateReport?: (
+    transcript: Array<{ speaker: 'interviewer' | 'candidate'; text: string }>
+  ) => Promise<void>;
+  reportGenerating?: boolean;
 }
 
 interface TranscriptEntry {
   id: string;
   speaker: 'candidate' | 'coach';
   text: string;
+}
+
+type InterviewFocusType = 'general' | 'behavioral' | 'technical' | 'hr_motivation' | 'executive';
+type InterviewDifficulty = 'standard' | 'challenging';
+
+const INTERVIEW_FOCUSES: Array<{ id: InterviewFocusType; labelFr: string; labelEn: string }> = [
+  { id: 'general', labelFr: 'Complet (Mixte)', labelEn: 'Full Balanced' },
+  { id: 'behavioral', labelFr: 'Comportemental (STAR)', labelEn: 'Behavioral (STAR)' },
+  { id: 'technical', labelFr: 'Technique / Métier', labelEn: 'Technical / Role' },
+  { id: 'hr_motivation', labelFr: 'RH & Motivation', labelEn: 'HR & Motivation' },
+  { id: 'executive', labelFr: 'Direction & Salaire', labelEn: 'Leadership & Salary' },
+];
+
+function formatDuration(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
 type VoiceName = 'Zephyr' | 'Kore' | 'Puck' | 'Charon' | 'Fenrir';
@@ -73,10 +98,16 @@ export function LiveVoiceCoach({
   role,
   company,
   details = '',
+  onGenerateReport,
+  reportGenerating = false,
 }: LiveVoiceCoachProps) {
   const [coachMode, setCoachMode] = useState<'interview' | 'career_coach'>('interview');
+  const [interviewType, setInterviewType] = useState<InterviewFocusType>('general');
+  const [difficulty, setDifficulty] = useState<InterviewDifficulty>('standard');
   const [voiceName, setVoiceName] = useState<VoiceName>('Zephyr');
   const [status, setStatus] = useState<'idle' | 'connecting' | 'live'>('idle');
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [muted, setMuted] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [coachSpeaking, setCoachSpeaking] = useState(false);
@@ -101,6 +132,14 @@ export function LiveVoiceCoach({
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [transcript]);
+
+  useEffect(() => {
+    if (status !== 'live') return;
+    const timer = window.setInterval(() => {
+      setElapsedSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [status]);
 
   const stopQueuedPlayback = useCallback(() => {
     for (const src of activeSourcesRef.current) {
@@ -152,22 +191,33 @@ export function LiveVoiceCoach({
   }, []);
 
   const appendTranscript = useCallback((speaker: 'candidate' | 'coach', chunk: string) => {
-    const clean = chunk.trim();
-    if (!clean) return;
+    if (!chunk || !chunk.trim()) return;
     setTranscript((prev) => {
       const last = prev[prev.length - 1];
       if (last && last.speaker === speaker) {
-        const separator = last.text.endsWith(' ') || clean.startsWith(' ') ? '' : ' ';
+        const needsSpace =
+          !last.text.endsWith(' ') &&
+          !last.text.endsWith("'") &&
+          !last.text.endsWith('’') &&
+          !chunk.startsWith(' ') &&
+          !/^[.,!?;:)'’]/.test(chunk);
+        const merged = `${last.text}${needsSpace ? ' ' : ''}${chunk.trimStart()}`
+          .replace(/\s+([.,!?;:])/g, '$1')
+          .replace(/(['’])\s+/g, '$1');
         const updated = [...prev];
         updated[updated.length - 1] = {
           ...last,
-          text: `${last.text}${separator}${clean}`,
+          text: merged,
         };
         return updated;
       }
       return [
         ...prev,
-        { id: `${speaker}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, speaker, text: clean },
+        {
+          id: `${speaker}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          speaker,
+          text: chunk.trim().replace(/\s+([.,!?;:])/g, '$1'),
+        },
       ];
     });
   }, []);
@@ -230,6 +280,8 @@ export function LiveVoiceCoach({
   const handleStartVoiceSession = async () => {
     setError(null);
     setTranscript([]);
+    setElapsedSeconds(0);
+    setCopiedTranscript(false);
     setStatus('connecting');
 
     try {
@@ -279,8 +331,10 @@ export function LiveVoiceCoach({
           JSON.stringify({
             type: 'start',
             mode: coachMode,
+            interviewType,
+            difficulty,
             role: role || profile.currentTitle,
-            company: company || 'Entreprise cible',
+            company: company.trim(),
             details,
             candidateSummary,
             lang,
@@ -406,16 +460,16 @@ export function LiveVoiceCoach({
             <span>
               {L(
                 lang,
-                'Coach Vocal d’Entretien & Carrière en Temps Réel',
-                'Live Voice Interview & Career Coach'
+                'JOBFOUNDS — Coach Vocal d’Entretien en Temps Réel',
+                'JOBFOUNDS — Live Voice Interview & Career Coach'
               )}
             </span>
           </h3>
           <p className="text-xs text-slate-600 max-w-2xl">
             {L(
               lang,
-              'Échangez à l’oral en direct avec votre recruteur ou coach carrière. Audio bidirectionnel naturel avec interruption en temps réel et transcription automatique.',
-              'Speak directly in real time with your interviewer or career coach. Bidirectional voice streaming with natural barge-in and live transcription.'
+              'Échangez à l’oral en direct avec votre coach d’entretien JOBFOUNDS. Audio bidirectionnel naturel, transcription en direct et bilan complet noté à la fin de votre appel.',
+              'Speak live with your JOBFOUNDS interview coach. Natural bidirectional audio, real-time transcript, and a full scored evaluation report at the end of your session.'
             )}
           </p>
         </div>
@@ -479,7 +533,7 @@ export function LiveVoiceCoach({
 
         <label className="block space-y-1.5">
           <span className="text-xs font-medium text-slate-600">
-            {L(lang, 'Voix du coach', 'Coach Voice')}
+            {L(lang, 'Voix du coach JOBFOUNDS', 'JOBFOUNDS Coach Voice')}
           </span>
           <select
             value={voiceName}
@@ -495,6 +549,61 @@ export function LiveVoiceCoach({
           </select>
         </label>
       </div>
+
+      {/* Interview Focus & Difficulty Controls */}
+      {coachMode === 'interview' && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <label className="block space-y-1.5">
+            <span className="text-xs font-medium text-slate-600">
+              {L(lang, 'Thème de l’entretien', 'Interview Focus')}
+            </span>
+            <select
+              value={interviewType}
+              disabled={status !== 'idle'}
+              onChange={(e) => setInterviewType(e.target.value as InterviewFocusType)}
+              className="w-full px-3 py-2 text-sm bg-white border border-jf-border rounded-lg disabled:opacity-60"
+            >
+              {INTERVIEW_FOCUSES.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {lang === 'fr' ? item.labelFr : item.labelEn}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <div className="space-y-1.5">
+            <span className="text-xs font-medium text-slate-600">
+              {L(lang, 'Niveau d’exigence', 'Difficulty Level')}
+            </span>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={status !== 'idle'}
+                onClick={() => setDifficulty('standard')}
+                className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors disabled:opacity-60 ${
+                  difficulty === 'standard'
+                    ? 'bg-jf-navy text-white border-jf-navy'
+                    : 'bg-jf-ice text-jf-navy border-jf-border hover:bg-jf-soft'
+                }`}
+              >
+                {L(lang, 'Standard (Bienveillant)', 'Standard (Constructive)')}
+              </button>
+              <button
+                type="button"
+                disabled={status !== 'idle'}
+                onClick={() => setDifficulty('challenging')}
+                className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors disabled:opacity-60 ${
+                  difficulty === 'challenging'
+                    ? 'bg-jf-navy text-white border-jf-navy'
+                    : 'bg-jf-ice text-jf-navy border-jf-border hover:bg-jf-soft'
+                }`}
+              >
+                {L(lang, 'Exigeant (Recruteur senior)', 'Challenging (Senior Bar)')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div
@@ -527,14 +636,21 @@ export function LiveVoiceCoach({
                       : L(lang, 'À l’écoute — parlez naturellement', 'Listening — speak naturally')}
               </div>
               <div className="text-xs text-jf-sky/85 truncate">
-                {company || 'JOBFOUNDS'} · {role || profile.currentTitle} · {voiceName}
+                JOBFOUNDS · {role || profile.currentTitle}
+                {company.trim() ? ` (${company.trim()})` : ''} · {voiceName}
               </div>
             </div>
           </div>
 
           <div className="flex items-center gap-3">
+            {/* Live Session Timer */}
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-jf-dark border border-jf-sky/25 text-xs font-mono tabular-nums text-jf-sky">
+              <Clock className="w-3.5 h-3.5" />
+              <span>{formatDuration(elapsedSeconds)} / 10:00</span>
+            </div>
+
             {/* Mic level bar */}
-            <div className="w-24 h-2 bg-jf-dark rounded-full overflow-hidden" aria-hidden="true">
+            <div className="w-20 h-2 bg-jf-dark rounded-full overflow-hidden" aria-hidden="true">
               <div
                 className="h-full bg-jf-sky transition-all duration-100"
                 style={{ width: `${muted ? 0 : Math.max(6, micLevel)}%` }}
@@ -561,16 +677,47 @@ export function LiveVoiceCoach({
 
       {/* Live Transcript */}
       <div className="border border-jf-border rounded-xl bg-jf-ice/50 p-4 space-y-3 min-h-[180px] max-h-[340px] overflow-y-auto">
-        <div className="text-xs font-semibold text-jf-navy">
-          {L(lang, 'Transcription en direct', 'Live Transcript')}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-jf-navy">
+            {L(lang, 'Transcription en direct', 'Live Transcript')}
+          </div>
+          {transcript.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const text = transcript
+                  .map(
+                    (entry) =>
+                      `${entry.speaker === 'coach' ? 'JOBFOUNDS — Coach Vocal' : profile.fullName}: ${entry.text}`
+                  )
+                  .join('\n\n');
+                void navigator.clipboard?.writeText(text).then(() => {
+                  setCopiedTranscript(true);
+                  window.setTimeout(() => setCopiedTranscript(false), 2000);
+                });
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-jf-border bg-white text-[11px] font-medium text-slate-700 hover:text-jf-blue cursor-pointer"
+            >
+              {copiedTranscript ? (
+                <Check className="w-3 h-3 text-emerald-600" />
+              ) : (
+                <Copy className="w-3 h-3" />
+              )}
+              <span>
+                {copiedTranscript
+                  ? L(lang, 'Copié', 'Copied')
+                  : L(lang, 'Copier la transcription', 'Copy transcript')}
+              </span>
+            </button>
+          )}
         </div>
         {transcript.length === 0 ? (
           <p className="text-xs text-slate-500 leading-relaxed">
             {status === 'idle'
               ? L(
                   lang,
-                  'Cliquez sur « Démarrer l’appel vocal » pour lancer votre entretien oral en direct. Autorisez l’accès au microphone lorsque votre navigateur le demande.',
-                  'Click "Start Voice Call" to begin your real-time oral interview. Grant microphone access when prompted by your browser.'
+                  'Cliquez sur « Démarrer l’appel vocal » pour lancer votre entretien oral avec le Coach Vocal JOBFOUNDS. Autorisez l’accès au microphone lorsque votre navigateur le demande.',
+                  'Click "Start Voice Call" to begin your real-time oral interview with the JOBFOUNDS Voice Coach. Grant microphone access when prompted by your browser.'
                 )
               : L(
                   lang,
@@ -591,7 +738,7 @@ export function LiveVoiceCoach({
               >
                 <div className="font-semibold text-[11px] text-jf-blue mb-0.5">
                   {entry.speaker === 'coach'
-                    ? `${company || 'JOBFOUNDS'} — ${L(lang, 'Coach Vocal', 'Voice Coach')}`
+                    ? `JOBFOUNDS — ${L(lang, 'Coach Vocal', 'Voice Coach')}`
                     : profile.fullName}
                 </div>
                 <p className="whitespace-pre-line">{entry.text}</p>
@@ -601,6 +748,47 @@ export function LiveVoiceCoach({
           </div>
         )}
       </div>
+
+      {/* Generate Full Scorecard & Save to Mes Entretiens */}
+      {onGenerateReport && transcript.some((t) => t.speaker === 'candidate') && (
+        <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-jf-soft/60 border border-jf-sky/70">
+          <p className="text-xs text-jf-navy">
+            {L(
+              lang,
+              'Générez votre bilan noté complet (Score global, STAR, points forts, réponses améliorées) et enregistrez cette session dans Mes entretiens.',
+              'Generate your full scored evaluation report (Overall, STAR, strengths, improved answers) and save this session to My Interviews.'
+            )}
+          </p>
+          <button
+            type="button"
+            disabled={reportGenerating}
+            onClick={() => {
+              const mapped = transcript.map((entry) => ({
+                speaker: (entry.speaker === 'coach' ? 'interviewer' : 'candidate') as
+                  | 'interviewer'
+                  | 'candidate',
+                text: entry.text,
+              }));
+              if (status !== 'idle') {
+                teardownSession();
+              }
+              void onGenerateReport(mapped);
+            }}
+            className="px-4 py-2 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            {reportGenerating ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FileCheck2 className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {status !== 'idle'
+                ? L(lang, 'Terminer & générer le bilan noté', 'Finish & Generate Scorecard')
+                : L(lang, 'Générer le bilan noté & sauvegarder', 'Generate Scorecard & Save')}
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Optional text prompt while voice call is live */}
       {status === 'live' && (

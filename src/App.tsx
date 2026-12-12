@@ -67,6 +67,7 @@ import {
   setAppSessionToken,
   syncBillingStatus,
   syncFirebaseDirectoryProfile,
+  trackSiteVisit,
 } from './utils/api';
 import {
   evaluateFrontendProfileCompleteness,
@@ -838,6 +839,44 @@ export default function App() {
   }, [authUser, passwordUser, profile.fullName]);
 
   const isVerifiedSignedIn = Boolean(verifiedAccount);
+
+  // Automatic lightweight visit telemetry (captures both anonymous visitors and signed-in accounts)
+  const visitorIdRef = useRef<string>('');
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!visitorIdRef.current) {
+      let storedId = '';
+      try {
+        storedId = localStorage.getItem('jf_visitor_id') || '';
+        if (!storedId) {
+          storedId =
+            typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+              ? `v_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`
+              : `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+          localStorage.setItem('jf_visitor_id', storedId);
+        }
+      } catch {
+        storedId = `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      }
+      visitorIdRef.current = storedId;
+    }
+
+    const browserPath = window.location.pathname || '/';
+    const trackedPath = isVerifiedSignedIn
+      ? activeTab === 'admin'
+        ? '/admin'
+        : `/${activeTab}`
+      : browserPath === '/'
+        ? '/'
+        : browserPath;
+
+    void trackSiteVisit({
+      visitorId: visitorIdRef.current,
+      path: trackedPath,
+      referrer: document.referrer || '',
+      lang,
+    });
+  }, [isVerifiedSignedIn, verifiedAccount?.uid, activeTab, lang]);
 
   // Fetch server-verified subscription entitlements whenever the verified account changes
   // and sync immediately when returning from Stripe Checkout or Customer Portal.
@@ -2281,20 +2320,6 @@ export default function App() {
             </div>
           )}
         </main>
-
-        <footer className="gop-footer-top bg-[#0B1220] text-white/80 px-4 sm:px-8 py-5 text-xs flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <span className="font-display font-extrabold text-sm tracking-tight text-white">
-              JOB<span className="bg-gradient-to-r from-[#60A5FA] to-[#A5B4FC] bg-clip-text text-transparent">FOUNDS</span>®
-            </span>
-            <span className="text-white/75">
-              © {new Date().getFullYear()} JOBFOUNDS® — Powered by VADIVAN
-            </span>
-          </div>
-          <span className="text-white/60">
-            {lang === 'fr' ? 'Trouve le meilleur job. Sans stress.' : 'Find the best job. Stress-free.'}
-          </span>
-        </footer>
       </div>
 
       <MobileBottomNav

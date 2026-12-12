@@ -41,7 +41,6 @@ import {
   updateIntelligenceCompany,
 } from '../utils/api';
 import { safeExternalUrl } from '../utils/safeUrl';
-import { CareerLocationMapHub } from './CareerLocationMapHub';
 import type { ApplicationModalTarget } from './ApplicationSubmissionModal';
 
 interface CompanyIntelligenceHubProps {
@@ -123,7 +122,7 @@ export function CompanyIntelligenceHub({
     signals: CompanySignalRecord[];
     contacts: HrContactRecord[];
   } | null>(null);
-  const [detailTab, setDetailTab] = useState<'careers' | 'signals' | 'contacts' | 'map'>('careers');
+  const [detailTab, setDetailTab] = useState<'careers' | 'signals' | 'contacts'>('careers');
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [contactDept, setContactDept] = useState('Talent Acquisition');
 
@@ -1037,15 +1036,6 @@ export function CompanyIntelligenceHub({
                 >
                   {lang === 'fr' ? 'Contacts RH & Décideurs' : 'HR & Decision-Makers'} ({detail.contacts.length})
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setDetailTab('map')}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition-colors ${
-                    detailTab === 'map' ? 'bg-jf-navy text-white' : 'text-jf-dark hover:text-jf-navy'
-                  }`}
-                >
-                  {lang === 'fr' ? 'Localisation & Carte (OSM)' : 'Location & Map (OSM)'}
-                </button>
               </div>
 
               {/* SUBTAB 1: CAREER PAGE MONITOR & DIFF HISTORY */}
@@ -1484,56 +1474,6 @@ export function CompanyIntelligenceHub({
                     </>
                   )}
                 </div>
-              )}
-
-              {/* SUBTAB 4: COMPANY LOCATION & OPENSTREETMAP INTERACTIVE MAP */}
-              {detailTab === 'map' && (
-                <CareerLocationMapHub
-                  key={detail.company.id}
-                  lang={lang}
-                  defaultCompany={detail.company.officialName}
-                  defaultCity={
-                    (detail.company.location || '').split('·')[0]?.trim() || ''
-                  }
-                  defaultCountry={detail.company.country || ''}
-                  companies={companies.slice(0, 20).map((c) => ({
-                    id: c.id,
-                    name: c.officialName,
-                    location: c.location || c.country || '',
-                    country: c.country || '',
-                    sector: c.sector,
-                    activeJobs: c.activeJobsCount,
-                    website: c.officialWebsite,
-                  }))}
-                  jobs={detail.careerJobs
-                    .filter((j) => j.status === 'active')
-                    .slice(0, 20)
-                    .map((cj) => ({
-                      id: cj.id,
-                      title: cj.title,
-                      company: detail.company.officialName,
-                      country: cj.country || detail.company.country || '',
-                      city: cj.location || detail.company.location || '',
-                      workMode:
-                        cj.workMode === 'Remote' ||
-                        cj.workMode === 'Hybrid' ||
-                        cj.workMode === 'On-site'
-                          ? cj.workMode
-                          : 'Hybrid',
-                      contractType: 'Full-time',
-                      experienceLevel: 'All levels',
-                      degreeRequired: 'Not specified',
-                      salaryRange: cj.salaryRange || 'Not specified',
-                      languages: ['English'],
-                      skills: cj.skills || [],
-                      publishedDate: cj.firstSeenAt.slice(0, 10),
-                      sourceName: detail.company.officialName,
-                      sourceUrl: cj.applyUrl || detail.company.careersUrl || '',
-                      verificationStatus: detail.company.verificationStatus,
-                      verificationSummary: '',
-                      description: cj.department || '',
-                    }))}
-                />
               )}
             </>
           )}

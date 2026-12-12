@@ -295,6 +295,22 @@ export const DEPLOY_ENV_CATALOG: DeployEnvCatalogEntry[] = [
     isSecret: true,
   },
   {
+    key: 'CLOUDFLARE_TURNSTILE_SITE_KEY',
+    label: 'CLOUDFLARE_TURNSTILE_SITE_KEY',
+    description: 'Clé publique Cloudflare Turnstile affichée sur les pages d’authentification.',
+    category: 'core',
+    required: false,
+    isSecret: false,
+  },
+  {
+    key: 'CLOUDFLARE_TURNSTILE_SECRET_KEY',
+    label: 'CLOUDFLARE_TURNSTILE_SECRET_KEY',
+    description: 'Clé secrète Cloudflare Turnstile vérifiée exclusivement côté serveur (jamais exposée).',
+    category: 'core',
+    required: false,
+    isSecret: true,
+  },
+  {
     key: 'INBOUND_EMAIL_WEBHOOK_SECRET',
     label: 'INBOUND_EMAIL_WEBHOOK_SECRET',
     description: 'Jeton secret (>= 16 car.) sécurisant /api/crm/inbound-reply pour le suivi automatique des réponses recruteurs.',

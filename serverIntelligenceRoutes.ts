@@ -58,6 +58,7 @@ import {
   mergeCompanies,
   type NotificationRecord,
   recordCrmEmailSyncEvent,
+  recordSiteVisit,
   removeUserExcludedCompany,
   resolveEngineBackupFilePath,
   respondToEmployerApplication,
@@ -75,6 +76,10 @@ import {
   upsertCompany,
   writeAuditLog,
 } from './serverEngineDb.ts';
+import {
+  parseDeviceInfoFromRequest,
+  resolveIpGeoForRequest,
+} from './serverGeoIp.ts';
 import {
   DuplicateApplicationError,
   checkLiveJobAvailability,
@@ -2367,17 +2372,75 @@ export function createIntelligenceRouter() {
     source: z.string().trim().max(40).optional().default('homepage'),
   });
 
-  router.post('/newsletter/subscribe', newsletterLimiter, (req, res) => {
+  const VisitTelemetrySchema = z.object({
+    visitorId: z.string().trim().min(6).max(80),
+    path: z.string().trim().min(1).max(200).optional().default('/'),
+    referrer: z.string().trim().max(200).optional().default(''),
+    lang: z.string().trim().max(8).optional().default('fr'),
+  });
+
+  // Public site-visit beacon (tracks anonymous visitors AND signed-in sessions with server-side geo + device)
+  router.post('/telemetry/visit', standardLimiter, async (req: AuthedRequest, res) => {
+    const parsed = VisitTelemetrySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ ok: false });
+      return;
+    }
+    try {
+      const device = parseDeviceInfoFromRequest(req);
+      const geo = await resolveIpGeoForRequest(req);
+      recordSiteVisit({
+        visitorId: parsed.data.visitorId,
+        isAuthenticated: Boolean(req.authUser?.uid),
+        uid: req.authUser?.uid || '',
+        email: req.authUser?.email || '',
+        path: parsed.data.path,
+        referrer: parsed.data.referrer,
+        lang: parsed.data.lang,
+        country: geo.country,
+        countryCode: geo.countryCode,
+        region: geo.region,
+        city: geo.city,
+        timezone: geo.timezone,
+        geoSource: geo.source,
+        deviceType: device.deviceType,
+        deviceLabel: device.deviceLabel,
+        osName: device.osName,
+        browserName: device.browserName,
+        ipAddress: geo.ip,
+      });
+      res.json({ ok: true });
+    } catch {
+      res.json({ ok: false });
+    }
+  });
+
+  router.post('/newsletter/subscribe', newsletterLimiter, async (req, res) => {
     const parsed = NewsletterSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Adresse e-mail invalide.' });
       return;
     }
     try {
+      const device = parseDeviceInfoFromRequest(req);
+      const geo = await resolveIpGeoForRequest(req).catch(() => ({
+        country: '',
+        countryCode: '',
+        city: '',
+      }));
       const result = subscribeNewsletterEmail(
         parsed.data.email,
         parsed.data.lang,
-        parsed.data.source
+        parsed.data.source,
+        {
+          country: geo.country,
+          countryCode: geo.countryCode,
+          city: geo.city,
+          deviceType: device.deviceType,
+          deviceLabel: device.deviceLabel,
+          osName: device.osName,
+          browserName: device.browserName,
+        }
       );
       if (!result.alreadySubscribed) {
         void notifyOwnerOfNewsletterSubscriber({
@@ -2385,6 +2448,9 @@ export function createIntelligenceRouter() {
           lang: parsed.data.lang,
           source: parsed.data.source,
           totalSubscribers: result.totalSubscribers,
+          country: geo.country,
+          city: geo.city,
+          deviceLabel: device.deviceLabel,
         }).catch(() => {});
       }
       res.json({

@@ -76,12 +76,35 @@ import {
 } from '../firebase';
 import { safeExternalUrl } from '../utils/safeUrl';
 import { LiveVoiceCoach } from './LiveVoiceCoach';
-import { CareerLocationMapHub } from './CareerLocationMapHub';
 import type { ApplicationModalTarget } from './ApplicationSubmissionModal';
+
+interface SavedMobilityEntry {
+  id: string;
+  role: string;
+  experienceLevel: string;
+  destinationCountry: string;
+  destinationCity: string;
+  originCountry: string;
+  createdAt: string;
+  report: SalaryVisaReport;
+}
+
+const MOBILITY_HISTORY_STORAGE_KEY = 'jf_mobility_history_v1';
+
+const POPULAR_DESTINATIONS: Array<{ country: string; city: string; labelFr: string; labelEn: string }> = [
+  { country: 'Canada', city: 'Montréal', labelFr: 'Canada (Montréal)', labelEn: 'Canada (Montreal)' },
+  { country: 'France', city: 'Paris', labelFr: 'France (Paris)', labelEn: 'France (Paris)' },
+  { country: 'Suisse', city: 'Zurich', labelFr: 'Suisse (Zurich)', labelEn: 'Switzerland (Zurich)' },
+  { country: 'États-Unis', city: 'New York', labelFr: 'États-Unis (New York)', labelEn: 'USA (New York)' },
+  { country: 'Allemagne', city: 'Berlin', labelFr: 'Allemagne (Berlin)', labelEn: 'Germany (Berlin)' },
+  { country: 'Royaume-Uni', city: 'Londres', labelFr: 'Royaume-Uni (Londres)', labelEn: 'UK (London)' },
+  { country: 'Belgique', city: 'Bruxelles', labelFr: 'Belgique (Bruxelles)', labelEn: 'Belgium (Brussels)' },
+  { country: 'Luxembourg', city: 'Luxembourg', labelFr: 'Luxembourg', labelEn: 'Luxembourg' },
+];
 
 function parseSalaryNumeric(raw: string): number {
   if (!raw) return 0;
-  const cleaned = raw.replace(/\u00a0/g, ' ').trim();
+  const cleaned = raw.replace(/[\u00a0'’]/g, '').trim();
   const matches = cleaned.match(/\d[\d\s.,]*\s*[kK]?/g);
   if (!matches || matches.length === 0) return 0;
   const values = matches
@@ -336,9 +359,9 @@ export function CareerHub({
   );
   const [cvPickerOpen, setCvPickerOpen] = useState(false);
   const [interviewMode, setInterviewMode] = useState<'voice' | 'simulator' | 'brief'>('voice');
-  const [intRole, setIntRole] = useState(applications[0]?.role ?? profile.currentTitle);
-  const [intCompany, setIntCompany] = useState(applications[0]?.company ?? '');
-  const [intDetails, setIntDetails] = useState(applications[0]?.notes ?? '');
+  const [intRole, setIntRole] = useState(profile.currentTitle || applications[0]?.role || '');
+  const [intCompany, setIntCompany] = useState('');
+  const [intDetails, setIntDetails] = useState('');
   const [intLoading, setIntLoading] = useState(false);
   const [finalSessionReport, setFinalSessionReport] = useState<InterviewSessionRecord | null>(null);
   const [reportGenerating, setReportGenerating] = useState(false);
@@ -419,7 +442,19 @@ export function CareerHub({
   const [mobOrigin, setMobOrigin] = useState(profile.originCountry);
   const [mobLoading, setMobLoading] = useState(false);
   const [mobError, setMobError] = useState<string | null>(null);
+  const [mobNeedsUpgrade, setMobNeedsUpgrade] = useState(false);
+  const [mobCopied, setMobCopied] = useState(false);
   const [mobReport, setMobReport] = useState<SalaryVisaReport | null>(null);
+  const [mobHistory, setMobHistory] = useState<SavedMobilityEntry[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = localStorage.getItem(MOBILITY_HISTORY_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.slice(0, 8) : [];
+    } catch {
+      return [];
+    }
+  });
 
   const visibleApps = applications.filter(
     (app) => stageFilter === 'ALL' || normalizeCrmStage(app.stage) === stageFilter
@@ -679,13 +714,20 @@ export function CareerHub({
 
   const handleRunInterviewPrep = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!intRole.trim() || !intCompany.trim()) return;
+    if (!intRole.trim()) {
+      setIntError(
+        lang === 'fr'
+          ? 'Veuillez indiquer le poste visé avant de générer votre dossier de préparation.'
+          : 'Please enter a target role before generating your prep brief.'
+      );
+      return;
+    }
     setIntLoading(true);
     setIntError(null);
     try {
       const res = await generateInterviewPrep({
-        role: intRole,
-        company: intCompany,
+        role: intRole.trim(),
+        company: intCompany.trim(),
         details: effectiveInterviewDetails,
         profile,
         lang,
@@ -699,7 +741,14 @@ export function CareerHub({
   };
 
   const handleStartSimulation = async () => {
-    if (!intRole.trim() || !intCompany.trim()) return;
+    if (!intRole.trim()) {
+      setIntError(
+        lang === 'fr'
+          ? 'Veuillez indiquer le poste visé avant de démarrer la simulation.'
+          : 'Please enter a target role before starting the simulation.'
+      );
+      return;
+    }
     setIntLoading(true);
     setIntError(null);
     setSimMessages([]);
@@ -708,8 +757,8 @@ export function CareerHub({
     setFinalSessionReport(null);
     try {
       const res = await simulateInterviewTurn({
-        role: intRole,
-        company: intCompany,
+        role: intRole.trim(),
+        company: intCompany.trim(),
         details: effectiveInterviewDetails,
         profile,
         history: [],
@@ -730,12 +779,13 @@ export function CareerHub({
     }
   };
 
-  const handleGenerateFinalReport = async () => {
+  const handleGenerateFinalReport = async (customTranscript?: InterviewSimMessage[]) => {
     if (!signedIn) {
       onRequireSignIn?.();
       return;
     }
-    const answeredCount = simMessages.filter((m) => m.speaker === 'candidate').length;
+    const sourceTranscript = customTranscript ?? simMessages;
+    const answeredCount = sourceTranscript.filter((m) => m.speaker === 'candidate').length;
     if (answeredCount === 0) {
       setIntError(
         lang === 'fr'
@@ -748,15 +798,17 @@ export function CareerHub({
     setIntError(null);
     try {
       const res = await generateInterviewFinalReport({
-        role: intRole || profile.currentTitle || 'Target Role',
-        company: intCompany,
+        role: intRole.trim() || profile.currentTitle || 'Poste visé',
+        company: intCompany.trim(),
         details: effectiveInterviewDetails,
         profile,
-        transcript: simMessages,
+        transcript: sourceTranscript,
         lang,
       });
       setFinalSessionReport(res.session);
-      setSimComplete(true);
+      if (!customTranscript) {
+        setSimComplete(true);
+      }
       setInterviewHistory((prev) => [
         res.session,
         ...prev.filter((item) => item.id !== res.session.id),
@@ -822,25 +874,127 @@ export function CareerHub({
     }
   };
 
-  const handleRunMobilityIntel = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!mobRole.trim() || !mobCountry.trim()) return;
+  const runMobilityLookup = async (override?: {
+    role?: string;
+    exp?: string;
+    country?: string;
+    city?: string;
+    origin?: string;
+  }) => {
+    const targetRole = (override?.role ?? mobRole).trim();
+    const targetExp = (override?.exp ?? mobExp).trim();
+    const targetCountry = (override?.country ?? mobCountry).trim();
+    const targetCity = (override?.city ?? mobCity).trim();
+    const targetOrigin = (override?.origin ?? mobOrigin).trim();
+
+    if (!signedIn) {
+      onRequireSignIn?.();
+      setMobError(
+        L(
+          lang,
+          'Connectez-vous pour lancer une analyse salaires & visas de travail.',
+          'Sign in to run a salary and work permit analysis.'
+        )
+      );
+      return;
+    }
+
+    if (!targetRole || !targetCountry) {
+      setMobError(
+        L(
+          lang,
+          'Veuillez indiquer au minimum le métier / poste et le pays de destination.',
+          'Please enter at least the target role and destination country.'
+        )
+      );
+      return;
+    }
+
+    if (override) {
+      if (override.role !== undefined) setMobRole(override.role);
+      if (override.exp !== undefined) setMobExp(override.exp);
+      if (override.country !== undefined) setMobCountry(override.country);
+      if (override.city !== undefined) setMobCity(override.city);
+      if (override.origin !== undefined) setMobOrigin(override.origin);
+    }
+
     setMobLoading(true);
     setMobError(null);
+    setMobNeedsUpgrade(false);
     try {
       const res = await fetchSalaryVisaIntel({
-        role: mobRole,
-        experienceLevel: mobExp,
-        destinationCountry: mobCountry,
-        destinationCity: mobCity,
-        originCountry: mobOrigin,
+        role: targetRole,
+        experienceLevel: targetExp,
+        destinationCountry: targetCountry,
+        destinationCity: targetCity,
+        originCountry: targetOrigin,
         lang,
       });
       setMobReport(res);
+      const entry: SavedMobilityEntry = {
+        id: `mob_${Date.now()}`,
+        role: targetRole,
+        experienceLevel: targetExp,
+        destinationCountry: targetCountry,
+        destinationCity: targetCity,
+        originCountry: targetOrigin,
+        createdAt: new Date().toISOString(),
+        report: res,
+      };
+      setMobHistory((prev) => {
+        const deduped = prev.filter(
+          (item) =>
+            !(
+              item.role.toLowerCase() === targetRole.toLowerCase() &&
+              item.destinationCountry.toLowerCase() === targetCountry.toLowerCase() &&
+              item.destinationCity.toLowerCase() === targetCity.toLowerCase()
+            )
+        );
+        const next = [entry, ...deduped].slice(0, 8);
+        try {
+          localStorage.setItem(MOBILITY_HISTORY_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore storage quota errors
+        }
+        return next;
+      });
     } catch (err) {
-      setMobError(err instanceof Error ? err.message : 'Salary & visa lookup failed.');
+      const msg = err instanceof Error ? err.message : 'Salary & visa lookup failed.';
+      setMobError(msg);
+      if (/forfait|plan|activées|premium|professional|upgrade/i.test(msg)) {
+        setMobNeedsUpgrade(true);
+      }
     } finally {
       setMobLoading(false);
+    }
+  };
+
+  const handleRunMobilityIntel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runMobilityLookup();
+  };
+
+  const handleCopyMobilityReport = async () => {
+    if (!mobReport) return;
+    const lines = [
+      `JOBFOUNDS — ${L(lang, 'Repères salaires & visas', 'Salary & Visa Report')}`,
+      `${mobRole} · ${[mobCity, mobCountry].filter(Boolean).join(', ')} (${mobReport.currency})`,
+      `P25: ${mobReport.salaryBands.p25} | ${L(lang, 'Médiane', 'Median')}: ${mobReport.salaryBands.median} | P75: ${mobReport.salaryBands.p75} | Lead/Exec: ${mobReport.salaryBands.executive}`,
+      mobReport.estimatedNetMonthly ? `${L(lang, 'Net mensuel estimé', 'Estimated monthly net')}: ${mobReport.estimatedNetMonthly}` : '',
+      mobReport.costOfLivingMonthly ? `${L(lang, 'Coût de la vie estimé', 'Estimated monthly cost of living')}: ${mobReport.costOfLivingMonthly}` : '',
+      '',
+      mobReport.marketContext,
+      '',
+      ...(mobReport.visaPathways || []).map(
+        (v) => `- ${v.name} (${v.typicalTimeline}): ${v.eligibility}`
+      ),
+    ].filter((line) => line !== '');
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setMobCopied(true);
+      setTimeout(() => setMobCopied(false), 2200);
+    } catch {
+      // ignore clipboard errors
     }
   };
 
@@ -872,16 +1026,28 @@ export function CareerHub({
                     'Practice realistic role interviews (text or voice), generate your full evaluation scorecard, and track your progress.'
                   )
                 : focusedModule === 'tracker'
-                  ? L(
-                      lang,
-                      'Suivez chaque candidature envoyée, vos preuves d’envoi vérifiées et les réponses réelles des recruteurs.',
-                      'Track every submitted application, verified delivery receipt, and real recruiter reply in one timeline.'
-                    )
-                  : L(
-                      lang,
-                      'Planifiez vos relances et entraînez-vous en conditions réelles.',
-                      'Manage follow-ups and practice realistic interviews.'
-                    )}
+                  ? subTab === 'mobility'
+                    ? L(
+                        lang,
+                        'Comparez les fourchettes de salaires bruts et nets, le coût de la vie et les permis de travail par pays de destination.',
+                        'Compare gross and net salary ranges, cost of living, and work permit pathways by destination country.'
+                      )
+                    : L(
+                        lang,
+                        'Suivez chaque candidature envoyée, vos preuves d’envoi vérifiées et les réponses réelles des recruteurs.',
+                        'Track every submitted application, verified delivery receipt, and real recruiter reply in one timeline.'
+                      )
+                  : subTab === 'mobility'
+                    ? L(
+                        lang,
+                        'Comparez les fourchettes de salaires bruts et nets, le coût de la vie et les permis de travail par pays de destination.',
+                        'Compare gross and net salary ranges, cost of living, and work permit pathways by destination country.'
+                      )
+                    : L(
+                        lang,
+                        'Planifiez vos relances et entraînez-vous en conditions réelles.',
+                        'Manage follow-ups and practice realistic interviews.'
+                      )}
             </p>
           </div>
 
@@ -2295,38 +2461,69 @@ export function CareerHub({
               </div>
             </div>
 
+            {applications.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-medium text-slate-500">
+                  {lang === 'fr' ? 'Pré-remplir depuis une candidature :' : 'Pre-fill from tracked application:'}
+                </span>
+                <select
+                  defaultValue=""
+                  onChange={(e) => {
+                    const selected = applications.find((a) => a.id === e.target.value);
+                    if (!selected) return;
+                    setIntRole(selected.role);
+                    setIntCompany(selected.company);
+                    if (selected.notes) setIntDetails(selected.notes);
+                  }}
+                  className="px-3 py-1.5 text-xs bg-jf-ice border border-jf-border rounded-lg text-jf-navy"
+                >
+                  <option value="">
+                    {lang === 'fr' ? '— Choisir une candidature (optionnel) —' : '— Choose an application (optional) —'}
+                  </option>
+                  {applications.slice(0, 20).map((app) => (
+                    <option key={app.id} value={app.id}>
+                      {app.role} · {app.company}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-slate-600">
-                  {lang === 'fr' ? 'Poste visé' : 'Target Role'}
+                  {lang === 'fr' ? 'Poste visé *' : 'Target Role *'}
                 </span>
                 <input
                   type="text"
                   value={intRole}
                   onChange={(e) => setIntRole(e.target.value)}
+                  placeholder={lang === 'fr' ? 'ex. Chef de projet, Développeur Full-Stack…' : 'e.g. Product Manager, Full-Stack Developer…'}
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
                 />
               </label>
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-slate-600">
-                  {lang === 'fr' ? 'Entreprise' : 'Company'}
+                  {lang === 'fr' ? 'Entreprise visée (optionnel)' : 'Target Company (optional)'}
                 </span>
                 <input
                   type="text"
                   value={intCompany}
                   onChange={(e) => setIntCompany(e.target.value)}
+                  placeholder={lang === 'fr' ? 'Optionnel — laisser vide pour un entretien général' : 'Optional — leave blank for general practice'}
                   className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
                 />
               </label>
             </div>
             <label className="block space-y-1">
               <span className="text-xs font-medium text-slate-600">
-                {lang === 'fr' ? 'Contexte d’entretien' : 'Interview Context'}
+                {lang === 'fr' ? 'Contexte ou description du poste (optionnel)' : 'Role Context or Job Description (optional)'}
               </span>
               <textarea
                 rows={2}
                 value={intDetails}
                 onChange={(e) => setIntDetails(e.target.value)}
+                placeholder={lang === 'fr' ? 'Collez les missions clés ou compétences attendues pour des questions encore plus ciblées…' : 'Paste key responsibilities or requirements for more tailored questions…'}
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
               />
             </label>
@@ -2381,6 +2578,8 @@ export function CareerHub({
               role={intRole}
               company={intCompany}
               details={effectiveInterviewDetails}
+              onGenerateReport={(voiceTranscript) => handleGenerateFinalReport(voiceTranscript)}
+              reportGenerating={reportGenerating}
             />
           )}
 
@@ -2406,7 +2605,7 @@ export function CareerHub({
                       <div className="flex items-center justify-between gap-2 text-xs mb-1">
                         <span className="font-semibold text-slate-800">
                           {msg.speaker === 'interviewer'
-                            ? `${intCompany} — ${lang === 'fr' ? 'Entretien simulé' : 'Mock Interviewer'}`
+                            ? `JOBFOUNDS — ${lang === 'fr' ? 'Coach d’entretien' : 'Interview Coach'}`
                             : profile.fullName}
                         </span>
                         {msg.category && (
@@ -2789,117 +2988,303 @@ export function CareerHub({
         <div className="space-y-6">
           <form
             onSubmit={handleRunMobilityIntel}
-            className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
+            className="bg-white border border-jf-border rounded-xl p-6 space-y-5"
           >
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            {/* Quick-fill from existing applications or popular destinations */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-jf-border/80">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs font-medium text-slate-500 mr-1">
+                  {L(lang, 'Destinations populaires :', 'Popular destinations:')}
+                </span>
+                {POPULAR_DESTINATIONS.map((dest) => {
+                  const isActive =
+                    mobCountry.trim().toLowerCase() === dest.country.toLowerCase();
+                  return (
+                    <button
+                      key={dest.country}
+                      type="button"
+                      onClick={() => {
+                        setMobCountry(dest.country);
+                        setMobCity(dest.city);
+                        setMobError(null);
+                      }}
+                      className={`px-2.5 py-1 text-xs rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
+                        isActive
+                          ? 'bg-jf-navy text-white border-jf-navy font-medium'
+                          : 'bg-jf-ice text-jf-dark border-jf-border hover:bg-jf-soft'
+                      }`}
+                    >
+                      {lang === 'fr' ? dest.labelFr : dest.labelEn}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {applications.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <label className="text-xs text-slate-500 whitespace-nowrap">
+                    {L(lang, 'Depuis mes candidatures :', 'From my applications:')}
+                  </label>
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      const picked = applications.find((a) => a.id === e.target.value);
+                      if (!picked) return;
+                      setMobRole(picked.role);
+                      const locParts = (picked.location || '').split(',').map((s) => s.trim()).filter(Boolean);
+                      if (locParts.length >= 2) {
+                        setMobCity(locParts[0]);
+                        setMobCountry(locParts[locParts.length - 1]);
+                      } else if (locParts.length === 1) {
+                        setMobCountry(locParts[0]);
+                      }
+                      setMobError(null);
+                    }}
+                    className="px-2.5 py-1.5 text-xs bg-white border border-jf-border rounded-lg text-jf-navy max-w-[220px]"
+                  >
+                    <option value="">
+                      {L(lang, 'Choisir une candidature…', 'Pick an application…')}
+                    </option>
+                    {applications.slice(0, 15).map((app) => (
+                      <option key={app.id} value={app.id}>
+                        {app.role} — {app.company}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
               <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-600">
-                  {lang === 'fr' ? 'Métier / Poste' : 'Target Role'}
+                <span className="text-xs font-medium text-slate-700">
+                  {lang === 'fr' ? 'Métier / Poste *' : 'Target Role *'}
                 </span>
                 <input
                   type="text"
+                  required
                   value={mobRole}
-                  onChange={(e) => setMobRole(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                  onChange={(e) => {
+                    setMobRole(e.target.value);
+                    if (mobError) setMobError(null);
+                  }}
+                  placeholder={L(
+                    lang,
+                    'ex. Développeur, Comptable, Infirmier…',
+                    'e.g. Software Engineer, Nurse, Analyst…'
+                  )}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue"
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-600">
-                  {lang === 'fr' ? 'Niveau' : 'Experience'}
+                <span className="text-xs font-medium text-slate-700">
+                  {lang === 'fr' ? 'Niveau / Expérience' : 'Experience'}
                 </span>
                 <input
                   type="text"
                   value={mobExp}
                   onChange={(e) => setMobExp(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                  placeholder={L(lang, 'ex. Junior, 3 ans, Senior', 'e.g. Junior, 3 yrs, Senior')}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue"
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-600">
-                  {lang === 'fr' ? 'Pays de destination' : 'Destination Country'}
+                <span className="text-xs font-medium text-slate-700">
+                  {lang === 'fr' ? 'Pays de destination *' : 'Destination Country *'}
                 </span>
                 <input
                   type="text"
+                  required
                   value={mobCountry}
-                  onChange={(e) => setMobCountry(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                  onChange={(e) => {
+                    setMobCountry(e.target.value);
+                    if (mobError) setMobError(null);
+                  }}
+                  placeholder={L(lang, 'ex. Canada, France, Suisse…', 'e.g. Canada, France, Switzerland…')}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue"
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-600">
-                  {lang === 'fr' ? 'Ville' : 'City'}
+                <span className="text-xs font-medium text-slate-700">
+                  {lang === 'fr' ? 'Ville (optionnel)' : 'City (optional)'}
                 </span>
                 <input
                   type="text"
                   value={mobCity}
                   onChange={(e) => setMobCity(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                  placeholder={L(lang, 'ex. Montréal, Paris, Zurich', 'e.g. Montreal, Paris, Zurich')}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue"
                 />
               </label>
               <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-600">
+                <span className="text-xs font-medium text-slate-700">
                   {lang === 'fr' ? 'Pays d’origine / citoyenneté' : 'Origin / Citizenship'}
                 </span>
                 <input
                   type="text"
                   value={mobOrigin}
                   onChange={(e) => setMobOrigin(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg"
+                  placeholder={L(lang, 'ex. Haïti, France, Sénégal…', 'e.g. Haiti, France, Senegal…')}
+                  className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-jf-blue"
                 />
               </label>
             </div>
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <p className="text-xs text-slate-500">
+                {L(
+                  lang,
+                  'Estime les salaires bruts/nets, la fiscalité, le coût de la vie et les visas de travail officiels.',
+                  'Estimates gross/net salaries, taxation, cost of living, and official work visa pathways.'
+                )}
+              </p>
               <button
                 type="submit"
                 disabled={mobLoading}
-                className="px-5 py-2.5 text-sm font-medium text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 rounded-lg inline-flex items-center gap-2"
+                className="px-5 py-2.5 text-sm font-medium text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 rounded-lg inline-flex items-center gap-2 cursor-pointer whitespace-nowrap"
               >
                 {mobLoading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Globe2 className="w-4 h-4" />}
                 <span>
-                  {L(
-                    lang,
-                    'Analyser salaires & permis de travail',
-                    'Lookup Salaries & Work Permits'
-                  )}
+                  {mobLoading
+                    ? L(lang, 'Analyse en cours…', 'Analyzing…')
+                    : L(
+                        lang,
+                        'Analyser salaires & permis de travail',
+                        'Lookup Salaries & Work Permits'
+                      )}
                 </span>
               </button>
             </div>
           </form>
 
           {mobError && (
-            <div role="alert" className="p-4 bg-jf-soft/75 border border-jf-dark/30 rounded-lg text-sm font-medium text-jf-navy">
-              {mobError}
+            <div
+              role="alert"
+              className="p-4 bg-jf-soft/75 border border-jf-dark/30 rounded-xl text-sm font-medium text-jf-navy flex flex-wrap items-center justify-between gap-3"
+            >
+              <span>{mobError}</span>
+              {mobNeedsUpgrade && onUpgradePlan && (
+                <button
+                  type="button"
+                  onClick={onUpgradePlan}
+                  className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-jf-navy text-white hover:bg-jf-dark inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Crown className="w-3.5 h-3.5 text-jf-sky" />
+                  <span>{L(lang, 'Voir les forfaits', 'View Plans')}</span>
+                </button>
+              )}
             </div>
+          )}
+
+          {mobLoading && (
+            <section className="bg-white border border-jf-border rounded-xl p-6 sm:p-8 space-y-6 animate-pulse">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-6 pb-6 border-b border-jf-border">
+                {[1, 2, 3, 4].map((i) => (
+                  <div key={i} className="space-y-2">
+                    <div className="h-3 w-20 bg-slate-200 rounded" />
+                    <div className="h-6 w-28 bg-slate-200 rounded" />
+                  </div>
+                ))}
+              </div>
+              <div className="h-44 w-full bg-slate-100 rounded-xl" />
+              <div className="space-y-2.5">
+                <div className="h-4 w-56 bg-slate-200 rounded" />
+                <div className="h-3 w-full bg-slate-100 rounded" />
+                <div className="h-3 w-5/6 bg-slate-100 rounded" />
+              </div>
+            </section>
           )}
 
           {mobReport && !mobLoading && (
             <section className="bg-white border border-jf-border rounded-xl p-6 sm:p-8 space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-jf-border">
+                <div>
+                  <h2 className="font-display text-lg font-semibold text-jf-navy">
+                    {mobRole} — {[mobCity, mobCountry].filter(Boolean).join(', ')}
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    {L(lang, 'Devise de référence', 'Reference currency')} :{' '}
+                    <span className="font-mono font-semibold text-jf-navy">{mobReport.currency}</span>
+                    {mobExp ? ` · ${mobExp}` : ''}
+                    {mobOrigin ? ` · ${L(lang, 'Origine', 'Origin')}: ${mobOrigin}` : ''}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyMobilityReport()}
+                  className="px-3 py-1.5 text-xs font-medium rounded-lg border border-jf-border bg-jf-ice hover:bg-jf-soft text-jf-navy inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {mobCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>
+                    {mobCopied
+                      ? L(lang, 'Rapport copié', 'Report Copied')
+                      : L(lang, 'Copier le rapport', 'Copy Report')}
+                  </span>
+                </button>
+              </div>
+
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-6 pb-6 border-b border-jf-border">
                 <div>
                   <div className="text-xs text-slate-500">25e percentile</div>
                   <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-jf-navy">
-                    {mobReport.salaryBands.p25}
+                    {mobReport.salaryBands?.p25 || '—'}
                   </div>
                 </div>
                 <div>
                   <div className="text-xs text-slate-500">{L(lang, 'Médiane marché', 'Market Median')}</div>
                   <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-jf-blue">
-                    {mobReport.salaryBands.median}
+                    {mobReport.salaryBands?.median || '—'}
                   </div>
                 </div>
                 <div>
                   <div className="text-xs text-slate-500">75e percentile</div>
                   <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-jf-navy">
-                    {mobReport.salaryBands.p75}
+                    {mobReport.salaryBands?.p75 || '—'}
                   </div>
                 </div>
                 <div>
                   <div className="text-xs text-slate-500">Lead / Executive</div>
                   <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-jf-navy">
-                    {mobReport.salaryBands.executive}
+                    {mobReport.salaryBands?.executive || '—'}
                   </div>
                 </div>
               </div>
+
+              {(mobReport.estimatedNetMonthly ||
+                mobReport.effectiveTaxRate ||
+                mobReport.costOfLivingMonthly) && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pb-6 border-b border-jf-border">
+                  {mobReport.estimatedNetMonthly && (
+                    <div className="p-4 rounded-xl bg-jf-ice/60 border border-jf-border">
+                      <div className="text-xs text-slate-500">
+                        {L(lang, 'Net mensuel estimé', 'Estimated Monthly Net')}
+                      </div>
+                      <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-jf-navy">
+                        {mobReport.estimatedNetMonthly}
+                      </div>
+                    </div>
+                  )}
+                  {mobReport.effectiveTaxRate && (
+                    <div className="p-4 rounded-xl bg-jf-ice/60 border border-jf-border">
+                      <div className="text-xs text-slate-500">
+                        {L(lang, 'Fiscalité & charges estimées', 'Estimated Tax & Contributions')}
+                      </div>
+                      <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-jf-navy">
+                        {mobReport.effectiveTaxRate}
+                      </div>
+                    </div>
+                  )}
+                  {mobReport.costOfLivingMonthly && (
+                    <div className="p-4 rounded-xl bg-jf-ice/60 border border-jf-border">
+                      <div className="text-xs text-slate-500">
+                        {L(lang, 'Coût de la vie mensuel estimé', 'Estimated Monthly Cost of Living')}
+                      </div>
+                      <div className="mt-1 text-sm font-semibold font-mono tabular-nums text-jf-navy">
+                        {mobReport.costOfLivingMonthly}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {salaryChartData.length > 0 && (
                 <div className="p-4 bg-jf-ice/70 border border-jf-border rounded-xl space-y-3">
@@ -2972,46 +3357,94 @@ export function CareerHub({
                 <p className="text-sm text-slate-600 leading-relaxed">{mobReport.marketContext}</p>
               </div>
 
-              <div className="space-y-3">
-                <h3 className="text-sm font-semibold text-jf-navy">
-                  {L(lang, 'Visas & permis de travail applicables', 'Work Visa & Permit Pathways')}
-                </h3>
-                <div className="divide-y divide-jf-border border border-jf-border rounded-lg">
-                  {mobReport.visaPathways.map((vp, idx) => (
-                    <div key={idx} className="p-4 space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-sm font-semibold text-jf-navy">{vp.name}</span>
-                        <span className="text-xs font-mono text-slate-600">
-                          {vp.typicalTimeline} ·{' '}
-                          {vp.employerSponsorshipRequired
-                            ? lang === 'fr'
-                              ? 'Sponsoring employeur requis'
-                              : 'Employer sponsorship required'
-                            : lang === 'fr'
-                              ? 'Voie directe / autonome'
-                              : 'Direct / self-eligible pathway'}
-                        </span>
+              {(mobReport.visaPathways || []).length > 0 && (
+                <div className="space-y-3">
+                  <h3 className="text-sm font-semibold text-jf-navy">
+                    {L(lang, 'Visas & permis de travail applicables', 'Work Visa & Permit Pathways')}
+                  </h3>
+                  <div className="divide-y divide-jf-border border border-jf-border rounded-lg">
+                    {mobReport.visaPathways.map((vp, idx) => (
+                      <div key={idx} className="p-4 space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-jf-navy">{vp.name}</span>
+                          <span className="text-xs font-mono text-slate-600">
+                            {vp.typicalTimeline} ·{' '}
+                            {vp.employerSponsorshipRequired
+                              ? lang === 'fr'
+                                ? 'Sponsoring employeur requis'
+                                : 'Employer sponsorship required'
+                              : lang === 'fr'
+                                ? 'Voie directe / autonome'
+                                : 'Direct / self-eligible pathway'}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600 leading-relaxed">{vp.eligibility}</p>
                       </div>
-                      <p className="text-xs text-slate-600 leading-relaxed">{vp.eligibility}</p>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                {(mobReport.requiredDocuments || []).length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="text-sm font-semibold text-jf-navy">
+                      {L(lang, 'Documents clés à préparer', 'Key Documents Checklist')}
+                    </h3>
+                    <ul className="space-y-1.5 text-xs text-slate-700">
+                      {mobReport.requiredDocuments!.map((doc, i) => (
+                        <li key={i} className="flex items-start gap-2">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-jf-blue shrink-0 mt-0.5" />
+                          <span>{doc}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {(mobReport.practicalAdvice || []).length > 0 && (
+                  <div className="space-y-2">
+                    <h3 className="text-sm font-semibold text-jf-navy">
+                      {L(
+                        lang,
+                        'Conseils pratiques de négociation & mobilité',
+                        'Practical Negotiation & Relocation Tips'
+                      )}
+                    </h3>
+                    <ul className="space-y-1.5 text-xs text-slate-700">
+                      {mobReport.practicalAdvice.map((tip, i) => (
+                        <li key={i}>• {tip}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </div>
 
-              <div className="space-y-1.5">
-                <h3 className="text-sm font-semibold text-jf-navy">
-                  {L(
-                    lang,
-                    'Conseils pratiques de négociation & mobilité',
-                    'Practical Negotiation & Relocation Tips'
-                  )}
-                </h3>
-                <ul className="space-y-1 text-xs text-slate-700">
-                  {mobReport.practicalAdvice.map((tip, i) => (
-                    <li key={i}>• {tip}</li>
-                  ))}
-                </ul>
-              </div>
+              {(mobReport.officialImmigrationLinks || []).length > 0 && (
+                <div className="pt-3 border-t border-slate-100 space-y-2">
+                  <div className="text-xs font-semibold text-jf-navy">
+                    {L(lang, 'Portails officiels d’immigration', 'Official Immigration Portals')}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {mobReport.officialImmigrationLinks!.map((lnk, idx) => {
+                      const safeHref = safeExternalUrl(lnk.url);
+                      if (!safeHref) return null;
+                      return (
+                        <a
+                          key={idx}
+                          href={safeHref}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-1.5 text-xs font-medium text-jf-blue bg-jf-ice hover:bg-jf-soft border border-jf-border rounded-lg inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <span>{lnk.title}</span>
+                          <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                        </a>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <p className="text-xs text-slate-500 pt-3 border-t border-slate-100">
                 {mobReport.disclaimer}
@@ -3041,16 +3474,129 @@ export function CareerHub({
             </section>
           )}
 
-          {/* INTERACTIVE OPENSTREETMAP & LEAFLET LOCATION HUB */}
-          <CareerLocationMapHub
-            lang={lang}
-            defaultCity={mobCity || 'Zurich'}
-            defaultCountry={mobCountry || 'Suisse'}
-            onSelectLocation={({ country: selectedCtry, city: selectedCty }) => {
-              if (selectedCtry) setMobCountry(selectedCtry);
-              if (selectedCty) setMobCity(selectedCty);
-            }}
-          />
+          {/* Empty state before first analysis */}
+          {!mobReport && !mobLoading && (
+            <section className="bg-white border border-jf-border rounded-xl p-6 sm:p-8 space-y-4">
+              <div className="max-w-2xl space-y-1.5">
+                <h2 className="text-base font-semibold text-jf-navy">
+                  {L(
+                    lang,
+                    'Préparez votre négociation salariale et votre dossier visa',
+                    'Prepare Your Salary Negotiation & Work Visa Strategy'
+                  )}
+                </h2>
+                <p className="text-xs text-slate-600 leading-relaxed">
+                  {L(
+                    lang,
+                    'Saisissez votre métier et le pays visé ci-dessus (ou cliquez sur un exemple rapide ci-dessous) pour obtenir les fourchettes brutes/nettes, le coût de la vie, les permis de travail éligibles et les liens officiels.',
+                    'Enter your target role and country above (or pick a quick scenario below) to retrieve gross/net salary bands, cost of living, eligible work permits, and official government links.'
+                  )}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {[
+                  {
+                    role: profile.currentTitle || (lang === 'fr' ? 'Développeur Full-Stack' : 'Full-Stack Engineer'),
+                    country: 'Canada',
+                    city: 'Montréal',
+                    exp: mobExp || (lang === 'fr' ? '3 ans' : '3 years'),
+                  },
+                  {
+                    role: profile.currentTitle || (lang === 'fr' ? 'Chef de Projet / Product Manager' : 'Product Manager'),
+                    country: 'France',
+                    city: 'Paris',
+                    exp: mobExp || (lang === 'fr' ? '5 ans' : '5 years'),
+                  },
+                  {
+                    role: profile.currentTitle || (lang === 'fr' ? 'Analyste Financier / Data' : 'Data / Financial Analyst'),
+                    country: 'Suisse',
+                    city: 'Zurich',
+                    exp: mobExp || (lang === 'fr' ? '4 ans' : '4 years'),
+                  },
+                ].map((preset) => (
+                  <button
+                    key={`${preset.country}-${preset.city}`}
+                    type="button"
+                    onClick={() =>
+                      void runMobilityLookup({
+                        role: preset.role,
+                        country: preset.country,
+                        city: preset.city,
+                        exp: preset.exp,
+                      })
+                    }
+                    className="p-4 rounded-xl border border-jf-border bg-jf-ice/50 hover:bg-jf-soft/60 text-left transition-colors space-y-1 cursor-pointer"
+                  >
+                    <div className="text-xs font-semibold text-jf-navy">{preset.role}</div>
+                    <div className="text-xs text-slate-600">
+                      {preset.city}, {preset.country} · {preset.exp}
+                    </div>
+                    <div className="text-[11px] font-medium text-jf-blue pt-1">
+                      {L(lang, 'Lancer cette analyse →', 'Run this benchmark →')}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {/* Saved History of Recent Benchmarks */}
+          {mobHistory.length > 0 && (
+            <section className="bg-white border border-jf-border rounded-xl p-5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-jf-navy">
+                  {L(lang, 'Analyses récentes enregistrées', 'Recent Saved Benchmarks')} ({mobHistory.length})
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobHistory([]);
+                    try {
+                      localStorage.removeItem(MOBILITY_HISTORY_STORAGE_KEY);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="text-xs text-slate-500 hover:text-red-600 transition-colors cursor-pointer"
+                >
+                  {L(lang, 'Effacer l’historique', 'Clear history')}
+                </button>
+              </div>
+              <div className="divide-y divide-jf-border/70">
+                {mobHistory.map((item) => (
+                  <div
+                    key={item.id}
+                    className="py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-jf-navy truncate">
+                        {item.role} — {[item.destinationCity, item.destinationCountry].filter(Boolean).join(', ')}
+                      </div>
+                      <div className="text-slate-500 font-mono tabular-nums mt-0.5">
+                        {L(lang, 'Médiane', 'Median')}: {item.report.salaryBands?.median || '—'} ·{' '}
+                        {item.createdAt.slice(0, 10)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobRole(item.role);
+                        setMobExp(item.experienceLevel);
+                        setMobCountry(item.destinationCountry);
+                        setMobCity(item.destinationCity);
+                        setMobOrigin(item.originCountry);
+                        setMobReport(item.report);
+                        setMobError(null);
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-jf-ice hover:bg-jf-soft border border-jf-border text-jf-navy font-medium cursor-pointer shrink-0"
+                    >
+                      {L(lang, 'Afficher', 'Open')}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       )}
     </div>
