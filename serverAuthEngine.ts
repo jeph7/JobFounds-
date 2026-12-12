@@ -465,13 +465,13 @@ export async function sendWelcomeEmailIfConfigured(params: {
           <p style="margin:0 0 22px;">
             <a href="${safeAppUrl}" style="display:inline-block;padding:11px 20px;background:#0F2C59;color:#FFFFFF;text-decoration:none;border-radius:8px;font-weight:600;font-size:13px;">Open My JOBFOUNDS Workspace</a>
           </p>
-          <p style="margin:0;font-size:12px;color:#64748B;">Need help? Contact our team at contact@jobfounds.com.</p>
+          <p style="margin:0;font-size:12px;color:#64748B;">Need help? Contact our team at vadivan@scholarmindpro.com.</p>
         </td>
       </tr>
     </table>
   </body>
 </html>`;
-  const text = `Hello ${params.fullName || 'JOBFOUNDS Member'},\n\n${roleCopy}\n\nOpen JOBFOUNDS: ${appUrl}\nSupport: contact@jobfounds.com`;
+  const text = `Hello ${params.fullName || 'JOBFOUNDS Member'},\n\n${roleCopy}\n\nOpen JOBFOUNDS: ${appUrl}\nSupport: vadivan@scholarmindpro.com`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8_000);

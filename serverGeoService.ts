@@ -30,7 +30,7 @@ export interface GeoReverseResponse {
 
 const NOMINATIM_BASE = 'https://nominatim.openstreetmap.org';
 const NOMINATIM_USER_AGENT =
-  'JOBFOUNDS/1.0 (https://jobfounds.com; contact@jobfounds.com)';
+  'JOBFOUNDS/1.0 (https://jobfounds.com; vadivan@scholarmindpro.com)';
 const MIN_NOMINATIM_INTERVAL_MS = 1150; // Strict <= 1 req/sec compliance per OSM Nominatim Usage Policy
 const CACHE_TTL_MS = 7 * 24 * 60 * 60_000; // 7 days
 const MAX_CACHE_ENTRIES = 1500;

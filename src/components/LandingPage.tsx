@@ -654,13 +654,13 @@ export function LandingPage({
       paragraphs: isFr
         ? [
             'Éditeur de la plateforme : JOBFOUNDS (jobfounds.com) — Service indépendant d’accompagnement professionnel, de recherche d’emploi internationale, de mise en relation employeurs et de suivi de candidatures.',
-            'Contact officiel & délégué à la protection des données : contact@jobfounds.com.',
+            'Contact officiel & délégué à la protection des données : vadivan@scholarmindpro.com.',
             'Hébergement & infrastructure : serveur applicatif hébergé sur infrastructure sécurisée HTTPS (Hostinger / Google Cloud & Firebase). Les paiements par carte bancaire, lorsqu’ils sont activés, sont traités exclusivement par Stripe (aucune donnée bancaire n’est stockée sur JOBFOUNDS).',
             'Propriété intellectuelle : l’interface, la marque JOBFOUNDS et les contenus éditoriaux sont protégés. Les marques, logos et annonces d’entreprises tierces demeurent la propriété exclusive de leurs détenteurs respectifs.',
           ]
         : [
             'Platform Publisher: JOBFOUNDS (jobfounds.com) — Independent international career guidance, job search, employer connection, and application-tracking service.',
-            'Official Contact & Data Protection Contact: contact@jobfounds.com.',
+            'Official Contact & Data Protection Contact: vadivan@scholarmindpro.com.',
             'Hosting & Infrastructure: Hosted on HTTPS-encrypted cloud infrastructure (Hostinger / Google Cloud & Firebase). Optional card payments are processed exclusively through Stripe; JOBFOUNDS never stores payment card numbers.',
             'Intellectual Property: The JOBFOUNDS interface, brand, and original editorial content are protected. Third-party company names, logos, and external job listings remain the exclusive property of their respective owners.',
           ],
@@ -697,13 +697,13 @@ export function LandingPage({
             '1. Formules candidats & tarifs : JOBFOUNDS propose un accès Gratuit (Candidate Standard) avec quota mensuel limité ainsi que deux abonnements mensuels sans engagement : Plan Professionnel à 15,00 $ USD / mois et Plan Premium à 29,99 $ USD / mois.',
             '2. Paiement sécurisé & renouvellement : les paiements sont traités exclusivement par Stripe Checkout (carte bancaire). L’abonnement est activé uniquement après confirmation réelle du paiement par Stripe et se renouvelle automatiquement chaque mois à date anniversaire.',
             '3. Changement de formule & résiliation : vous pouvez passer du Plan Professionnel au Plan Premium (ou inversement) avec prorata automatique Stripe, ou résilier à tout moment en un clic depuis « Mon compte → Abonnement → Gérer sur Stripe ». La résiliation prend effet à la fin de la période mensuelle déjà réglée.',
-            '4. Remboursements & assistance : en cas d’erreur de facturation ou de prélèvement en double, contactez contact@jobfounds.com sous 14 jours avec votre reçu Stripe. Les accès numériques déjà consommés sur la période en cours ne sont pas remboursés au prorata sauf obligation légale applicable.',
+            '4. Remboursements & assistance : en cas d’erreur de facturation ou de prélèvement en double, contactez vadivan@scholarmindpro.com sous 14 jours avec votre reçu Stripe. Les accès numériques déjà consommés sur la période en cours ne sont pas remboursés au prorata sauf obligation légale applicable.',
           ]
         : [
             '1. Candidate Plans & Pricing: JOBFOUNDS offers a Free tier (Candidate Standard) with a monthly quota plus two monthly no-lock-in candidate subscriptions: Candidate Professional at $15.00 USD / month and Candidate Premium at $29.99 USD / month.',
             '2. Secure Payment & Renewal: Payments are processed exclusively by Stripe Checkout. Subscriptions activate only upon confirmed Stripe payment and renew monthly automatically.',
             '3. Plan Switching & Cancellation: You may upgrade or downgrade between Professional and Premium with automatic Stripe proration, or cancel anytime from Account → Subscription → Manage on Stripe. Access remains active until the end of the paid billing cycle.',
-            '4. Refunds & Support: For billing errors or duplicate charges, contact contact@jobfounds.com within 14 days with your Stripe receipt. Consumed digital subscription periods are non-refundable unless required by local law.',
+            '4. Refunds & Support: For billing errors or duplicate charges, contact vadivan@scholarmindpro.com within 14 days with your Stripe receipt. Consumed digital subscription periods are non-refundable unless required by local law.',
           ],
       actionLabel: isFr ? 'Voir mon abonnement' : 'Manage Subscription',
       onAction: () => {
@@ -718,13 +718,13 @@ export function LandingPage({
             '1. Finalité des données : les informations que vous enregistrez (profil, CV, candidatures suivies, préférences d’alertes) sont utilisées uniquement pour faire fonctionner votre espace JOBFOUNDS et effectuer les actions que vous validez explicitement.',
             '2. Base légale & consentement : le traitement repose sur l’exécution du service demandé et votre consentement explicite. La connexion Google et la synchronisation Gmail sont totalement facultatives et révocables à tout moment.',
             '3. Conservation & sécurité : vos données sont protégées par chiffrement en transit (HTTPS) et contrôle d’accès par compte. Nous ne revendons jamais vos données personnelles à des tiers.',
-            '4. Vos droits (RGPD) : vous disposez d’un droit d’accès, de rectification, de portabilité (export JSON) et de suppression intégrale de votre compte directement depuis la rubrique « Compte & RGPD » ou en écrivant à contact@jobfounds.com.',
+            '4. Vos droits (RGPD) : vous disposez d’un droit d’accès, de rectification, de portabilité (export JSON) et de suppression intégrale de votre compte directement depuis la rubrique « Compte & RGPD » ou en écrivant à vadivan@scholarmindpro.com.',
           ]
         : [
             '1. Purpose of Processing: Information you enter (profile, resumes, tracked applications, alert preferences) is used strictly to run your JOBFOUNDS workspace and perform actions you explicitly confirm.',
             '2. Legal Basis & Consent: Processing is based on delivering the requested service and your explicit consent. Google sign-in and Gmail reply sync are completely optional and revocable anytime.',
             '3. Security & Non-Sale Commitment: Data is protected with HTTPS encryption and per-account access controls. We never sell personal data to third parties.',
-            '4. Your Rights (GDPR): You can access, rectify, export (JSON), or permanently delete your account and stored data directly inside Account & Privacy or by emailing contact@jobfounds.com.',
+            '4. Your Rights (GDPR): You can access, rectify, export (JSON), or permanently delete your account and stored data directly inside Account & Privacy or by emailing vadivan@scholarmindpro.com.',
           ],
       actionLabel: isFr ? 'Mes droits & RGPD' : 'Privacy & GDPR',
       onAction: () => {
@@ -750,10 +750,10 @@ export function LandingPage({
       title: isFr ? 'Contacter JOBFOUNDS' : 'Contact JOBFOUNDS',
       paragraphs: isFr
         ? [
-            'Pour toute question, signalement d’une offre douteuse ou demande RGPD, écrivez-nous à contact@jobfounds.com.',
+            'Pour toute question, signalement d’une offre douteuse ou demande RGPD, écrivez-nous à vadivan@scholarmindpro.com.',
           ]
         : [
-            'For support, reporting a suspicious listing, or privacy requests, write to contact@jobfounds.com.',
+            'For support, reporting a suspicious listing, or privacy requests, write to vadivan@scholarmindpro.com.',
           ],
     },
   };
@@ -1770,12 +1770,12 @@ export function LandingPage({
               </p>
               <div className="flex items-center gap-2.5 pt-1">
                 <a
-                  href="mailto:contact@jobfounds.com"
+                  href="mailto:vadivan@scholarmindpro.com"
                   aria-label="Email JOBFOUNDS"
                   className="inline-flex items-center gap-2 px-3.5 py-2 rounded-full bg-white/[0.08] border border-white/15 hover:bg-white/15 text-white text-xs font-medium transition-colors"
                 >
                   <Mail className="w-3.5 h-3.5" />
-                  contact@jobfounds.com
+                  vadivan@scholarmindpro.com
                 </a>
               </div>
             </div>
@@ -1848,7 +1848,7 @@ export function LandingPage({
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-[13px] text-white/70">
             <span>
               © {new Date().getFullYear()} JOBFOUNDS® — Powered by VADIVAN.{' '}
-              {isFr ? 'Trouve le meilleur job. Sans stress.' : 'Find the best job. Stress-free.'} · contact@jobfounds.com
+              {isFr ? 'Trouve le meilleur job. Sans stress.' : 'Find the best job. Stress-free.'} · vadivan@scholarmindpro.com
             </span>
             <div className="flex items-center gap-3">
               <label htmlFor="landing-footer-lang" className="sr-only">

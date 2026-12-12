@@ -1330,7 +1330,7 @@ const DEFAULT_PLATFORM_SETTINGS: PlatformSettingsRecord = {
   enableAiFeaturesGlobally: true,
   requireAdminStepUp2fa: false,
   defaultComplimentaryDays: 30,
-  supportEmail: 'support@jobfounds.com',
+  supportEmail: 'vadivan@scholarmindpro.com',
   announcementBanner: '',
   updatedBy: 'system',
   updatedAt: '',
