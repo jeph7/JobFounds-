@@ -7292,17 +7292,53 @@ export interface InterviewAnswerImprovement {
   betterPhrasing: string;
 }
 
+export interface InterviewPracticeExercise {
+  title: string;
+  duration: string;
+  instructions: string;
+}
+
+export interface InterviewBehavioralInsights {
+  consentGranted: boolean;
+  disclaimer: string;
+  wordsPerMinute: number;
+  hesitationCount: number;
+  longPauseCount: number;
+  avgPauseSeconds: number;
+  vocalEnergyStability: string;
+  cameraObserved: boolean;
+  gazeNote?: string;
+  postureNote?: string;
+  observations: string[];
+  exercises: string[];
+}
+
+export interface InterviewVigilanceIndicators {
+  consentGranted: boolean;
+  disclaimer: string;
+  tabSwitchCount: number;
+  windowBlurCount: number;
+  pasteEventCount: number;
+  notes: string[];
+}
+
 export interface InterviewFinalReport {
   overallScore: number;
   clarityScore: number;
   starScore: number;
   relevanceScore: number;
+  answerQualityScore?: number;
+  oralCommunicationScore?: number;
+  hesitationManagementScore?: number;
   executiveSummary: string;
   strengths: string[];
   weaknesses: string[];
   answersToImprove: InterviewAnswerImprovement[];
   recommendations: string[];
   preparationPlan: Array<{ step: string; focus: string; action: string }>;
+  practiceExercises?: InterviewPracticeExercise[];
+  behavioralInsights?: InterviewBehavioralInsights | null;
+  vigilanceIndicators?: InterviewVigilanceIndicators | null;
 }
 
 export interface InterviewSessionRecord {
@@ -7333,11 +7369,64 @@ export function saveInterviewSession(input: {
   const now = new Date().toISOString();
   const clampScore = (v: unknown) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
 
+  const rawBehavioral = input.report.behavioralInsights;
+  const cleanBehavioral: InterviewBehavioralInsights | null =
+    rawBehavioral && rawBehavioral.consentGranted
+      ? {
+          consentGranted: true,
+          disclaimer: clampStr(rawBehavioral.disclaimer || '', 600),
+          wordsPerMinute: Math.max(0, Math.min(300, Math.round(Number(rawBehavioral.wordsPerMinute) || 0))),
+          hesitationCount: Math.max(0, Math.min(500, Math.round(Number(rawBehavioral.hesitationCount) || 0))),
+          longPauseCount: Math.max(0, Math.min(200, Math.round(Number(rawBehavioral.longPauseCount) || 0))),
+          avgPauseSeconds: Math.max(0, Math.min(60, Number(rawBehavioral.avgPauseSeconds) || 0)),
+          vocalEnergyStability: clampStr(String(rawBehavioral.vocalEnergyStability || 'insufficient_data'), 40),
+          cameraObserved: Boolean(rawBehavioral.cameraObserved),
+          gazeNote: rawBehavioral.gazeNote ? clampStr(rawBehavioral.gazeNote, 320) : undefined,
+          postureNote: rawBehavioral.postureNote ? clampStr(rawBehavioral.postureNote, 320) : undefined,
+          observations: (Array.isArray(rawBehavioral.observations) ? rawBehavioral.observations : [])
+            .map((s) => clampStr(String(s || ''), 400))
+            .filter(Boolean)
+            .slice(0, 6),
+          exercises: (Array.isArray(rawBehavioral.exercises) ? rawBehavioral.exercises : [])
+            .map((s) => clampStr(String(s || ''), 400))
+            .filter(Boolean)
+            .slice(0, 5),
+        }
+      : null;
+
+  const rawVigilance = input.report.vigilanceIndicators;
+  const cleanVigilance: InterviewVigilanceIndicators | null =
+    rawVigilance && rawVigilance.consentGranted
+      ? {
+          consentGranted: true,
+          disclaimer: clampStr(rawVigilance.disclaimer || '', 600),
+          tabSwitchCount: Math.max(0, Math.min(500, Math.round(Number(rawVigilance.tabSwitchCount) || 0))),
+          windowBlurCount: Math.max(0, Math.min(500, Math.round(Number(rawVigilance.windowBlurCount) || 0))),
+          pasteEventCount: Math.max(0, Math.min(500, Math.round(Number(rawVigilance.pasteEventCount) || 0))),
+          notes: (Array.isArray(rawVigilance.notes) ? rawVigilance.notes : [])
+            .map((s) => clampStr(String(s || ''), 400))
+            .filter(Boolean)
+            .slice(0, 6),
+        }
+      : null;
+
   const cleanReport: InterviewFinalReport = {
     overallScore: clampScore(input.report.overallScore),
     clarityScore: clampScore(input.report.clarityScore),
     starScore: clampScore(input.report.starScore),
     relevanceScore: clampScore(input.report.relevanceScore),
+    answerQualityScore:
+      typeof input.report.answerQualityScore === 'number'
+        ? clampScore(input.report.answerQualityScore)
+        : clampScore(input.report.overallScore),
+    oralCommunicationScore:
+      typeof input.report.oralCommunicationScore === 'number'
+        ? clampScore(input.report.oralCommunicationScore)
+        : clampScore(input.report.clarityScore),
+    hesitationManagementScore:
+      typeof input.report.hesitationManagementScore === 'number'
+        ? clampScore(input.report.hesitationManagementScore)
+        : clampScore(input.report.clarityScore),
     executiveSummary: clampStr(input.report.executiveSummary || '', 2000),
     strengths: (Array.isArray(input.report.strengths) ? input.report.strengths : [])
       .map((s) => clampStr(String(s || ''), 400))
@@ -7377,6 +7466,19 @@ export function saveInterviewSession(input: {
         action: clampStr(String(step?.action || ''), 400),
       }))
       .filter((step) => step.action),
+    practiceExercises: (Array.isArray(input.report.practiceExercises)
+      ? input.report.practiceExercises
+      : []
+    )
+      .slice(0, 5)
+      .map((ex) => ({
+        title: clampStr(String(ex?.title || ''), 140),
+        duration: clampStr(String(ex?.duration || ''), 40),
+        instructions: clampStr(String(ex?.instructions || ''), 450),
+      }))
+      .filter((ex) => ex.title && ex.instructions),
+    behavioralInsights: cleanBehavioral,
+    vigilanceIndicators: cleanVigilance,
   };
 
   db.prepare(
@@ -7466,6 +7568,17 @@ export function listUserInterviewSessions(userId: string, limit = 25): Interview
       createdAt: String(row.created_at || ''),
     };
   });
+}
+
+export function deleteUserInterviewSession(userId: string, sessionId: string): boolean {
+  const cleanUid = clampStr(userId, 128);
+  const cleanId = clampStr(sessionId, 128);
+  if (!cleanUid || !cleanId) return false;
+  const db = getEngineDb();
+  const info = db
+    .prepare(`DELETE FROM interview_sessions WHERE id = ? AND user_id = ?`)
+    .run(cleanId, cleanUid);
+  return Number(info.changes || 0) > 0;
 }
 
 export function countUserInterviewsInCurrentMonth(userId: string): number {

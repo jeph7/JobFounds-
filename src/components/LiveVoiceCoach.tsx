@@ -1,21 +1,40 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AudioWaveform,
+  Camera,
+  CameraOff,
   Check,
   Clock,
   Copy,
+  Eye,
   FileCheck2,
   Loader2,
+  Maximize2,
+  MessageSquareText,
   Mic,
   MicOff,
+  Minimize2,
   PhoneCall,
   PhoneOff,
+  RefreshCw,
+  RotateCcw,
   Send,
+  ShieldCheck,
+  SkipForward,
+  Video,
   Volume2,
 } from 'lucide-react';
 import { auth } from '../firebase';
+import {
+  type BehavioralObservationSnapshot,
+  useBehavioralMonitor,
+} from '../hooks/useBehavioralMonitor';
 import { L } from '../i18n';
 import { CandidateProfile, Lang } from '../types';
+import {
+  type AvatarExpression,
+  type AvatarState,
+  RecruiterAvatarStage,
+} from './RecruiterAvatarStage';
 
 interface LiveVoiceCoachProps {
   lang: Lang;
@@ -24,7 +43,8 @@ interface LiveVoiceCoachProps {
   company: string;
   details?: string;
   onGenerateReport?: (
-    transcript: Array<{ speaker: 'interviewer' | 'candidate'; text: string }>
+    transcript: Array<{ speaker: 'interviewer' | 'candidate'; text: string }>,
+    behavioralMetrics?: BehavioralObservationSnapshot | null
   ) => Promise<void>;
   reportGenerating?: boolean;
 }
@@ -37,6 +57,7 @@ interface TranscriptEntry {
 
 type InterviewFocusType = 'general' | 'behavioral' | 'technical' | 'hr_motivation' | 'executive';
 type InterviewDifficulty = 'standard' | 'challenging';
+type VoiceName = 'Zephyr' | 'Kore' | 'Puck' | 'Charon' | 'Fenrir';
 
 const INTERVIEW_FOCUSES: Array<{ id: InterviewFocusType; labelFr: string; labelEn: string }> = [
   { id: 'general', labelFr: 'Complet (Mixte)', labelEn: 'Full Balanced' },
@@ -46,14 +67,6 @@ const INTERVIEW_FOCUSES: Array<{ id: InterviewFocusType; labelFr: string; labelE
   { id: 'executive', labelFr: 'Direction & Salaire', labelEn: 'Leadership & Salary' },
 ];
 
-function formatDuration(seconds: number): string {
-  const mins = Math.floor(seconds / 60);
-  const secs = seconds % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-}
-
-type VoiceName = 'Zephyr' | 'Kore' | 'Puck' | 'Charon' | 'Fenrir';
-
 const VOICES: Array<{ id: VoiceName; labelFr: string; labelEn: string }> = [
   { id: 'Zephyr', labelFr: 'Zephyr (Clair & posé)', labelEn: 'Zephyr (Clear & calm)' },
   { id: 'Kore', labelFr: 'Kore (Professionnel)', labelEn: 'Kore (Professional)' },
@@ -61,6 +74,12 @@ const VOICES: Array<{ id: VoiceName; labelFr: string; labelEn: string }> = [
   { id: 'Charon', labelFr: 'Charon (Direction)', labelEn: 'Charon (Executive)' },
   { id: 'Fenrir', labelFr: 'Fenrir (Direct)', labelEn: 'Fenrir (Direct)' },
 ];
+
+function formatDuration(seconds: number): string {
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
 
 function float32ToPcm16Base64(float32: Float32Array): string {
   const pcm16 = new Int16Array(float32.length);
@@ -92,6 +111,25 @@ function base64Pcm16ToFloat32(base64: string): Float32Array<ArrayBuffer> {
   return samples;
 }
 
+function inferExpression(
+  status: 'idle' | 'connecting' | 'live',
+  coachSpeaking: boolean,
+  coachThinking: boolean,
+  lastCoachText: string
+): AvatarExpression {
+  if (status !== 'live') return 'welcoming';
+  if (coachThinking) return 'thinking';
+  if (!coachSpeaking) return 'attentive';
+  const lower = lastCoachText.toLowerCase();
+  if (/excellent|très bien|bravo|bien structuré|great|well done|strong|impressive/.test(lower)) {
+    return 'encouraging';
+  }
+  if (/précis|chiffre|exemple|pourquoi|clarifi|concrètement|metric|specific|clarify/.test(lower)) {
+    return 'probing';
+  }
+  return 'welcoming';
+}
+
 export function LiveVoiceCoach({
   lang,
   profile,
@@ -105,29 +143,79 @@ export function LiveVoiceCoach({
   const [interviewType, setInterviewType] = useState<InterviewFocusType>('general');
   const [difficulty, setDifficulty] = useState<InterviewDifficulty>('standard');
   const [voiceName, setVoiceName] = useState<VoiceName>('Zephyr');
+  const [sessionMode, setSessionMode] = useState<'video_immersive' | 'classic_audio'>('video_immersive');
+
+  // Explicit opt-in consent toggles (OFF by default — zero hidden activation)
+  const [consentBehavioral, setConsentBehavioral] = useState(false);
+  const [consentIntegrity, setConsentIntegrity] = useState(false);
+
+  // Studio live states
   const [status, setStatus] = useState<'idle' | 'connecting' | 'live'>('idle');
+  const [immersiveFullscreen, setImmersiveFullscreen] = useState(false);
+  const [showTranscriptDrawer, setShowTranscriptDrawer] = useState(false);
+  const [cameraEnabled, setCameraEnabled] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [muted, setMuted] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
   const [coachSpeaking, setCoachSpeaking] = useState(false);
+  const [coachThinking, setCoachThinking] = useState(false);
+  const [speechEnergy, setSpeechEnergy] = useState(0);
+  const [speechBands, setSpeechBands] = useState<number[]>([0, 0, 0, 0, 0, 0, 0]);
   const [error, setError] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [textFollowUp, setTextFollowUp] = useState('');
 
-  // Refs used inside audio & WebSocket callbacks to prevent stale closures
+  // Audio, WebSocket, Camera & Fullscreen Refs
+  const studioContainerRef = useRef<HTMLDivElement | null>(null);
+  const candidateVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const inputCtxRef = useRef<AudioContext | null>(null);
   const outputCtxRef = useRef<AudioContext | null>(null);
+  const outputAnalyserRef = useRef<AnalyserNode | null>(null);
+  const lipSyncRafRef = useRef<number | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const mutedRef = useRef(false);
   const activeRef = useRef(false);
+  const coachSpeakingRef = useRef(false);
   const nextStartTimeRef = useRef(0);
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
   mutedRef.current = muted;
+  coachSpeakingRef.current = coachSpeaking;
+
+  const candidateTranscriptText = useMemo(
+    () =>
+      transcript
+        .filter((t) => t.speaker === 'candidate')
+        .map((t) => t.text)
+        .join(' '),
+    [transcript]
+  );
+
+  const lastCoachCaption = useMemo(() => {
+    for (let i = transcript.length - 1; i >= 0; i -= 1) {
+      if (transcript[i].speaker === 'coach') {
+        return transcript[i].text;
+      }
+    }
+    return '';
+  }, [transcript]);
+
+  const monitor = useBehavioralMonitor({
+    active: status === 'live',
+    consentBehavioral,
+    consentIntegrity,
+    cameraEnabled,
+    videoElementRef: candidateVideoRef,
+    candidateTranscriptText,
+    micEnergy: muted ? 0 : micLevel / 100,
+    coachSpeaking,
+  });
 
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -140,6 +228,158 @@ export function LiveVoiceCoach({
     }, 1000);
     return () => window.clearInterval(timer);
   }, [status]);
+
+  // Keep native Fullscreen state synced when user presses Escape
+  useEffect(() => {
+    const onFsChange = () => {
+      if (!document.fullscreenElement && immersiveFullscreen) {
+        setImmersiveFullscreen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && immersiveFullscreen) {
+        setImmersiveFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [immersiveFullscreen]);
+
+  // Attach live camera stream whenever video element mounts or switches between normal/fullscreen
+  useEffect(() => {
+    const videoEl = candidateVideoRef.current;
+    if (!videoEl) return;
+    if (cameraEnabled && cameraStreamRef.current) {
+      videoEl.srcObject = cameraStreamRef.current;
+      void videoEl.play().catch(() => {});
+    } else {
+      videoEl.srcObject = null;
+    }
+  }, [cameraEnabled, immersiveFullscreen, status]);
+
+  // Real-time 60fps AnalyserNode Lip Sync loop driving the AI Recruiter Avatar mouth & bands
+  useEffect(() => {
+    const freqData = new Uint8Array(32);
+
+    const sampleAudio = () => {
+      const analyser = outputAnalyserRef.current;
+      if (analyser && coachSpeakingRef.current) {
+        analyser.getByteFrequencyData(freqData);
+        let energySum = 0;
+        for (let i = 1; i < 16; i += 1) {
+          energySum += freqData[i];
+        }
+        const normalized = Math.min(1, (energySum / (15 * 255)) * 2.15);
+        setSpeechEnergy(normalized);
+        setSpeechBands([
+          Math.min(1, (freqData[1] / 255) * 1.6),
+          Math.min(1, (freqData[3] / 255) * 1.8),
+          Math.min(1, (freqData[5] / 255) * 1.9),
+          Math.min(1, (freqData[7] / 255) * 1.85),
+          Math.min(1, (freqData[9] / 255) * 1.75),
+          Math.min(1, (freqData[12] / 255) * 1.6),
+          Math.min(1, (freqData[15] / 255) * 1.45),
+        ]);
+      } else {
+        setSpeechEnergy((prev) => (prev > 0.02 ? prev * 0.72 : 0));
+      }
+      lipSyncRafRef.current = window.requestAnimationFrame(sampleAudio);
+    };
+
+    lipSyncRafRef.current = window.requestAnimationFrame(sampleAudio);
+    return () => {
+      if (lipSyncRafRef.current !== null) {
+        window.cancelAnimationFrame(lipSyncRafRef.current);
+      }
+    };
+  }, []);
+
+  const stopCameraStream = useCallback(() => {
+    if (cameraStreamRef.current) {
+      for (const track of cameraStreamRef.current.getTracks()) {
+        track.stop();
+      }
+      cameraStreamRef.current = null;
+    }
+    if (candidateVideoRef.current) {
+      candidateVideoRef.current.srcObject = null;
+    }
+    setCameraEnabled(false);
+  }, []);
+
+  const startCameraStream = useCallback(async () => {
+    setCameraError(null);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError(
+        L(
+          lang,
+          'Votre navigateur ne permet pas l’accès caméra. Vous pouvez continuer en mode audio classique.',
+          'Your browser does not support camera access. You can continue in classic audio mode.'
+        )
+      );
+      return false;
+    }
+    try {
+      const camStream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: 'user',
+          width: { ideal: 640 },
+          height: { ideal: 480 },
+        },
+        audio: false,
+      });
+      cameraStreamRef.current = camStream;
+      setCameraEnabled(true);
+      return true;
+    } catch {
+      setCameraError(
+        L(
+          lang,
+          'Accès caméra refusé ou indisponible. L’entretien continue normalement sans vidéo candidat.',
+          'Camera permission denied or unavailable. Interview continues normally without candidate video.'
+        )
+      );
+      return false;
+    }
+  }, [lang]);
+
+  const toggleCamera = useCallback(async () => {
+    if (cameraEnabled) {
+      stopCameraStream();
+    } else {
+      await startCameraStream();
+    }
+  }, [cameraEnabled, startCameraStream, stopCameraStream]);
+
+  const enterImmersiveFullscreen = useCallback(async () => {
+    setSessionMode('video_immersive');
+    setImmersiveFullscreen(true);
+    if (studioContainerRef.current?.requestFullscreen) {
+      try {
+        await studioContainerRef.current.requestFullscreen();
+      } catch {
+        // Fixed full-viewport overlay fallback already active
+      }
+    }
+    if (!cameraEnabled && !cameraStreamRef.current) {
+      void startCameraStream();
+    }
+  }, [cameraEnabled, startCameraStream]);
+
+  const exitImmersiveFullscreen = useCallback(async () => {
+    setImmersiveFullscreen(false);
+    if (document.fullscreenElement && document.exitFullscreen) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
 
   const stopQueuedPlayback = useCallback(() => {
     for (const src of activeSourcesRef.current) {
@@ -173,12 +413,18 @@ export function LiveVoiceCoach({
 
     const source = ctx.createBufferSource();
     source.buffer = audioBuffer;
-    source.connect(ctx.destination);
+
+    if (outputAnalyserRef.current) {
+      source.connect(outputAnalyserRef.current);
+    } else {
+      source.connect(ctx.destination);
+    }
 
     const now = ctx.currentTime;
     const startAt = Math.max(now + 0.02, nextStartTimeRef.current);
     source.start(startAt);
     nextStartTimeRef.current = startAt + audioBuffer.duration;
+    setCoachThinking(false);
     setCoachSpeaking(true);
 
     activeSourcesRef.current.push(source);
@@ -192,6 +438,11 @@ export function LiveVoiceCoach({
 
   const appendTranscript = useCallback((speaker: 'candidate' | 'coach', chunk: string) => {
     if (!chunk || !chunk.trim()) return;
+    if (speaker === 'candidate') {
+      setCoachThinking(true);
+    } else {
+      setCoachThinking(false);
+    }
     setTranscript((prev) => {
       const last = prev[prev.length - 1];
       if (last && last.speaker === speaker) {
@@ -222,67 +473,91 @@ export function LiveVoiceCoach({
     });
   }, []);
 
-  const teardownSession = useCallback(() => {
-    activeRef.current = false;
-    stopQueuedPlayback();
+  const teardownSession = useCallback(
+    (keepCamera = false) => {
+      activeRef.current = false;
+      stopQueuedPlayback();
 
-    if (processorRef.current) {
-      try {
-        processorRef.current.disconnect();
-      } catch {
-        // ignore
-      }
-      processorRef.current.onaudioprocess = null;
-      processorRef.current = null;
-    }
-
-    if (mediaStreamRef.current) {
-      for (const track of mediaStreamRef.current.getTracks()) {
-        track.stop();
-      }
-      mediaStreamRef.current = null;
-    }
-
-    if (inputCtxRef.current) {
-      void inputCtxRef.current.close().catch(() => {});
-      inputCtxRef.current = null;
-    }
-
-    if (outputCtxRef.current) {
-      void outputCtxRef.current.close().catch(() => {});
-      outputCtxRef.current = null;
-    }
-
-    if (wsRef.current) {
-      const ws = wsRef.current;
-      wsRef.current = null;
-      try {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'stop' }));
+      if (processorRef.current) {
+        try {
+          processorRef.current.disconnect();
+        } catch {
+          // ignore
         }
-        ws.close();
-      } catch {
-        // ignore
+        processorRef.current.onaudioprocess = null;
+        processorRef.current = null;
       }
-    }
 
-    setMicLevel(0);
-    setCoachSpeaking(false);
-    setStatus('idle');
-  }, [stopQueuedPlayback]);
+      if (mediaStreamRef.current) {
+        for (const track of mediaStreamRef.current.getTracks()) {
+          track.stop();
+        }
+        mediaStreamRef.current = null;
+      }
+
+      if (!keepCamera) {
+        stopCameraStream();
+      }
+
+      if (inputCtxRef.current) {
+        void inputCtxRef.current.close().catch(() => {});
+        inputCtxRef.current = null;
+      }
+
+      if (outputCtxRef.current) {
+        void outputCtxRef.current.close().catch(() => {});
+        outputCtxRef.current = null;
+      }
+      outputAnalyserRef.current = null;
+
+      if (wsRef.current) {
+        const ws = wsRef.current;
+        wsRef.current = null;
+        try {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'stop' }));
+          }
+          ws.close();
+        } catch {
+          // ignore
+        }
+      }
+
+      setMicLevel(0);
+      setSpeechEnergy(0);
+      setCoachSpeaking(false);
+      setCoachThinking(false);
+      setStatus('idle');
+    },
+    [stopCameraStream, stopQueuedPlayback]
+  );
 
   useEffect(() => {
     return () => {
-      teardownSession();
+      teardownSession(false);
     };
   }, [teardownSession]);
 
-  const handleStartVoiceSession = async () => {
+  const handleStartVoiceSession = async (launchImmersive = false) => {
     setError(null);
+    setCameraError(null);
     setTranscript([]);
     setElapsedSeconds(0);
     setCopiedTranscript(false);
+    monitor.resetMonitor();
     setStatus('connecting');
+
+    const useImmersive = launchImmersive || sessionMode === 'video_immersive';
+    if (useImmersive) {
+      setSessionMode('video_immersive');
+      if (launchImmersive) {
+        void enterImmersiveFullscreen();
+      } else if (!cameraEnabled) {
+        void startCameraStream();
+      }
+    } else {
+      stopCameraStream();
+    }
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) {
@@ -306,8 +581,14 @@ export function LiveVoiceCoach({
 
       const inputCtx = new AudioContext({ sampleRate: 16000 });
       const outputCtx = new AudioContext({ sampleRate: 24000 });
+      const analyser = outputCtx.createAnalyser();
+      analyser.fftSize = 64;
+      analyser.smoothingTimeConstant = 0.55;
+      analyser.connect(outputCtx.destination);
+
       inputCtxRef.current = inputCtx;
       outputCtxRef.current = outputCtx;
+      outputAnalyserRef.current = analyser;
       nextStartTimeRef.current = outputCtx.currentTime;
 
       const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
@@ -320,7 +601,7 @@ export function LiveVoiceCoach({
         profile.fullName,
         profile.currentTitle,
         `${profile.yearsExperience} yrs`,
-        profile.skills.slice(0, 8).join(', '),
+        profile.skills.slice(0, 10).join(', '),
         profile.languages.join(', '),
       ]
         .filter(Boolean)
@@ -333,6 +614,7 @@ export function LiveVoiceCoach({
             mode: coachMode,
             interviewType,
             difficulty,
+            sessionMode: useImmersive ? 'video_immersive' : 'classic_audio',
             role: role || profile.currentTitle,
             company: company.trim(),
             details,
@@ -356,12 +638,10 @@ export function LiveVoiceCoach({
           activeRef.current = true;
           setStatus('live');
 
-          // Start 16kHz PCM mic capture stream
           const source = inputCtx.createMediaStreamSource(stream);
           const processor = inputCtx.createScriptProcessor(4096, 1, 1);
           processorRef.current = processor;
 
-          // Route through silent gain to prevent local mic echo
           const silentGain = inputCtx.createGain();
           silentGain.gain.value = 0;
 
@@ -397,6 +677,9 @@ export function LiveVoiceCoach({
         if (msg.interrupted) {
           stopQueuedPlayback();
         }
+        if (msg.turnComplete) {
+          setCoachThinking(false);
+        }
         if (msg.inputTranscript) {
           appendTranscript('candidate', msg.inputTranscript);
         }
@@ -405,10 +688,10 @@ export function LiveVoiceCoach({
         }
         if (msg.error) {
           setError(String(msg.error));
-          teardownSession();
+          teardownSession(false);
         }
         if (msg.ended) {
-          teardownSession();
+          teardownSession(false);
         }
       };
 
@@ -420,12 +703,12 @@ export function LiveVoiceCoach({
             'Real-time voice connection failed. Check your network and try again.'
           )
         );
-        teardownSession();
+        teardownSession(false);
       };
 
       ws.onclose = () => {
         if (activeRef.current) {
-          teardownSession();
+          teardownSession(false);
         }
       };
     } catch (err) {
@@ -438,382 +721,785 @@ export function LiveVoiceCoach({
               'Unable to start live voice session.'
             );
       setError(msg);
-      teardownSession();
+      teardownSession(false);
     }
+  };
+
+  const sendLiveAction = (action: 'repeat' | 'rephrase' | 'next_topic' | 'easier' | 'harder') => {
+    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    setCoachThinking(true);
+    wsRef.current.send(JSON.stringify({ type: 'action', action }));
   };
 
   const handleSendTextNudge = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = textFollowUp.trim();
     if (!trimmed || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    setCoachThinking(true);
     wsRef.current.send(JSON.stringify({ text: trimmed }));
     appendTranscript('candidate', trimmed);
     setTextFollowUp('');
   };
 
+  const triggerGenerateReport = () => {
+    if (!onGenerateReport) return;
+    const mapped = transcript.map((entry) => ({
+      speaker: (entry.speaker === 'coach' ? 'interviewer' : 'candidate') as
+        | 'interviewer'
+        | 'candidate',
+      text: entry.text,
+    }));
+    const behavioralSnapshot =
+      consentBehavioral || consentIntegrity ? monitor.buildSnapshot() : null;
+    if (immersiveFullscreen) {
+      void exitImmersiveFullscreen();
+    }
+    if (status !== 'idle') {
+      teardownSession(false);
+    }
+    void onGenerateReport(mapped, behavioralSnapshot);
+  };
+
+  const avatarState: AvatarState =
+    status === 'connecting'
+      ? 'connecting'
+      : status === 'idle'
+        ? 'idle'
+        : coachSpeaking
+          ? 'speaking'
+          : coachThinking
+            ? 'thinking'
+            : 'listening';
+
+  const avatarExpression = inferExpression(status, coachSpeaking, coachThinking, lastCoachCaption);
+  const roleLabel = `${role || profile.currentTitle || L(lang, 'Entretien simulé', 'Mock Interview')}${company.trim() ? ` · ${company.trim()}` : ''}`;
+
+  const candidatePipNode = cameraEnabled ? (
+    <div className="relative w-32 sm:w-44 aspect-[4/3] rounded-xl overflow-hidden border-2 border-white/25 bg-slate-900 shadow-2xl">
+      <video
+        ref={candidateVideoRef}
+        autoPlay
+        playsInline
+        muted
+        className="w-full h-full object-cover -scale-x-100"
+      />
+      <div className="absolute bottom-1.5 left-1.5 px-2 py-0.5 rounded bg-slate-950/75 text-[10px] font-medium text-white">
+        {profile.fullName || L(lang, 'Vous', 'You')}
+      </div>
+      <button
+        type="button"
+        onClick={() => void toggleCamera()}
+        title={L(lang, 'Couper la caméra', 'Turn off camera')}
+        className="absolute top-1.5 right-1.5 p-1 rounded-md bg-slate-950/70 hover:bg-slate-900 text-white cursor-pointer"
+      >
+        <CameraOff className="w-3.5 h-3.5" />
+      </button>
+    </div>
+  ) : sessionMode === 'video_immersive' && status !== 'idle' ? (
+    <button
+      type="button"
+      onClick={() => void toggleCamera()}
+      className="px-3 py-2 rounded-xl bg-slate-900/85 hover:bg-slate-800 border border-white/15 text-xs font-medium text-slate-200 inline-flex items-center gap-1.5 shadow-lg cursor-pointer"
+    >
+      <Camera className="w-3.5 h-3.5 text-sky-400" />
+      <span>{L(lang, 'Activer ma caméra', 'Enable my camera')}</span>
+    </button>
+  ) : null;
+
   return (
-    <section className="bg-white border border-jf-border rounded-xl p-6 space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-jf-border">
-        <div className="space-y-1">
-          <h3 className="font-display text-lg font-semibold text-jf-navy flex items-center gap-2">
-            <Volume2 className="w-5 h-5 text-jf-blue" />
-            <span>
-              {L(
-                lang,
-                'JOBFOUNDS — Coach Vocal d’Entretien en Temps Réel',
-                'JOBFOUNDS — Live Voice Interview & Career Coach'
-              )}
-            </span>
-          </h3>
-          <p className="text-xs text-slate-600 max-w-2xl">
-            {L(
-              lang,
-              'Échangez à l’oral en direct avec votre coach d’entretien JOBFOUNDS. Audio bidirectionnel naturel, transcription en direct et bilan complet noté à la fin de votre appel.',
-              'Speak live with your JOBFOUNDS interview coach. Natural bidirectional audio, real-time transcript, and a full scored evaluation report at the end of your session.'
-            )}
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2">
-          {status === 'idle' ? (
-            <button
-              type="button"
-              onClick={handleStartVoiceSession}
-              className="px-4 py-2.5 text-sm font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg inline-flex items-center gap-2 transition-colors"
-            >
-              <PhoneCall className="w-4 h-4" />
-              <span>{L(lang, 'Démarrer l’appel vocal', 'Start Voice Call')}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={teardownSession}
-              className="px-4 py-2.5 text-sm font-semibold text-white bg-jf-navy hover:bg-jf-dark rounded-lg inline-flex items-center gap-2 transition-colors"
-            >
-              <PhoneOff className="w-4 h-4" />
-              <span>{L(lang, 'Terminer la session', 'End Session')}</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Controls Row */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="space-y-1.5">
-          <span className="text-xs font-medium text-slate-600">
-            {L(lang, 'Mode de conversation vocale', 'Voice Session Mode')}
-          </span>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={status !== 'idle'}
-              onClick={() => setCoachMode('interview')}
-              className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors disabled:opacity-60 ${
-                coachMode === 'interview'
-                  ? 'bg-jf-navy text-white border-jf-navy'
-                  : 'bg-jf-ice text-jf-navy border-jf-border hover:bg-jf-soft'
-              }`}
-            >
-              {L(lang, 'Entretien oral simulé', 'Simulated Oral Interview')}
-            </button>
-            <button
-              type="button"
-              disabled={status !== 'idle'}
-              onClick={() => setCoachMode('career_coach')}
-              className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors disabled:opacity-60 ${
-                coachMode === 'career_coach'
-                  ? 'bg-jf-navy text-white border-jf-navy'
-                  : 'bg-jf-ice text-jf-navy border-jf-border hover:bg-jf-soft'
-              }`}
-            >
-              {L(lang, 'Coach carrière & salaire', 'Career & Salary Coach')}
-            </button>
-          </div>
-        </div>
-
-        <label className="block space-y-1.5">
-          <span className="text-xs font-medium text-slate-600">
-            {L(lang, 'Voix du coach JOBFOUNDS', 'JOBFOUNDS Coach Voice')}
-          </span>
-          <select
-            value={voiceName}
-            disabled={status !== 'idle'}
-            onChange={(e) => setVoiceName(e.target.value as VoiceName)}
-            className="w-full px-3 py-2 text-sm bg-white border border-jf-border rounded-lg disabled:opacity-60"
-          >
-            {VOICES.map((v) => (
-              <option key={v.id} value={v.id}>
-                {lang === 'fr' ? v.labelFr : v.labelEn}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-
-      {/* Interview Focus & Difficulty Controls */}
-      {coachMode === 'interview' && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <label className="block space-y-1.5">
-            <span className="text-xs font-medium text-slate-600">
-              {L(lang, 'Thème de l’entretien', 'Interview Focus')}
-            </span>
-            <select
-              value={interviewType}
-              disabled={status !== 'idle'}
-              onChange={(e) => setInterviewType(e.target.value as InterviewFocusType)}
-              className="w-full px-3 py-2 text-sm bg-white border border-jf-border rounded-lg disabled:opacity-60"
-            >
-              {INTERVIEW_FOCUSES.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {lang === 'fr' ? item.labelFr : item.labelEn}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <div className="space-y-1.5">
-            <span className="text-xs font-medium text-slate-600">
-              {L(lang, 'Niveau d’exigence', 'Difficulty Level')}
-            </span>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                disabled={status !== 'idle'}
-                onClick={() => setDifficulty('standard')}
-                className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors disabled:opacity-60 ${
-                  difficulty === 'standard'
-                    ? 'bg-jf-navy text-white border-jf-navy'
-                    : 'bg-jf-ice text-jf-navy border-jf-border hover:bg-jf-soft'
-                }`}
-              >
-                {L(lang, 'Standard (Bienveillant)', 'Standard (Constructive)')}
-              </button>
-              <button
-                type="button"
-                disabled={status !== 'idle'}
-                onClick={() => setDifficulty('challenging')}
-                className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors disabled:opacity-60 ${
-                  difficulty === 'challenging'
-                    ? 'bg-jf-navy text-white border-jf-navy'
-                    : 'bg-jf-ice text-jf-navy border-jf-border hover:bg-jf-soft'
-                }`}
-              >
-                {L(lang, 'Exigeant (Recruteur senior)', 'Challenging (Senior Bar)')}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {error && (
+    <div
+      ref={studioContainerRef}
+      className={
+        immersiveFullscreen
+          ? 'fixed inset-0 z-50 bg-slate-950 text-white flex flex-col p-3 sm:p-5 gap-3 overflow-hidden'
+          : ''
+      }
+    >
+      <section
+        className={
+          immersiveFullscreen
+            ? 'flex-1 min-h-0 flex flex-col gap-3'
+            : 'bg-white border border-jf-border rounded-xl p-5 sm:p-6 space-y-5'
+        }
+      >
+        {/* Top Studio Bar */}
         <div
-          role="alert"
-          className="p-3.5 bg-jf-soft/75 border border-jf-dark/30 rounded-lg text-xs font-medium text-jf-navy"
+          className={`flex flex-wrap items-center justify-between gap-3 ${
+            immersiveFullscreen ? 'pb-2 border-b border-slate-800' : 'pb-4 border-b border-jf-border'
+          }`}
         >
-          {error}
-        </div>
-      )}
-
-      {/* Active Call Studio Bar */}
-      {status !== 'idle' && (
-        <div className="p-4 bg-jf-navy text-white rounded-xl flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="w-10 h-10 rounded-full bg-jf-dark border border-jf-sky/40 flex items-center justify-center shrink-0">
-              {status === 'connecting' ? (
-                <Loader2 className="w-5 h-5 text-jf-sky animate-spin" />
-              ) : (
-                <AudioWaveform className="w-5 h-5 text-jf-sky" />
-              )}
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-semibold truncate">
-                {status === 'connecting'
-                  ? L(lang, 'Connexion audio sécurisée…', 'Connecting live voice studio…')
-                  : coachSpeaking
-                    ? L(lang, 'Le coach vous répond…', 'Coach is speaking…')
-                    : muted
-                      ? L(lang, 'Microphone coupé', 'Microphone muted')
-                      : L(lang, 'À l’écoute — parlez naturellement', 'Listening — speak naturally')}
-              </div>
-              <div className="text-xs text-jf-sky/85 truncate">
-                JOBFOUNDS · {role || profile.currentTitle}
-                {company.trim() ? ` (${company.trim()})` : ''} · {voiceName}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            {/* Live Session Timer */}
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-jf-dark border border-jf-sky/25 text-xs font-mono tabular-nums text-jf-sky">
-              <Clock className="w-3.5 h-3.5" />
-              <span>{formatDuration(elapsedSeconds)} / 10:00</span>
-            </div>
-
-            {/* Mic level bar */}
-            <div className="w-20 h-2 bg-jf-dark rounded-full overflow-hidden" aria-hidden="true">
-              <div
-                className="h-full bg-jf-sky transition-all duration-100"
-                style={{ width: `${muted ? 0 : Math.max(6, micLevel)}%` }}
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setMuted((prev) => !prev)}
-              className={`px-3 py-2 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors ${
-                muted
-                  ? 'bg-jf-soft text-jf-navy'
-                  : 'bg-jf-dark hover:bg-jf-blue text-white border border-jf-sky/30'
+          <div className="space-y-0.5 min-w-0">
+            <h3
+              className={`font-display text-base sm:text-lg font-semibold flex items-center gap-2 ${
+                immersiveFullscreen ? 'text-white' : 'text-jf-navy'
               }`}
             >
-              {muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-              <span>
-                {muted ? L(lang, 'Réactiver micro', 'Unmute') : L(lang, 'Couper micro', 'Mute')}
-              </span>
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Live Transcript */}
-      <div className="border border-jf-border rounded-xl bg-jf-ice/50 p-4 space-y-3 min-h-[180px] max-h-[340px] overflow-y-auto">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="text-xs font-semibold text-jf-navy">
-            {L(lang, 'Transcription en direct', 'Live Transcript')}
-          </div>
-          {transcript.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                const text = transcript
-                  .map(
-                    (entry) =>
-                      `${entry.speaker === 'coach' ? 'JOBFOUNDS — Coach Vocal' : profile.fullName}: ${entry.text}`
-                  )
-                  .join('\n\n');
-                void navigator.clipboard?.writeText(text).then(() => {
-                  setCopiedTranscript(true);
-                  window.setTimeout(() => setCopiedTranscript(false), 2000);
-                });
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-jf-border bg-white text-[11px] font-medium text-slate-700 hover:text-jf-blue cursor-pointer"
-            >
-              {copiedTranscript ? (
-                <Check className="w-3 h-3 text-emerald-600" />
-              ) : (
-                <Copy className="w-3 h-3" />
-              )}
-              <span>
-                {copiedTranscript
-                  ? L(lang, 'Copié', 'Copied')
-                  : L(lang, 'Copier la transcription', 'Copy transcript')}
-              </span>
-            </button>
-          )}
-        </div>
-        {transcript.length === 0 ? (
-          <p className="text-xs text-slate-500 leading-relaxed">
-            {status === 'idle'
-              ? L(
+              <Video className={`w-5 h-5 shrink-0 ${immersiveFullscreen ? 'text-sky-400' : 'text-jf-blue'}`} />
+              <span className="truncate">
+                {L(
                   lang,
-                  'Cliquez sur « Démarrer l’appel vocal » pour lancer votre entretien oral avec le Coach Vocal JOBFOUNDS. Autorisez l’accès au microphone lorsque votre navigateur le demande.',
-                  'Click "Start Voice Call" to begin your real-time oral interview with the JOBFOUNDS Voice Coach. Grant microphone access when prompted by your browser.'
-                )
-              : L(
-                  lang,
-                  'La transcription apparaîtra ici en temps réel dès les premiers mots.',
-                  'Live speech transcription will appear here as soon as speaking starts.'
+                  'JOBFOUNDS — Studio d’Entretien Vidéo & Vocal IA',
+                  'JOBFOUNDS — Live AI Video & Voice Interview Studio'
                 )}
-          </p>
-        ) : (
-          <div className="space-y-2.5">
-            {transcript.map((entry) => (
+              </span>
+            </h3>
+            {!immersiveFullscreen && (
+              <p className="text-xs text-slate-600 max-w-2xl">
+                {L(
+                  lang,
+                  'Passez un entretien immersif face au recruteur IA animé (Lip Sync en temps réel, écoute active, questions adaptatives) en mode vidéo plein écran ou en mode audio classique sans caméra.',
+                  'Practice face-to-face with the animated AI recruiter (real-time Lip Sync, active listening, adaptive follow-ups) in full-screen video mode or classic camera-free audio mode.'
+                )}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {status !== 'idle' && (
               <div
-                key={entry.id}
-                className={`p-3 rounded-lg text-xs leading-relaxed border ${
-                  entry.speaker === 'coach'
-                    ? 'bg-white border-jf-border text-jf-navy'
-                    : 'bg-jf-soft/65 border-jf-sky/60 text-jf-navy ml-6'
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-mono tabular-nums border ${
+                  immersiveFullscreen
+                    ? 'bg-slate-900 border-slate-700 text-sky-300'
+                    : 'bg-jf-ice border-jf-border text-jf-navy'
                 }`}
               >
-                <div className="font-semibold text-[11px] text-jf-blue mb-0.5">
-                  {entry.speaker === 'coach'
-                    ? `JOBFOUNDS — ${L(lang, 'Coach Vocal', 'Voice Coach')}`
-                    : profile.fullName}
-                </div>
-                <p className="whitespace-pre-line">{entry.text}</p>
+                <Clock className="w-3.5 h-3.5" />
+                <span>{formatDuration(elapsedSeconds)} / 10:00</span>
               </div>
-            ))}
-            <div ref={transcriptEndRef} />
+            )}
+
+            {immersiveFullscreen ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowTranscriptDrawer((prev) => !prev)}
+                  className="px-3 py-2 text-xs font-medium rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-100 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <MessageSquareText className="w-4 h-4 text-sky-400" />
+                  <span>{L(lang, 'Transcription', 'Transcript')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void exitImmersiveFullscreen()}
+                  className="px-3 py-2 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-white border border-slate-600 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Minimize2 className="w-4 h-4" />
+                  <span>{L(lang, 'Quitter le plein écran', 'Exit Fullscreen')}</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => void enterImmersiveFullscreen()}
+                className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-jf-ice hover:bg-jf-soft text-jf-navy border border-jf-border inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Maximize2 className="w-4 h-4 text-jf-blue" />
+                <span>{L(lang, 'Mode Vidéo Immersif', 'Immersive Video Mode')}</span>
+              </button>
+            )}
+
+            {status === 'idle' ? (
+              <button
+                type="button"
+                onClick={() => void handleStartVoiceSession(sessionMode === 'video_immersive' && immersiveFullscreen)}
+                className="px-4 py-2 text-xs sm:text-sm font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover rounded-lg inline-flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <PhoneCall className="w-4 h-4" />
+                <span>{L(lang, 'Démarrer l’entretien', 'Start Interview')}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => teardownSession(false)}
+                className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <PhoneOff className="w-4 h-4" />
+                <span>{L(lang, 'Terminer', 'End')}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Main Visual Stage: Animated AI Recruiter Avatar + Optional Candidate PiP */}
+        <div
+          className={
+            immersiveFullscreen
+              ? 'flex-1 min-h-0 flex gap-3 overflow-hidden'
+              : 'space-y-4'
+          }
+        >
+          <div className={immersiveFullscreen ? 'flex-1 min-w-0 h-full' : ''}>
+            <RecruiterAvatarStage
+              lang={lang}
+              state={avatarState}
+              expression={avatarExpression}
+              speechEnergy={speechEnergy}
+              speechBands={speechBands}
+              candidateMicEnergy={muted ? 0 : micLevel / 100}
+              roleLabel={roleLabel}
+              liveCaption={lastCoachCaption}
+              immersive={immersiveFullscreen}
+              pipOverlay={candidatePipNode}
+            />
+          </div>
+
+          {/* Optional Slide-in Transcript Drawer inside Immersive Fullscreen */}
+          {immersiveFullscreen && showTranscriptDrawer && (
+            <aside className="w-full sm:w-96 shrink-0 bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col gap-3 overflow-hidden">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                <span className="text-xs font-semibold text-slate-200">
+                  {L(lang, 'Transcription en temps réel', 'Live Transcript')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowTranscriptDrawer(false)}
+                  className="text-xs text-slate-400 hover:text-white cursor-pointer"
+                >
+                  {L(lang, 'Fermer', 'Close')}
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+                {transcript.length === 0 ? (
+                  <p className="text-xs text-slate-400">
+                    {L(
+                      lang,
+                      'La conversation s’affichera ici en direct dès le début de l’entretien.',
+                      'The conversation will appear here live as soon as speaking begins.'
+                    )}
+                  </p>
+                ) : (
+                  transcript.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className={`p-2.5 rounded-lg text-xs leading-relaxed ${
+                        entry.speaker === 'coach'
+                          ? 'bg-slate-800/90 text-slate-100 border border-slate-700'
+                          : 'bg-blue-950/70 text-blue-50 border border-blue-800/60 ml-4'
+                      }`}
+                    >
+                      <div className="font-semibold text-[11px] text-sky-300 mb-0.5">
+                        {entry.speaker === 'coach'
+                          ? `JOBFOUNDS · ${L(lang, 'Recruteur IA', 'AI Recruiter')}`
+                          : profile.fullName || L(lang, 'Vous', 'You')}
+                      </div>
+                      <p className="whitespace-pre-line">{entry.text}</p>
+                    </div>
+                  ))
+                )}
+                <div ref={transcriptEndRef} />
+              </div>
+            </aside>
+          )}
+        </div>
+
+        {/* Live Interactive Studio Control Dock (accessible in both Fullscreen & Standard modes) */}
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2.5 p-3 rounded-xl border ${
+            immersiveFullscreen
+              ? 'bg-slate-900/95 border-slate-800'
+              : 'bg-jf-navy text-white border-jf-dark'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Mic Toggle + Real-time Level */}
+            <button
+              type="button"
+              disabled={status !== 'live'}
+              onClick={() => setMuted((prev) => !prev)}
+              className={`px-3 py-2 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 cursor-pointer ${
+                muted
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'bg-slate-800 hover:bg-slate-700 text-white border border-white/15'
+              }`}
+            >
+              {muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4 text-emerald-400" />}
+              <span>
+                {muted ? L(lang, 'Micro coupé', 'Muted') : L(lang, 'Micro actif', 'Mic On')}
+              </span>
+            </button>
+
+            {/* Camera Toggle */}
+            <button
+              type="button"
+              onClick={() => void toggleCamera()}
+              className={`px-3 py-2 text-xs font-medium rounded-lg inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                cameraEnabled
+                  ? 'bg-slate-800 hover:bg-slate-700 text-white border border-sky-400/40'
+                  : 'bg-slate-800/70 hover:bg-slate-700 text-slate-300 border border-white/10'
+              }`}
+            >
+              {cameraEnabled ? (
+                <Camera className="w-4 h-4 text-sky-400" />
+              ) : (
+                <CameraOff className="w-4 h-4 text-slate-400" />
+              )}
+              <span>
+                {cameraEnabled
+                  ? L(lang, 'Caméra active', 'Camera On')
+                  : L(lang, 'Caméra coupée', 'Camera Off')}
+              </span>
+            </button>
+
+            {/* Mic Level Meter */}
+            {status === 'live' && (
+              <div className="hidden sm:flex items-center gap-1.5 px-2">
+                <Volume2 className="w-3.5 h-3.5 text-slate-400" />
+                <div className="w-16 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-400 transition-all duration-75"
+                    style={{ width: `${muted ? 0 : Math.max(4, micLevel)}%` }}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Adaptive Conversation Controls: Repeat / Rephrase / Next / Report */}
+          <div className="flex flex-wrap items-center gap-2">
+            {status === 'live' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => sendLiveAction('repeat')}
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-white/10 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-sky-300" />
+                  <span>{L(lang, 'Répéter', 'Repeat')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendLiveAction('rephrase')}
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-white/10 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-sky-300" />
+                  <span>{L(lang, 'Reformuler', 'Rephrase')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => sendLiveAction('next_topic')}
+                  className="px-2.5 py-1.5 text-xs font-medium rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-100 border border-white/10 inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <SkipForward className="w-3.5 h-3.5 text-sky-300" />
+                  <span>{L(lang, 'Question suivante', 'Next Question')}</span>
+                </button>
+              </>
+            )}
+
+            {onGenerateReport && transcript.some((t) => t.speaker === 'candidate') && (
+              <button
+                type="button"
+                disabled={reportGenerating}
+                onClick={triggerGenerateReport}
+                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {reportGenerating ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileCheck2 className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {L(lang, 'Terminer & Rapport', 'Finish & Report')}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Live Text Fallback / Nudge Input inside Fullscreen & Normal when live */}
+        {status === 'live' && (
+          <form onSubmit={handleSendTextNudge} className="flex gap-2">
+            <input
+              type="text"
+              value={textFollowUp}
+              onChange={(e) => setTextFollowUp(e.target.value)}
+              onPaste={() => monitor.recordPasteEvent()}
+              placeholder={L(
+                lang,
+                'Répondre par écrit ou guider le recruteur (ex. « Peux-tu reformuler ? » ou « Passe à un cas technique »)…',
+                'Reply in text or guide the recruiter (e.g. "Can you rephrase?" or "Ask a technical case")…'
+              )}
+              className={`flex-1 px-3 py-2 text-xs rounded-lg border ${
+                immersiveFullscreen
+                  ? 'bg-slate-900 border-slate-700 text-white placeholder:text-slate-400'
+                  : 'bg-white border-jf-border text-jf-navy'
+              }`}
+            />
+            <button
+              type="submit"
+              disabled={!textFollowUp.trim()}
+              className="px-3.5 py-2 text-xs font-medium text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{L(lang, 'Envoyer', 'Send')}</span>
+            </button>
+          </form>
+        )}
+
+        {/* Errors / Camera Notices */}
+        {(error || cameraError) && (
+          <div
+            role="alert"
+            className={`p-3 rounded-lg text-xs font-medium border ${
+              immersiveFullscreen
+                ? 'bg-amber-950/60 border-amber-700/70 text-amber-100'
+                : 'bg-jf-soft/75 border-jf-dark/30 text-jf-navy'
+            }`}
+          >
+            {error || cameraError}
           </div>
         )}
-      </div>
 
-      {/* Generate Full Scorecard & Save to Mes Entretiens */}
-      {onGenerateReport && transcript.some((t) => t.speaker === 'candidate') && (
-        <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-jf-soft/60 border border-jf-sky/70">
-          <p className="text-xs text-jf-navy">
-            {L(
-              lang,
-              'Générez votre bilan noté complet (Score global, STAR, points forts, réponses améliorées) et enregistrez cette session dans Mes entretiens.',
-              'Generate your full scored evaluation report (Overall, STAR, strengths, improved answers) and save this session to My Interviews.'
-            )}
-          </p>
-          <button
-            type="button"
-            disabled={reportGenerating}
-            onClick={() => {
-              const mapped = transcript.map((entry) => ({
-                speaker: (entry.speaker === 'coach' ? 'interviewer' : 'candidate') as
-                  | 'interviewer'
-                  | 'candidate',
-                text: entry.text,
-              }));
-              if (status !== 'idle') {
-                teardownSession();
-              }
-              void onGenerateReport(mapped);
-            }}
-            className="px-4 py-2 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            {reportGenerating ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <FileCheck2 className="w-3.5 h-3.5" />
-            )}
-            <span>
-              {status !== 'idle'
-                ? L(lang, 'Terminer & générer le bilan noté', 'Finish & Generate Scorecard')
-                : L(lang, 'Générer le bilan noté & sauvegarder', 'Generate Scorecard & Save')}
-            </span>
-          </button>
-        </div>
-      )}
+        {/* Settings, Format Selection, Explicit Consent & Full Transcript (hidden while in fullscreen stage) */}
+        {!immersiveFullscreen && (
+          <>
+            {/* Format Mode Switch: Immersive Video vs Classic Audio-Only */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div className="space-y-1.5">
+                <span className="text-xs font-medium text-slate-600">
+                  {L(lang, 'Format de session', 'Session Format')}
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={status !== 'idle'}
+                    onClick={() => setSessionMode('video_immersive')}
+                    className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors disabled:opacity-60 cursor-pointer ${
+                      sessionMode === 'video_immersive'
+                        ? 'bg-jf-navy text-white border-jf-navy'
+                        : 'bg-jf-ice text-jf-navy border-jf-border hover:bg-jf-soft'
+                    }`}
+                  >
+                    {L(lang, 'Vidéo immersif', 'Immersive Video')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={status !== 'idle'}
+                    onClick={() => {
+                      setSessionMode('classic_audio');
+                      stopCameraStream();
+                    }}
+                    className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors disabled:opacity-60 cursor-pointer ${
+                      sessionMode === 'classic_audio'
+                        ? 'bg-jf-navy text-white border-jf-navy'
+                        : 'bg-jf-ice text-jf-navy border-jf-border hover:bg-jf-soft'
+                    }`}
+                  >
+                    {L(lang, 'Classique (sans caméra)', 'Classic (No Camera)')}
+                  </button>
+                </div>
+              </div>
 
-      {/* Optional text prompt while voice call is live */}
-      {status === 'live' && (
-        <form onSubmit={handleSendTextNudge} className="flex gap-2">
-          <input
-            type="text"
-            value={textFollowUp}
-            onChange={(e) => setTextFollowUp(e.target.value)}
-            placeholder={L(
-              lang,
-              'Optionnel : envoyer une consigne écrite pendant l’appel (ex. « Passe à une question technique »)…',
-              'Optional: send a written instruction during the call (e.g. "Ask a technical question next")…'
+              <div className="space-y-1.5">
+                <span className="text-xs font-medium text-slate-600">
+                  {L(lang, 'Type de séance', 'Coaching Mode')}
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={status !== 'idle'}
+                    onClick={() => setCoachMode('interview')}
+                    className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors disabled:opacity-60 cursor-pointer ${
+                      coachMode === 'interview'
+                        ? 'bg-jf-navy text-white border-jf-navy'
+                        : 'bg-jf-ice text-jf-navy border-jf-border hover:bg-jf-soft'
+                    }`}
+                  >
+                    {L(lang, 'Entretien simulé', 'Mock Interview')}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={status !== 'idle'}
+                    onClick={() => setCoachMode('career_coach')}
+                    className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors disabled:opacity-60 cursor-pointer ${
+                      coachMode === 'career_coach'
+                        ? 'bg-jf-navy text-white border-jf-navy'
+                        : 'bg-jf-ice text-jf-navy border-jf-border hover:bg-jf-soft'
+                    }`}
+                  >
+                    {L(lang, 'Coach carrière', 'Career Coach')}
+                  </button>
+                </div>
+              </div>
+
+              <label className="block space-y-1.5">
+                <span className="text-xs font-medium text-slate-600">
+                  {L(lang, 'Voix du recruteur IA', 'AI Recruiter Voice')}
+                </span>
+                <select
+                  value={voiceName}
+                  disabled={status !== 'idle'}
+                  onChange={(e) => setVoiceName(e.target.value as VoiceName)}
+                  className="w-full px-3 py-2 text-sm bg-white border border-jf-border rounded-lg disabled:opacity-60"
+                >
+                  {VOICES.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {lang === 'fr' ? v.labelFr : v.labelEn}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {coachMode === 'interview' && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <label className="block space-y-1.5">
+                  <span className="text-xs font-medium text-slate-600">
+                    {L(lang, 'Thème de l’entretien', 'Interview Focus')}
+                  </span>
+                  <select
+                    value={interviewType}
+                    disabled={status !== 'idle'}
+                    onChange={(e) => setInterviewType(e.target.value as InterviewFocusType)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-jf-border rounded-lg disabled:opacity-60"
+                  >
+                    {INTERVIEW_FOCUSES.map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {lang === 'fr' ? item.labelFr : item.labelEn}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="space-y-1.5">
+                  <span className="text-xs font-medium text-slate-600">
+                    {L(lang, 'Niveau d’exigence adaptatif', 'Adaptive Difficulty')}
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={status !== 'idle'}
+                      onClick={() => setDifficulty('standard')}
+                      className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors disabled:opacity-60 cursor-pointer ${
+                        difficulty === 'standard'
+                          ? 'bg-jf-navy text-white border-jf-navy'
+                          : 'bg-jf-ice text-jf-navy border-jf-border hover:bg-jf-soft'
+                      }`}
+                    >
+                      {L(lang, 'Standard (Progressif)', 'Standard (Progressive)')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={status !== 'idle'}
+                      onClick={() => setDifficulty('challenging')}
+                      className={`px-3 py-2 text-xs font-medium rounded-lg border text-left transition-colors disabled:opacity-60 cursor-pointer ${
+                        difficulty === 'challenging'
+                          ? 'bg-jf-navy text-white border-jf-navy'
+                          : 'bg-jf-ice text-jf-navy border-jf-border hover:bg-jf-soft'
+                      }`}
+                    >
+                      {L(lang, 'Exigeant (Senior)', 'Challenging (Senior)')}
+                    </button>
+                  </div>
+                </div>
+              </div>
             )}
-            className="flex-1 px-3 py-2 text-xs bg-white border border-jf-border rounded-lg"
-          />
-          <button
-            type="submit"
-            disabled={!textFollowUp.trim()}
-            className="px-3.5 py-2 text-xs font-medium text-white bg-jf-blue hover:bg-jf-blue-hover disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5"
-          >
-            <Send className="w-3.5 h-3.5" />
-            <span>{L(lang, 'Envoyer', 'Send')}</span>
-          </button>
-        </form>
-      )}
-    </section>
+
+            {/* Explicit Opt-in Consent & Transparency Panel (Behavioral & Vigilance Modules) */}
+            <div className="p-4 rounded-xl bg-jf-ice/70 border border-jf-border space-y-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-jf-navy">
+                <ShieldCheck className="w-4 h-4 text-jf-blue shrink-0" />
+                <span>
+                  {L(
+                    lang,
+                    'Options d’analyse facultatives & confidentialité (consentement explicite)',
+                    'Optional Analysis & Privacy Controls (Explicit Consent Required)'
+                  )}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <label className="flex items-start gap-2.5 p-3 rounded-lg bg-white border border-jf-border cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={status !== 'idle'}
+                    checked={consentBehavioral}
+                    onChange={(e) => setConsentBehavioral(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-jf-blue focus:ring-jf-blue"
+                  />
+                  <span className="text-xs leading-relaxed text-slate-700">
+                    <strong className="block text-jf-navy">
+                      {L(
+                        lang,
+                        'Activer l’analyse comportementale (facultative)',
+                        'Enable behavioral indicators (optional)'
+                      )}
+                    </strong>
+                    {L(
+                      lang,
+                      'Observe le débit de parole, les pauses, les hésitations et (si caméra active) la stabilité du cadrage localement dans votre navigateur. Ces indices sont incertains et ne constituent jamais un diagnostic de stress ou de personnalité.',
+                      'Observes speech pace, pauses, hesitations, and (when camera is on) local in-browser framing stability. Indicators are uncertain and never a diagnosis of stress or personality.'
+                    )}
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 p-3 rounded-lg bg-white border border-jf-border cursor-pointer">
+                  <input
+                    type="checkbox"
+                    disabled={status !== 'idle'}
+                    checked={consentIntegrity}
+                    onChange={(e) => setConsentIntegrity(e.target.checked)}
+                    className="mt-0.5 rounded border-slate-300 text-jf-blue focus:ring-jf-blue"
+                  />
+                  <span className="text-xs leading-relaxed text-slate-700">
+                    <strong className="block text-jf-navy">
+                      {L(
+                        lang,
+                        'Activer les indicateurs de vigilance (facultatif)',
+                        'Enable vigilance indicators (optional)'
+                      )}
+                    </strong>
+                    {L(
+                      lang,
+                      'Enregistre uniquement les changements d’onglet, pertes de focus et copier-coller comme indicateurs de vigilance — jamais comme accusations ni détection certaine d’une IA externe.',
+                      'Logs only tab switches, focus losses, and paste events as vigilance indicators — never as accusations or proof of external-device AI.'
+                    )}
+                  </span>
+                </label>
+              </div>
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                {L(
+                  lang,
+                  'Vie privée garantie : aucune vidéo ni aucun enregistrement audio brut n’est stocké sur nos serveurs. La caméra et le micro ne sont jamais activés sans votre action et se coupent immédiatement à la fin. Vous pouvez supprimer vos rapports à tout moment dans « Mes entretiens ».',
+                  'Privacy guaranteed: no raw video or audio recordings are stored on our servers. Camera and microphone never activate silently and stop immediately on exit. You can delete any saved report anytime in "My Interviews".'
+                )}
+              </p>
+
+              {/* Live non-intrusive opt-in counters during active session */}
+              {status === 'live' && (consentBehavioral || consentIntegrity) && (
+                <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-jf-border text-[11px] font-mono tabular-nums text-slate-600">
+                  <span className="inline-flex items-center gap-1 text-jf-navy font-sans font-medium">
+                    <Eye className="w-3.5 h-3.5 text-jf-blue" />
+                    {L(lang, 'Observation active :', 'Active observation:')}
+                  </span>
+                  {consentBehavioral && (
+                    <span>
+                      {L(lang, 'Pauses longues', 'Long pauses')}: {monitor.longPauseCount}
+                    </span>
+                  )}
+                  {consentIntegrity && (
+                    <>
+                      <span>
+                        {L(lang, 'Changements d’onglet', 'Tab switches')}: {monitor.tabSwitchCount}
+                      </span>
+                      <span>
+                        {L(lang, 'Pertes de focus', 'Focus losses')}: {monitor.windowBlurCount}
+                      </span>
+                      <span>
+                        {L(lang, 'Copier-coller', 'Pastes')}: {monitor.pasteEventCount}
+                      </span>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Live Transcript Section */}
+            <div className="border border-jf-border rounded-xl bg-jf-ice/50 p-4 space-y-3 min-h-[170px] max-h-[320px] overflow-y-auto">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-semibold text-jf-navy">
+                  {L(lang, 'Transcription complète de l’entretien', 'Full Interview Transcript')}
+                </div>
+                {transcript.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const text = transcript
+                        .map(
+                          (entry) =>
+                            `${entry.speaker === 'coach' ? 'JOBFOUNDS — Recruteur IA' : profile.fullName}: ${entry.text}`
+                        )
+                        .join('\n\n');
+                      void navigator.clipboard?.writeText(text).then(() => {
+                        setCopiedTranscript(true);
+                        window.setTimeout(() => setCopiedTranscript(false), 2000);
+                      });
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-jf-border bg-white text-[11px] font-medium text-slate-700 hover:text-jf-blue cursor-pointer"
+                  >
+                    {copiedTranscript ? (
+                      <Check className="w-3 h-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    <span>
+                      {copiedTranscript
+                        ? L(lang, 'Copié', 'Copied')
+                        : L(lang, 'Copier la transcription', 'Copy transcript')}
+                    </span>
+                  </button>
+                )}
+              </div>
+              {transcript.length === 0 ? (
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  {status === 'idle'
+                    ? L(
+                        lang,
+                        'Cliquez sur « Démarrer l’entretien » (ou « Mode Vidéo Immersif ») pour lancer la conversation en direct avec le Recruteur IA JOBFOUNDS.',
+                        'Click "Start Interview" (or "Immersive Video Mode") to begin your real-time conversation with the JOBFOUNDS AI Recruiter.'
+                      )
+                    : L(
+                        lang,
+                        'La transcription en temps réel apparaîtra ici dès les premiers mots.',
+                        'Live speech transcription will appear here as soon as speaking starts.'
+                      )}
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  {transcript.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className={`p-3 rounded-lg text-xs leading-relaxed border ${
+                        entry.speaker === 'coach'
+                          ? 'bg-white border-jf-border text-jf-navy'
+                          : 'bg-jf-soft/65 border-jf-sky/60 text-jf-navy ml-6'
+                      }`}
+                    >
+                      <div className="font-semibold text-[11px] text-jf-blue mb-0.5">
+                        {entry.speaker === 'coach'
+                          ? `JOBFOUNDS — ${L(lang, 'Recruteur IA', 'AI Recruiter')}`
+                          : profile.fullName}
+                      </div>
+                      <p className="whitespace-pre-line">{entry.text}</p>
+                    </div>
+                  ))}
+                  <div ref={transcriptEndRef} />
+                </div>
+              )}
+            </div>
+
+            {/* Generate Smart Report & Save CTA */}
+            {onGenerateReport && transcript.some((t) => t.speaker === 'candidate') && (
+              <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-xl bg-jf-soft/60 border border-jf-sky/70">
+                <p className="text-xs text-jf-navy max-w-xl">
+                  {L(
+                    lang,
+                    'Générez votre rapport intelligent complet (Score global, qualité des réponses, communication orale, gestion des hésitations, réponses améliorées, exercices personnalisés et indices optionnels) et sauvegardez-le dans « Mes entretiens ».',
+                    'Generate your complete smart interview report (Overall score, answer quality, oral communication, hesitation management, improved answers, exercises, and optional indicators) and save it to "My Interviews".'
+                  )}
+                </p>
+                <button
+                  type="button"
+                  disabled={reportGenerating}
+                  onClick={triggerGenerateReport}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark disabled:opacity-50 rounded-lg inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  {reportGenerating ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <FileCheck2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {status !== 'idle'
+                      ? L(lang, 'Terminer & générer le rapport', 'Finish & Generate Report')
+                      : L(lang, 'Générer le rapport & sauvegarder', 'Generate Report & Save')}
+                  </span>
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </section>
+    </div>
   );
 }

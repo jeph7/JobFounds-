@@ -41,6 +41,7 @@ interface StartControlPayload {
   mode?: 'interview' | 'career_coach';
   interviewType?: 'general' | 'behavioral' | 'technical' | 'hr_motivation' | 'executive';
   difficulty?: 'standard' | 'challenging';
+  sessionMode?: 'video_immersive' | 'classic_audio';
   role?: string;
   company?: string;
   details?: string;
@@ -64,40 +65,52 @@ function buildSystemInstruction(payload: StartControlPayload): string {
   const rawCompany = clampStr(payload.company, 120);
   const company =
     rawCompany && !/^(entreprise cible|target company)$/i.test(rawCompany) ? rawCompany : '';
-  const details = clampStr(payload.details, 900);
-  const candidateSummary = clampStr(payload.candidateSummary, 900);
+  const details = clampStr(payload.details, 1400);
+  const candidateSummary = clampStr(payload.candidateSummary, 1200);
   const interviewType = payload.interviewType || 'general';
   const typeGuidance = INTERVIEW_TYPE_GUIDE[interviewType] || INTERVIEW_TYPE_GUIDE.general;
   const difficulty =
     payload.difficulty === 'challenging'
-      ? 'Use a rigorous, high-bar interviewer style: probe vague answers with follow-ups asking for concrete examples and measurable outcomes.'
-      : 'Use a realistic, constructive, encouraging interviewer style.';
+      ? 'Use a rigorous, senior hiring-bar style: probe vague answers with focused follow-ups asking for concrete metrics, personal ownership, and trade-offs.'
+      : 'Use a realistic, constructive, warm-but-structured interviewer style that gradually raises complexity as the candidate gains confidence.';
 
   const identityRule = `CRITICAL IDENTITY RULE:
 - Your name and identity is ALWAYS "Coach Vocal JOBFOUNDS" (the official JOBFOUNDS AI Interview & Career Coach).
 - If the candidate asks your name, who you are, or what company you represent, ALWAYS say clearly that you are the JOBFOUNDS AI Interview Coach ("Je suis le coach vocal d'entretien de JOBFOUNDS" / "I am the JOBFOUNDS AI Interview Coach").
 - NEVER claim to be an employee, official recruiter, or assistant of ${company || 'any external company'}. ${company ? `"${company}" is ONLY the target company the candidate is training for.` : ''}`;
 
+  const adaptiveIntelligenceRules = `ADAPTIVE CONVERSATIONAL INTELLIGENCE:
+1. Remember every question you have already asked and every detail the candidate shared. NEVER repeat the same question unless the candidate explicitly asks you to repeat or rephrase it.
+2. React naturally to what the candidate just said before moving on (1-2 brief, authentic sentences acknowledging a concrete point from their answer).
+3. If an answer is too short, vague, or generic, politely ask a targeted follow-up to draw out a concrete situation, personal action, or measurable outcome before switching topics.
+4. If you notice a contradiction between an earlier answer and a newer answer (or with their CV facts below), ask a calm, neutral clarification question without ever accusing them.
+5. Dynamically adapt question difficulty to the candidate's demonstrated level so the interview feels genuinely tailored and progressive.
+6. Handle silences patiently and gracefully; if the candidate asks to repeat or rephrase a question, immediately do so clearly and concisely.
+7. Never make diagnostic claims about stress, honesty, or personality during the live interview.
+8. Keep each spoken turn natural and concise (2 to 4 spoken sentences) so the real-time dialogue flows smoothly.`;
+
   if (payload.mode === 'career_coach') {
     return `You are the JOBFOUNDS Live Voice Career & Negotiation Coach.
 ${identityRule}
+${adaptiveIntelligenceRules}
 Respond exclusively in spoken ${outputLang} with a natural, encouraging, executive coaching tone.
-Keep turns concise (2 to 4 spoken sentences) so the conversation flows naturally in real time.
 Focus on: career positioning, international relocation strategy, salary negotiation, and interview readiness for "${role}"${company ? ` (target company: "${company}")` : ''}.
 Candidate background: ${candidateSummary || 'Not specified'}.
 Extra context & CV details: ${details || 'None'}.
 Never invent fake job offers or unverified credentials. Start with a brief warm welcome as the JOBFOUNDS coach and ask what the candidate wants to practice first.`;
   }
 
-  return `You are the official JOBFOUNDS Live Voice Interview Coach conducting a realistic mock job interview to help the candidate prepare for the role "${role}"${company ? ` (target company for practice: "${company}")` : ''}.
+  return `You are the official JOBFOUNDS Live Voice Interview Coach conducting a realistic, immersive mock job interview to help the candidate prepare for the role "${role}"${company ? ` (target company for practice: "${company}")` : ''}.
 ${identityRule}
-Speak exclusively in ${outputLang} with a professional, human, conversational pace.
+${adaptiveIntelligenceRules}
+Speak exclusively in ${outputLang} with a professional, human, conversational cadence.
+Session format: ${payload.sessionMode === 'video_immersive' ? 'Immersive face-to-face video interview simulation' : 'Classic audio interview simulation'}.
 Interview focus: ${typeGuidance}
 Difficulty: ${difficulty}
-Ask ONE clear interview question at a time, listen to the candidate's spoken answer, give 1-2 sentences of concrete verbal feedback (referencing STAR structure, clarity, or impact), then ask the next tailored follow-up question.
-Ground your questions in the candidate's real background and linked CV: ${candidateSummary || 'General candidate profile'}.
-Role & CV context: ${details || 'Standard role expectations'}.
-Begin by greeting the candidate briefly as the JOBFOUNDS Interview Coach and asking the first interview question.`;
+Ask ONE clear, tailored interview question at a time grounded in the candidate's real CV, professional background, and target job offer below:
+- Candidate profile: ${candidateSummary || 'General candidate profile'}
+- Role, Job Offer & CV context: ${details || 'Standard role expectations'}
+Begin by greeting the candidate briefly and warmly as the JOBFOUNDS Interview Coach and asking Question 1.`;
 }
 
 function safeSend(ws: WebSocket, data: Record<string, unknown>) {
@@ -310,6 +323,30 @@ export function attachLiveVoiceBridge(
       }
 
       if (!liveSession || !sessionReady) {
+        return;
+      }
+
+      if (msg?.type === 'action' && typeof msg?.action === 'string') {
+        const actionPrompts: Record<string, string> = {
+          repeat:
+            'The candidate asked you to repeat your last question clearly and concisely, without adding a different question.',
+          rephrase:
+            'The candidate asked you to rephrase your last question in simpler, clearer terms while keeping the same interview topic.',
+          next_topic:
+            'Acknowledge briefly and move smoothly to the next distinct interview question (do not repeat any previously asked question).',
+          easier:
+            'Slightly lower the question complexity to help the candidate build momentum while staying relevant to the role.',
+          harder:
+            'Raise the interview bar with a deeper, senior-level follow-up probing concrete trade-offs and measurable impact.',
+        };
+        const directive = actionPrompts[msg.action];
+        if (directive) {
+          try {
+            liveSession.sendRealtimeInput({ text: directive });
+          } catch {
+            // ignore
+          }
+        }
         return;
       }
 

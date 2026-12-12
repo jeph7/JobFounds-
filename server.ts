@@ -50,6 +50,7 @@ import {
 import { fetchAggregatedLiveJobFeeds } from './serverJobFeeds.ts';
 import {
   closeEngineDb,
+  deleteUserInterviewSession,
   enqueueBackgroundJob,
   ensureDailyEngineDbBackup,
   getAccountModerationStatus,
@@ -108,6 +109,30 @@ const LANGUAGE_MAP: Record<string, string> = {
 
 function getOutputLanguage(lang?: string): string {
   return LANGUAGE_MAP[lang || 'en'] || 'English';
+}
+
+let cachedTtsAi: GoogleGenAI | null = null;
+let cachedTtsApiKey = '';
+
+function getTtsAiClient(): GoogleGenAI {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY is not configured on the server.');
+  }
+  if (!cachedTtsAi || cachedTtsApiKey !== apiKey) {
+    cachedTtsApiKey = apiKey;
+    cachedTtsAi = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        timeout: 25_000,
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedTtsAi;
 }
 
 function getAiClient(): GoogleGenAI {
@@ -262,6 +287,7 @@ export function createJobfoundsExpressApp(options: {
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
+    "media-src 'self' blob: data:",
     "connect-src 'self' wss: ws: https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://api.stripe.com https://challenges.cloudflare.com https://*.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com",
     "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://js.stripe.com https://checkout.stripe.com https://billing.stripe.com https://challenges.cloudflare.com",
     "worker-src 'self' blob:",
@@ -273,7 +299,7 @@ export function createJobfoundsExpressApp(options: {
   app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'camera=(), geolocation=(self), microphone=(self)');
+    res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=(self)');
     res.setHeader('Content-Security-Policy', CSP_POLICY);
     const reqHost = String(req.headers.host || '').toLowerCase();
     if (reqHost === 'jobfounds.com' || reqHost === 'www.jobfounds.com') {
@@ -2018,6 +2044,87 @@ ${questionCount >= 5 ? 'This was the final question. Mark isComplete = true, lea
     });
   });
 
+  // DELETE A SAVED INTERVIEW SESSION & ANY OPTIONAL BEHAVIORAL NOTES (Privacy control)
+  app.delete('/api/interview/history/:id', requireFirebaseAuth, (req: AuthedRequest, res) => {
+    const uid = req.authUser!.uid;
+    const sessionId = clampStr(String(req.params.id || ''), 128);
+    if (!sessionId) {
+      res.status(400).json({ error: 'Interview session ID is required.' });
+      return;
+    }
+    const deleted = deleteUserInterviewSession(uid, sessionId);
+    if (!deleted) {
+      res.status(404).json({ error: 'Interview session not found.' });
+      return;
+    }
+    res.json({ deleted: true, id: sessionId });
+  });
+
+  // LOW-LATENCY SERVER-SIDE TTS FOR INTERVIEW COACH (gemini-3.8-flash-lite-tts)
+  app.post('/api/interview/speak', requireFirebaseAuth, aiLimiter, async (req: AuthedRequest, res) => {
+    try {
+      const entitlements = getUserEntitlements(req.authUser);
+      const settings = getPlatformSettings();
+      if (!settings.enableAiFeaturesGlobally && !entitlements.isAdmin) {
+        res.status(503).json({ error: 'Les fonctionnalités IA sont temporairement désactivées.' });
+        return;
+      }
+      if (!entitlements.isAdmin && !entitlements.canUseInterviewCoach) {
+        res.status(403).json({ error: 'Le coach d’entretien n’est pas activé sur votre forfait actuel.' });
+        return;
+      }
+      const rawText = clampStr(String(req.body?.text || ''), 900);
+      if (!rawText) {
+        res.status(400).json({ error: 'Text is required for speech synthesis.' });
+        return;
+      }
+      const allowedVoices = new Set(['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir']);
+      const voiceName = allowedVoices.has(String(req.body?.voiceName || ''))
+        ? String(req.body.voiceName)
+        : 'Zephyr';
+
+      const ttsAi = getTtsAiClient();
+      const response = await ttsAi.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: rawText,
+                speechMetadata: {
+                  style: 'Warm, clear, professional executive interviewer',
+                },
+              },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
+            },
+          },
+        },
+      });
+
+      const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
+      if (!base64Audio) {
+        res.status(502).json({ error: 'Speech synthesis returned empty audio.' });
+        return;
+      }
+      res.json({
+        audioBase64: base64Audio,
+        mimeType: 'audio/wav',
+        voiceName,
+      });
+    } catch (err) {
+      const { status, message } = formatApiError(err);
+      res.status(status).json({ error: message });
+    }
+  });
+
   // INTERVIEW FINAL STRUCTURED EVALUATION REPORT + PROGRESS PERSISTENCE
   app.post('/api/interview/report', requireFirebaseAuth, aiLimiter, async (req: AuthedRequest, res) => {
     try {
@@ -2072,6 +2179,7 @@ ${questionCount >= 5 ? 'This was the final question. Mark isComplete = true, lea
         details = '',
         profile = {},
         transcript = [],
+        behavioralMetrics = null,
         lang = 'en',
       } = req.body ?? {};
 
@@ -2092,6 +2200,7 @@ ${questionCount >= 5 ? 'This was the final question. Mark isComplete = true, lea
         return;
       }
 
+      const isFr = lang === 'fr';
       const outputLang = getOutputLanguage(lang);
       const scoredTurns = candidateTurns
         .map((m: any) => m.feedback)
@@ -2102,25 +2211,62 @@ ${questionCount >= 5 ? 'This was the final question. Mark isComplete = true, lea
           ? Math.round(vals.reduce((sum, v) => sum + v, 0) / vals.length)
           : fallback;
 
+      const consentBehavioral = Boolean(behavioralMetrics && behavioralMetrics.consentBehavioral);
+      const consentIntegrity = Boolean(behavioralMetrics && behavioralMetrics.consentIntegrity);
+
+      const behavioralDisclaimer = isFr
+        ? 'Avertissement de fiabilité : ces observations comportementales (rythme, pauses, hésitations, cadrage caméra) sont des indices incertains et non des faits. Elles ne constituent en aucun cas un diagnostic de stress, de mensonge, d’émotion ou de personnalité.'
+        : 'Reliability notice: these behavioral observations (pace, pauses, hesitations, camera framing) are uncertain indicators, not facts. They are never a diagnosis of stress, deception, emotion, or personality.';
+
+      const vigilanceDisclaimer = isFr
+        ? 'Avertissement de vigilance : ces signaux techniques locaux (changements d’onglet, perte de focus, copier-coller) sont enregistrés uniquement comme indicateurs de vigilance et jamais comme une preuve ou une accusation. Aucun système ne peut détecter avec certitude une IA ou une aide utilisée sur un autre appareil.'
+        : 'Vigilance notice: these local browser signals (tab switches, focus loss, copy-paste events) are logged solely as vigilance indicators and never as proof or an accusation. No system can reliably detect an external AI running on another device.';
+
+      const sanitizedBehavioralContext =
+        consentBehavioral || consentIntegrity
+          ? {
+              consentBehavioral,
+              consentIntegrity,
+              cameraEnabled: Boolean(behavioralMetrics?.cameraEnabled),
+              wordsPerMinute: Number(behavioralMetrics?.wordsPerMinute || 0),
+              hesitationCount: Number(behavioralMetrics?.hesitationCount || 0),
+              longPauseCount: Number(behavioralMetrics?.longPauseCount || 0),
+              avgPauseSeconds: Number(behavioralMetrics?.avgPauseSeconds || 0),
+              vocalEnergyStability: String(behavioralMetrics?.vocalEnergyStability || 'insufficient_data'),
+              gazeOffCenterRatio:
+                typeof behavioralMetrics?.gazeOffCenterRatio === 'number'
+                  ? behavioralMetrics.gazeOffCenterRatio
+                  : null,
+              postureStabilityNote: clampStr(String(behavioralMetrics?.postureStabilityNote || ''), 240),
+              tabSwitchCount: consentIntegrity ? Number(behavioralMetrics?.tabSwitchCount || 0) : 0,
+              windowBlurCount: consentIntegrity ? Number(behavioralMetrics?.windowBlurCount || 0) : 0,
+              pasteEventCount: consentIntegrity ? Number(behavioralMetrics?.pasteEventCount || 0) : 0,
+            }
+          : null;
+
       let reportPayload: any = null;
       const apiKey = (process.env.GEMINI_API_KEY || '').trim();
       if (apiKey) {
         try {
           const ai = getAiClient();
           const prompt = `You are a senior hiring director and executive interview coach evaluating a completed mock interview for "${cleanRole}"${cleanCompany ? ` at ${cleanCompany}` : ''}.
-Context: ${clampStr(String(details || ''), 1200) || 'Standard structured interview'}
-Candidate profile (use ONLY verified facts present here; NEVER invent skills, diplomas, or experience): ${JSON.stringify(profile).slice(0, 2500)}
-Full interview transcript: ${JSON.stringify(cleanTranscript).slice(0, 9000)}
+Context: ${clampStr(String(details || ''), 1400) || 'Standard structured interview'}
+Candidate profile (use ONLY verified facts present here; NEVER invent skills, diplomas, or experience): ${JSON.stringify(profile).slice(0, 2600)}
+Full interview transcript: ${JSON.stringify(cleanTranscript).slice(0, 10000)}
+${sanitizedBehavioralContext ? `Optional consented session metrics (STRICT RULE: treat as uncertain indicators ONLY; never diagnose stress/lies/personality; never accuse candidate of cheating or claim external-device AI detection): ${JSON.stringify(sanitizedBehavioralContext)}` : 'No behavioral/vigilance observation was enabled for this session.'}
 
 Respond ENTIRELY in ${outputLang}.
 Provide a rigorous, honest, actionable final evaluation report with:
-- overallScore, clarityScore, starScore, relevanceScore (0-100 integers)
+- overallScore, answerQualityScore, clarityScore, starScore, relevanceScore, oralCommunicationScore, hesitationManagementScore (0-100 integers)
 - executiveSummary (2-3 crisp sentences summarizing readiness)
 - strengths (3-5 concrete strengths observed in the candidate's actual answers)
 - weaknesses (2-4 concrete gaps or habits to correct)
 - answersToImprove (up to 4 specific answers from the transcript, showing the question, a brief summary of what the candidate answered, the exact issue, and a stronger truthful rephrasing grounded ONLY in their real experience)
 - recommendations (3-5 actionable recommendations)
-- preparationPlan (3-4 ordered steps with step, focus, and concrete action before the real interview)`;
+- preparationPlan (3-4 ordered steps with step, focus, and concrete action before the real interview)
+- practiceExercises (3 concrete vocal/interview exercises with title, duration, and instructions to improve fluency, structure, and confidence)
+${consentBehavioral ? '- behavioralObservations (2-4 cautious, constructive observations about speech pace, pauses, hesitations, or framing — ALWAYS phrased as uncertain indicators, NEVER as diagnoses) and behavioralExercises (2-3 exercises to build ease)' : '- behavioralObservations: [] and behavioralExercises: []'}
+${consentIntegrity ? '- vigilanceNotes (1-3 strictly neutral, non-accusatory notes about observed browser focus/paste events or notable answer inconsistencies if any; NEVER claim certainty of external AI)' : '- vigilanceNotes: []'}`;
 
           const response = await ai.models.generateContent({
             model: MODEL,
@@ -2131,9 +2277,12 @@ Provide a rigorous, honest, actionable final evaluation report with:
                 type: Type.OBJECT,
                 properties: {
                   overallScore: { type: Type.INTEGER },
+                  answerQualityScore: { type: Type.INTEGER },
                   clarityScore: { type: Type.INTEGER },
                   starScore: { type: Type.INTEGER },
                   relevanceScore: { type: Type.INTEGER },
+                  oralCommunicationScore: { type: Type.INTEGER },
+                  hesitationManagementScore: { type: Type.INTEGER },
                   executiveSummary: { type: Type.STRING },
                   strengths: { type: Type.ARRAY, items: { type: Type.STRING } },
                   weaknesses: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -2163,18 +2312,37 @@ Provide a rigorous, honest, actionable final evaluation report with:
                       required: ['step', 'focus', 'action'],
                     },
                   },
+                  practiceExercises: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        title: { type: Type.STRING },
+                        duration: { type: Type.STRING },
+                        instructions: { type: Type.STRING },
+                      },
+                      required: ['title', 'duration', 'instructions'],
+                    },
+                  },
+                  behavioralObservations: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  behavioralExercises: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  vigilanceNotes: { type: Type.ARRAY, items: { type: Type.STRING } },
                 },
                 required: [
                   'overallScore',
+                  'answerQualityScore',
                   'clarityScore',
                   'starScore',
                   'relevanceScore',
+                  'oralCommunicationScore',
+                  'hesitationManagementScore',
                   'executiveSummary',
                   'strengths',
                   'weaknesses',
                   'answersToImprove',
                   'recommendations',
                   'preparationPlan',
+                  'practiceExercises',
                 ],
               },
             },
@@ -2186,7 +2354,6 @@ Provide a rigorous, honest, actionable final evaluation report with:
       }
 
       if (!reportPayload || typeof reportPayload !== 'object') {
-        // Deterministic honest evaluation from actual per-turn feedback scores when AI key is not active
         const overall = avg(scoredTurns.map((f: any) => Number(f.overallScore || 70)), 70);
         const clarity = avg(scoredTurns.map((f: any) => Number(f.clarity || 70)), 70);
         const star = avg(scoredTurns.map((f: any) => Number(f.starStructure || 65)), 65);
@@ -2200,12 +2367,14 @@ Provide a rigorous, honest, actionable final evaluation report with:
           .filter(Boolean)
           .slice(0, 4);
 
-        const isFr = lang === 'fr';
         reportPayload = {
           overallScore: overall,
+          answerQualityScore: overall,
           clarityScore: clarity,
           starScore: star,
           relevanceScore: relevance,
+          oralCommunicationScore: clarity,
+          hesitationManagementScore: Math.max(45, clarity - Math.min(15, Number(sanitizedBehavioralContext?.hesitationCount || 0) * 2)),
           executiveSummary: isFr
             ? `Simulation terminée pour ${cleanRole}${cleanCompany ? ` chez ${cleanCompany}` : ''} (${candidateTurns.length} réponse(s) évaluée(s)). Score global : ${overall}/100.`
             : `Simulation completed for ${cleanRole}${cleanCompany ? ` at ${cleanCompany}` : ''} (${candidateTurns.length} answer(s) evaluated). Overall score: ${overall}/100.`,
@@ -2228,7 +2397,7 @@ Provide a rigorous, honest, actionable final evaluation report with:
           answersToImprove: candidateTurns.slice(0, 3).map((turn: any, idx: number) => ({
             question:
               String(cleanTranscript[Math.max(0, cleanTranscript.indexOf(turn) - 1)]?.text || '') ||
-              (isFr ? `Question ${idx + 1}` : `Question ${idx + 1}`),
+              `Question ${idx + 1}`,
             userAnswerSummary: clampStr(String(turn.text || ''), 220),
             issue:
               String(turn.feedback?.improvement || '') ||
@@ -2285,7 +2454,148 @@ Provide a rigorous, honest, actionable final evaluation report with:
                   action: 'Run one more full mock session aiming for an overall score above 85/100.',
                 },
               ],
+          practiceExercises: isFr
+            ? [
+                {
+                  title: 'Exercice de la pause maîtrisée (2 secondes)',
+                  duration: '5 min',
+                  instructions:
+                    'Répondez à 3 questions à voix haute en remplaçant les « euh » par une respiration calme de 2 secondes avant de démarrer votre phrase.',
+                },
+                {
+                  title: 'Pitch STAR en 60 secondes chrono',
+                  duration: '10 min',
+                  instructions:
+                    'Présentez une réussite marquante en 15s Contexte, 25s Action personnelle et 20s Résultat chiffré face à la caméra.',
+                },
+              ]
+            : [
+                {
+                  title: 'Controlled 2-Second Pause Drill',
+                  duration: '5 min',
+                  instructions:
+                    'Answer 3 questions aloud replacing filler words with a calm 2-second breath before speaking.',
+                },
+                {
+                  title: '60-Second Timed STAR Pitch',
+                  duration: '10 min',
+                  instructions:
+                    'Deliver one key achievement in 15s Context, 25s Personal Action, and 20s Quantified Outcome on camera.',
+                },
+              ],
         };
+      }
+
+      // Attach strictly consented optional behavioral & vigilance sections with mandatory disclaimers
+      if (consentBehavioral && sanitizedBehavioralContext) {
+        const aiObs = Array.isArray(reportPayload.behavioralObservations)
+          ? reportPayload.behavioralObservations.filter(Boolean)
+          : [];
+        const fallbackObs: string[] = [];
+        if (sanitizedBehavioralContext.wordsPerMinute > 0) {
+          fallbackObs.push(
+            isFr
+              ? `Rythme de parole estimé autour de ${sanitizedBehavioralContext.wordsPerMinute} mots/min (indice indicatif de débit).`
+              : `Estimated speech pace around ${sanitizedBehavioralContext.wordsPerMinute} words/min (indicative cadence metric).`
+          );
+        }
+        if (sanitizedBehavioralContext.hesitationCount > 0 || sanitizedBehavioralContext.longPauseCount > 0) {
+          fallbackObs.push(
+            isFr
+              ? `${sanitizedBehavioralContext.hesitationCount} hésitation(s) lexicale(s) et ${sanitizedBehavioralContext.longPauseCount} pause(s) prolongée(s) repérées — des micro-pauses structurées peuvent améliorer la fluidité.`
+              : `${sanitizedBehavioralContext.hesitationCount} verbal filler(s) and ${sanitizedBehavioralContext.longPauseCount} extended pause(s) noted — structured breathing pauses can smooth delivery.`
+          );
+        }
+        if (sanitizedBehavioralContext.cameraEnabled && sanitizedBehavioralContext.postureStabilityNote) {
+          fallbackObs.push(sanitizedBehavioralContext.postureStabilityNote);
+        }
+
+        const aiEx = Array.isArray(reportPayload.behavioralExercises)
+          ? reportPayload.behavioralExercises.filter(Boolean)
+          : [];
+
+        reportPayload.behavioralInsights = {
+          consentGranted: true,
+          disclaimer: behavioralDisclaimer,
+          wordsPerMinute: sanitizedBehavioralContext.wordsPerMinute,
+          hesitationCount: sanitizedBehavioralContext.hesitationCount,
+          longPauseCount: sanitizedBehavioralContext.longPauseCount,
+          avgPauseSeconds: sanitizedBehavioralContext.avgPauseSeconds,
+          vocalEnergyStability: sanitizedBehavioralContext.vocalEnergyStability,
+          cameraObserved: sanitizedBehavioralContext.cameraEnabled,
+          gazeNote:
+            sanitizedBehavioralContext.cameraEnabled &&
+            sanitizedBehavioralContext.gazeOffCenterRatio !== null
+              ? isFr
+                ? `Orientation estimée hors-centre caméra sur environ ${sanitizedBehavioralContext.gazeOffCenterRatio}% des échantillons (indice approximatif, non concluant).`
+                : `Estimated off-center camera alignment on ~${sanitizedBehavioralContext.gazeOffCenterRatio}% of samples (approximate indicator, non-conclusive).`
+              : undefined,
+          postureNote: sanitizedBehavioralContext.postureStabilityNote || undefined,
+          observations: aiObs.length > 0 ? aiObs : fallbackObs,
+          exercises:
+            aiEx.length > 0
+              ? aiEx
+              : [
+                  isFr
+                    ? 'Prenez 2 secondes de respiration silencieuse après chaque question avant de formuler votre première phrase.'
+                    : 'Take a silent 2-second breath after each question before opening your answer.',
+                  isFr
+                    ? 'Placez vos notes clés en 3 mots-clés près de la lentille caméra pour garder un regard naturel.'
+                    : 'Keep only 3 brief bullet keywords near the camera lens to maintain natural eye-line comfort.',
+                ],
+        };
+      } else {
+        reportPayload.behavioralInsights = null;
+      }
+
+      if (consentIntegrity && sanitizedBehavioralContext) {
+        const aiNotes = Array.isArray(reportPayload.vigilanceNotes)
+          ? reportPayload.vigilanceNotes.filter(Boolean)
+          : [];
+        const fallbackNotes: string[] = [];
+        if (
+          sanitizedBehavioralContext.tabSwitchCount === 0 &&
+          sanitizedBehavioralContext.windowBlurCount === 0 &&
+          sanitizedBehavioralContext.pasteEventCount === 0
+        ) {
+          fallbackNotes.push(
+            isFr
+              ? 'Aucun changement d’onglet, perte de focus ni copier-coller détecté dans la fenêtre d’entretien.'
+              : 'No tab switches, window focus losses, or paste events were observed in the interview window.'
+          );
+        } else {
+          if (sanitizedBehavioralContext.tabSwitchCount > 0) {
+            fallbackNotes.push(
+              isFr
+                ? `${sanitizedBehavioralContext.tabSwitchCount} changement(s) de visibilité d’onglet observé(s) pendant la session (indicateur de vigilance, non conclusif).`
+                : `${sanitizedBehavioralContext.tabSwitchCount} tab visibility change(s) observed during the session (vigilance indicator, non-conclusive).`
+            );
+          }
+          if (sanitizedBehavioralContext.windowBlurCount > 0) {
+            fallbackNotes.push(
+              isFr
+                ? `${sanitizedBehavioralContext.windowBlurCount} perte(s) de focus de la fenêtre d’entretien observée(s).`
+                : `${sanitizedBehavioralContext.windowBlurCount} interview window focus loss event(s) observed.`
+            );
+          }
+          if (sanitizedBehavioralContext.pasteEventCount > 0) {
+            fallbackNotes.push(
+              isFr
+                ? `${sanitizedBehavioralContext.pasteEventCount} événement(s) de copier-coller détecté(s) dans la zone de saisie.`
+                : `${sanitizedBehavioralContext.pasteEventCount} copy-paste event(s) detected in the response input.`
+            );
+          }
+        }
+        reportPayload.vigilanceIndicators = {
+          consentGranted: true,
+          disclaimer: vigilanceDisclaimer,
+          tabSwitchCount: sanitizedBehavioralContext.tabSwitchCount,
+          windowBlurCount: sanitizedBehavioralContext.windowBlurCount,
+          pasteEventCount: sanitizedBehavioralContext.pasteEventCount,
+          notes: aiNotes.length > 0 ? aiNotes : fallbackNotes,
+        };
+      } else {
+        reportPayload.vigilanceIndicators = null;
       }
 
       const saved = saveInterviewSession({

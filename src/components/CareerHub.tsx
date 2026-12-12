@@ -57,8 +57,10 @@ import {
 import { L, t } from '../i18n';
 import {
   BillingEntitlements,
+  InterviewBehavioralPayload,
   InterviewSessionRecord,
   confirmPortalApplicationSubmission,
+  deleteInterviewSession,
   fetchApplicationSubmissions,
   fetchCrmEmailSyncHistory,
   fetchInterviewHistory,
@@ -779,7 +781,10 @@ export function CareerHub({
     }
   };
 
-  const handleGenerateFinalReport = async (customTranscript?: InterviewSimMessage[]) => {
+  const handleGenerateFinalReport = async (
+    customTranscript?: InterviewSimMessage[],
+    behavioralMetrics?: InterviewBehavioralPayload | null
+  ) => {
     if (!signedIn) {
       onRequireSignIn?.();
       return;
@@ -803,6 +808,7 @@ export function CareerHub({
         details: effectiveInterviewDetails,
         profile,
         transcript: sourceTranscript,
+        behavioralMetrics: behavioralMetrics ?? null,
         lang,
       });
       setFinalSessionReport(res.session);
@@ -823,6 +829,24 @@ export function CareerHub({
       );
     } finally {
       setReportGenerating(false);
+    }
+  };
+
+  const handleDeleteInterviewSession = async (sessionId: string) => {
+    try {
+      await deleteInterviewSession(sessionId);
+      setInterviewHistory((prev) => prev.filter((item) => item.id !== sessionId));
+      if (finalSessionReport?.id === sessionId) {
+        setFinalSessionReport(null);
+      }
+    } catch (err) {
+      setIntError(
+        err instanceof Error
+          ? err.message
+          : lang === 'fr'
+            ? 'Impossible de supprimer cette session d’entretien.'
+            : 'Unable to delete this interview session.'
+      );
     }
   };
 
@@ -2578,7 +2602,9 @@ export function CareerHub({
               role={intRole}
               company={intCompany}
               details={effectiveInterviewDetails}
-              onGenerateReport={(voiceTranscript) => handleGenerateFinalReport(voiceTranscript)}
+              onGenerateReport={(voiceTranscript, behavioralMetrics) =>
+                handleGenerateFinalReport(voiceTranscript, behavioralMetrics)
+              }
               reportGenerating={reportGenerating}
             />
           )}
@@ -2742,29 +2768,41 @@ export function CareerHub({
                     {finalSessionReport.report.executiveSummary}
                   </p>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-                  <div className="px-3.5 py-2.5 rounded-lg bg-jf-ice border border-jf-border">
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-center w-full lg:w-auto">
+                  <div className="px-3 py-2.5 rounded-lg bg-jf-ice border border-jf-border">
                     <div className="text-[11px] text-slate-500">{lang === 'fr' ? 'Score global' : 'Overall'}</div>
-                    <div className="text-xl font-bold font-mono tabular-nums text-jf-blue">
+                    <div className="text-lg font-bold font-mono tabular-nums text-jf-blue">
                       {finalSessionReport.overallScore}/100
                     </div>
                   </div>
-                  <div className="px-3.5 py-2.5 rounded-lg bg-jf-ice border border-jf-border">
-                    <div className="text-[11px] text-slate-500">{lang === 'fr' ? 'Clarté' : 'Clarity'}</div>
-                    <div className="text-xl font-bold font-mono tabular-nums text-jf-navy">
-                      {finalSessionReport.clarityScore}%
+                  <div className="px-3 py-2.5 rounded-lg bg-jf-ice border border-jf-border">
+                    <div className="text-[11px] text-slate-500">{lang === 'fr' ? 'Qualité' : 'Quality'}</div>
+                    <div className="text-lg font-bold font-mono tabular-nums text-jf-navy">
+                      {finalSessionReport.report.answerQualityScore ?? finalSessionReport.overallScore}%
                     </div>
                   </div>
-                  <div className="px-3.5 py-2.5 rounded-lg bg-jf-ice border border-jf-border">
-                    <div className="text-[11px] text-slate-500">STAR</div>
-                    <div className="text-xl font-bold font-mono tabular-nums text-jf-navy">
+                  <div className="px-3 py-2.5 rounded-lg bg-jf-ice border border-jf-border">
+                    <div className="text-[11px] text-slate-500">{lang === 'fr' ? 'Pertinence' : 'Relevance'}</div>
+                    <div className="text-lg font-bold font-mono tabular-nums text-jf-navy">
+                      {finalSessionReport.relevanceScore}%
+                    </div>
+                  </div>
+                  <div className="px-3 py-2.5 rounded-lg bg-jf-ice border border-jf-border">
+                    <div className="text-[11px] text-slate-500">{lang === 'fr' ? 'Oral' : 'Oral'}</div>
+                    <div className="text-lg font-bold font-mono tabular-nums text-jf-navy">
+                      {finalSessionReport.report.oralCommunicationScore ?? finalSessionReport.clarityScore}%
+                    </div>
+                  </div>
+                  <div className="px-3 py-2.5 rounded-lg bg-jf-ice border border-jf-border">
+                    <div className="text-[11px] text-slate-500">{lang === 'fr' ? 'Clarté / STAR' : 'Clarity / STAR'}</div>
+                    <div className="text-lg font-bold font-mono tabular-nums text-jf-navy">
                       {finalSessionReport.starScore}%
                     </div>
                   </div>
-                  <div className="px-3.5 py-2.5 rounded-lg bg-jf-ice border border-jf-border">
-                    <div className="text-[11px] text-slate-500">{lang === 'fr' ? 'Pertinence' : 'Relevance'}</div>
-                    <div className="text-xl font-bold font-mono tabular-nums text-jf-navy">
-                      {finalSessionReport.relevanceScore}%
+                  <div className="px-3 py-2.5 rounded-lg bg-jf-ice border border-jf-border">
+                    <div className="text-[11px] text-slate-500">{lang === 'fr' ? 'Fluidité' : 'Fluency'}</div>
+                    <div className="text-lg font-bold font-mono tabular-nums text-jf-navy">
+                      {finalSessionReport.report.hesitationManagementScore ?? finalSessionReport.clarityScore}%
                     </div>
                   </div>
                 </div>
@@ -2783,7 +2821,7 @@ export function CareerHub({
                 </div>
                 <div className="p-4 rounded-xl bg-amber-50/60 border border-amber-200/80 space-y-2">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-amber-900">
-                    {lang === 'fr' ? 'Points faibles à corriger' : 'Areas to Improve'}
+                    {lang === 'fr' ? 'Points à améliorer' : 'Areas to Improve'}
                   </h3>
                   <ul className="space-y-1.5 text-slate-800 text-xs leading-relaxed">
                     {finalSessionReport.report.weaknesses.map((w, i) => (
@@ -2797,8 +2835,8 @@ export function CareerHub({
                 <div className="space-y-3">
                   <h3 className="text-xs font-bold uppercase tracking-wider text-jf-navy">
                     {lang === 'fr'
-                      ? 'Réponses à améliorer & reformulations proposées'
-                      : 'Answers to Refine & Stronger Phrasing'}
+                      ? 'Exemples de réponses améliorées'
+                      : 'Improved Sample Answers'}
                   </h3>
                   <div className="space-y-3">
                     {finalSessionReport.report.answersToImprove.map((item, idx) => (
@@ -2809,13 +2847,13 @@ export function CareerHub({
                         <div className="font-semibold text-jf-navy">{item.question}</div>
                         <p className="text-slate-600">
                           <strong className="text-slate-800">
-                            {lang === 'fr' ? 'Diagnostic : ' : 'Issue: '}
+                            {lang === 'fr' ? 'Axe identifié : ' : 'Issue: '}
                           </strong>
                           {item.issue}
                         </p>
                         <p className="text-jf-navy bg-white border border-jf-border rounded-lg p-3 leading-relaxed">
                           <strong className="text-jf-blue block mb-1">
-                            {lang === 'fr' ? 'Reformulation recommandée :' : 'Recommended Phrasing:'}
+                            {lang === 'fr' ? 'Exemple de réponse améliorée :' : 'Improved Answer Example:'}
                           </strong>
                           {item.betterPhrasing}
                         </p>
@@ -2825,10 +2863,192 @@ export function CareerHub({
                 </div>
               )}
 
+              {/* Recommended Practice Exercises */}
+              {finalSessionReport.report.practiceExercises &&
+                finalSessionReport.report.practiceExercises.length > 0 && (
+                  <div className="space-y-3 pt-4 border-t border-jf-border">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-jf-navy">
+                      {lang === 'fr'
+                        ? 'Exercices recommandés pour progresser'
+                        : 'Recommended Practice Exercises'}
+                    </h3>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                      {finalSessionReport.report.practiceExercises.map((ex, idx) => (
+                        <div
+                          key={idx}
+                          className="p-3.5 rounded-xl bg-jf-ice/70 border border-jf-border space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-jf-navy">{ex.title}</span>
+                            <span className="font-mono tabular-nums text-[11px] text-jf-blue shrink-0">
+                              {ex.duration}
+                            </span>
+                          </div>
+                          <p className="text-slate-700 leading-relaxed">{ex.instructions}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+              {/* Optional Consented Behavioral Indicators Section (Strict Non-Diagnostic Framing) */}
+              {finalSessionReport.report.behavioralInsights?.consentGranted && (
+                <div className="p-4 sm:p-5 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="font-bold uppercase tracking-wider text-jf-navy flex items-center gap-1.5">
+                      <Info className="w-4 h-4 text-jf-blue" />
+                      <span>
+                        {lang === 'fr'
+                          ? 'Indices comportementaux observés (section facultative)'
+                          : 'Observed Behavioral Indicators (Optional Section)'}
+                      </span>
+                    </h3>
+                  </div>
+
+                  <p className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-950 leading-relaxed">
+                    {finalSessionReport.report.behavioralInsights.disclaimer}
+                  </p>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 font-mono tabular-nums">
+                    <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+                      <div className="text-[11px] font-sans text-slate-500">
+                        {lang === 'fr' ? 'Débit estimé' : 'Est. Pace'}
+                      </div>
+                      <div className="text-sm font-bold text-jf-navy">
+                        {finalSessionReport.report.behavioralInsights.wordsPerMinute}{' '}
+                        {lang === 'fr' ? 'mots/min' : 'wpm'}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+                      <div className="text-[11px] font-sans text-slate-500">
+                        {lang === 'fr' ? 'Hésitations' : 'Fillers'}
+                      </div>
+                      <div className="text-sm font-bold text-jf-navy">
+                        {finalSessionReport.report.behavioralInsights.hesitationCount}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+                      <div className="text-[11px] font-sans text-slate-500">
+                        {lang === 'fr' ? 'Pauses longues' : 'Long Pauses'}
+                      </div>
+                      <div className="text-sm font-bold text-jf-navy">
+                        {finalSessionReport.report.behavioralInsights.longPauseCount}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+                      <div className="text-[11px] font-sans text-slate-500">
+                        {lang === 'fr' ? 'Stabilité vocale' : 'Vocal Stability'}
+                      </div>
+                      <div className="text-sm font-bold font-sans text-jf-navy">
+                        {finalSessionReport.report.behavioralInsights.vocalEnergyStability === 'stable'
+                          ? lang === 'fr'
+                            ? 'Plutôt stable'
+                            : 'Mostly steady'
+                          : finalSessionReport.report.behavioralInsights.vocalEnergyStability === 'variable'
+                            ? lang === 'fr'
+                              ? 'Variations notables'
+                              : 'Notable variations'
+                            : lang === 'fr'
+                              ? 'Données limitées'
+                              : 'Limited data'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {finalSessionReport.report.behavioralInsights.gazeNote && (
+                    <p className="text-slate-700">
+                      <strong className="text-jf-navy">
+                        {lang === 'fr' ? 'Repère cadrage / regard : ' : 'Framing / gaze cue: '}
+                      </strong>
+                      {finalSessionReport.report.behavioralInsights.gazeNote}
+                    </p>
+                  )}
+                  {finalSessionReport.report.behavioralInsights.postureNote && (
+                    <p className="text-slate-700">
+                      <strong className="text-jf-navy">
+                        {lang === 'fr' ? 'Repère posture : ' : 'Posture cue: '}
+                      </strong>
+                      {finalSessionReport.report.behavioralInsights.postureNote}
+                    </p>
+                  )}
+
+                  {finalSessionReport.report.behavioralInsights.observations.length > 0 && (
+                    <ul className="space-y-1 text-slate-700 leading-relaxed">
+                      {finalSessionReport.report.behavioralInsights.observations.map((obs, idx) => (
+                        <li key={idx}>• {obs}</li>
+                      ))}
+                    </ul>
+                  )}
+
+                  {finalSessionReport.report.behavioralInsights.exercises.length > 0 && (
+                    <div className="pt-2 border-t border-slate-200 space-y-1">
+                      <div className="font-semibold text-jf-navy">
+                        {lang === 'fr' ? 'Conseils d’aisance orale :' : 'Delivery comfort drills:'}
+                      </div>
+                      <ul className="space-y-1 text-slate-700 leading-relaxed">
+                        {finalSessionReport.report.behavioralInsights.exercises.map((ex, idx) => (
+                          <li key={idx}>• {ex}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Optional Consented Vigilance Indicators Section (Strictly Non-Accusatory) */}
+              {finalSessionReport.report.vigilanceIndicators?.consentGranted && (
+                <div className="p-4 sm:p-5 rounded-xl bg-slate-50 border border-slate-200 space-y-3 text-xs">
+                  <h3 className="font-bold uppercase tracking-wider text-jf-navy flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-jf-blue" />
+                    <span>
+                      {lang === 'fr'
+                        ? 'Indicateurs de vigilance de session (non accusatoires)'
+                        : 'Session Vigilance Indicators (Non-Accusatory)'}
+                    </span>
+                  </h3>
+                  <p className="p-3 rounded-lg bg-slate-100 border border-slate-200 text-slate-700 leading-relaxed">
+                    {finalSessionReport.report.vigilanceIndicators.disclaimer}
+                  </p>
+                  <div className="grid grid-cols-3 gap-2.5 font-mono tabular-nums">
+                    <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+                      <div className="text-[11px] font-sans text-slate-500">
+                        {lang === 'fr' ? 'Changements d’onglet' : 'Tab Switches'}
+                      </div>
+                      <div className="text-sm font-bold text-jf-navy">
+                        {finalSessionReport.report.vigilanceIndicators.tabSwitchCount}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+                      <div className="text-[11px] font-sans text-slate-500">
+                        {lang === 'fr' ? 'Pertes de focus' : 'Focus Losses'}
+                      </div>
+                      <div className="text-sm font-bold text-jf-navy">
+                        {finalSessionReport.report.vigilanceIndicators.windowBlurCount}
+                      </div>
+                    </div>
+                    <div className="p-2.5 rounded-lg bg-white border border-slate-200">
+                      <div className="text-[11px] font-sans text-slate-500">
+                        {lang === 'fr' ? 'Copier-coller' : 'Paste Events'}
+                      </div>
+                      <div className="text-sm font-bold text-jf-navy">
+                        {finalSessionReport.report.vigilanceIndicators.pasteEventCount}
+                      </div>
+                    </div>
+                  </div>
+                  {finalSessionReport.report.vigilanceIndicators.notes.length > 0 && (
+                    <ul className="space-y-1 text-slate-700 leading-relaxed">
+                      {finalSessionReport.report.vigilanceIndicators.notes.map((n, idx) => (
+                        <li key={idx}>• {n}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-4 border-t border-jf-border text-xs">
                 <div className="space-y-2">
                   <h3 className="font-bold uppercase tracking-wider text-jf-navy">
-                    {lang === 'fr' ? 'Recommandations concrètes' : 'Actionable Recommendations'}
+                    {lang === 'fr' ? 'Recommandations personnalisées' : 'Personalized Recommendations'}
                   </h3>
                   <ul className="space-y-1.5 text-slate-700 leading-relaxed">
                     {finalSessionReport.report.recommendations.map((rec, i) => (
@@ -2855,20 +3075,20 @@ export function CareerHub({
             </section>
           )}
 
-          {/* REAL PERSISTED INTERVIEW PROGRESS HISTORY */}
+          {/* REAL PERSISTED INTERVIEW PROGRESS HISTORY ("Mes entretiens") */}
           {signedIn && (
             <section className="bg-white border border-jf-border rounded-xl p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h3 className="font-display text-base font-bold text-jf-navy">
                     {lang === 'fr'
-                      ? 'Historique & progression des entraînements'
-                      : 'Interview Training Progress History'}
+                      ? 'Mes entretiens — Historique & progression'
+                      : 'My Interviews — Training Progress History'}
                   </h3>
                   <p className="text-xs text-slate-500">
                     {lang === 'fr'
-                      ? 'Vos bilans réels enregistrés pour suivre l’évolution de vos scores.'
-                      : 'Your saved evaluation scorecards to track improvement across mock sessions.'}
+                      ? 'Vos rapports réels sauvegardés pour suivre votre progression. Vous pouvez consulter ou supprimer chaque session à tout moment.'
+                      : 'Your saved evaluation reports to track improvement over time. View or delete any session at any time.'}
                   </p>
                 </div>
                 {interviewHistory.length >= 2 && (
@@ -2896,7 +3116,7 @@ export function CareerHub({
                 </p>
               ) : (
                 <div className="divide-y divide-jf-border">
-                  {interviewHistory.slice(0, 10).map((sess) => (
+                  {interviewHistory.slice(0, 15).map((sess) => (
                     <div
                       key={sess.id}
                       className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs"
@@ -2911,7 +3131,7 @@ export function CareerHub({
                           {lang === 'fr' ? 'réponse(s)' : 'answer(s)'} · STAR {sess.starScore}%
                         </div>
                       </div>
-                      <div className="flex items-center gap-3 shrink-0">
+                      <div className="flex items-center gap-2.5 shrink-0">
                         <span className="font-mono font-bold tabular-nums text-sm text-jf-blue">
                           {sess.overallScore}/100
                         </span>
@@ -2920,7 +3140,15 @@ export function CareerHub({
                           onClick={() => setFinalSessionReport(sess)}
                           className="px-3 py-1.5 rounded-lg bg-jf-ice border border-jf-border text-jf-navy font-medium hover:bg-jf-soft cursor-pointer"
                         >
-                          {lang === 'fr' ? 'Voir le bilan' : 'View Scorecard'}
+                          {lang === 'fr' ? 'Voir le rapport' : 'View Report'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteInterviewSession(sess.id)}
+                          title={lang === 'fr' ? 'Supprimer cette session' : 'Delete this session'}
+                          className="p-1.5 rounded-lg border border-jf-border text-slate-500 hover:text-rose-600 hover:border-rose-200 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>

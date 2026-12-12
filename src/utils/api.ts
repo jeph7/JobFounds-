@@ -1710,17 +1710,53 @@ export interface InterviewAnswerImprovement {
   betterPhrasing: string;
 }
 
+export interface InterviewPracticeExercise {
+  title: string;
+  duration: string;
+  instructions: string;
+}
+
+export interface InterviewBehavioralInsights {
+  consentGranted: boolean;
+  disclaimer: string;
+  wordsPerMinute: number;
+  hesitationCount: number;
+  longPauseCount: number;
+  avgPauseSeconds: number;
+  vocalEnergyStability: string;
+  cameraObserved: boolean;
+  gazeNote?: string;
+  postureNote?: string;
+  observations: string[];
+  exercises: string[];
+}
+
+export interface InterviewVigilanceIndicators {
+  consentGranted: boolean;
+  disclaimer: string;
+  tabSwitchCount: number;
+  windowBlurCount: number;
+  pasteEventCount: number;
+  notes: string[];
+}
+
 export interface InterviewFinalReport {
   overallScore: number;
   clarityScore: number;
   starScore: number;
   relevanceScore: number;
+  answerQualityScore?: number;
+  oralCommunicationScore?: number;
+  hesitationManagementScore?: number;
   executiveSummary: string;
   strengths: string[];
   weaknesses: string[];
   answersToImprove: InterviewAnswerImprovement[];
   recommendations: string[];
   preparationPlan: Array<{ step: string; focus: string; action: string }>;
+  practiceExercises?: InterviewPracticeExercise[];
+  behavioralInsights?: InterviewBehavioralInsights | null;
+  vigilanceIndicators?: InterviewVigilanceIndicators | null;
 }
 
 export interface InterviewSessionRecord {
@@ -1738,11 +1774,47 @@ export interface InterviewSessionRecord {
   createdAt: string;
 }
 
+export interface InterviewBehavioralPayload {
+  consentBehavioral: boolean;
+  consentIntegrity: boolean;
+  cameraEnabled: boolean;
+  durationSeconds: number;
+  candidateWordCount: number;
+  wordsPerMinute: number;
+  hesitationCount: number;
+  longPauseCount: number;
+  avgPauseSeconds: number;
+  vocalEnergyStability: 'stable' | 'variable' | 'insufficient_data';
+  gazeOffCenterRatio: number | null;
+  postureStabilityNote: string | null;
+  tabSwitchCount: number;
+  windowBlurCount: number;
+  pasteEventCount: number;
+}
+
 export function fetchInterviewHistory() {
   return requestJson<{
     sessions: InterviewSessionRecord[];
     quotas?: UserQuotaSnapshot;
   }>('GET', '/api/interview/history');
+}
+
+export function deleteInterviewSession(sessionId: string) {
+  return requestJson<{ deleted: boolean; id: string }>(
+    'DELETE',
+    `/api/interview/history/${encodeURIComponent(sessionId)}`
+  );
+}
+
+export function speakInterviewText(payload: {
+  text: string;
+  voiceName?: 'Zephyr' | 'Kore' | 'Puck' | 'Charon' | 'Fenrir';
+}) {
+  return requestJson<{
+    audioBase64: string;
+    mimeType: string;
+    voiceName: string;
+  }>('POST', '/api/interview/speak', payload);
 }
 
 export function generateInterviewFinalReport(payload: {
@@ -1756,6 +1828,7 @@ export function generateInterviewFinalReport(payload: {
     category?: string;
     feedback?: any;
   }>;
+  behavioralMetrics?: InterviewBehavioralPayload | null;
   lang: Lang;
 }) {
   return requestJson<{
