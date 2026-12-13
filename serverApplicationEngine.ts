@@ -1411,6 +1411,7 @@ export interface CandidatePortalActionEmailParams {
   roleTitle: string;
   location?: string;
   providerLabel?: string;
+  blockReason?: 'captcha' | 'login_required' | 'external_portal_unsupported' | 'aggregator_blocked' | 'unreachable';
   officialUrl: string;
   coverLetter: string;
   formAnswers: Array<{ label: string; answer: string }>;
@@ -1450,7 +1451,34 @@ export async function sendCandidatePortalActionEmail(
   const safeCover = clampStr(params.coverLetter, 4500);
   const answers = (params.formAnswers || []).slice(0, 12);
 
-  const subject = `Action requise : finalisez votre candidature — ${safeRole} (${safeCompany})`;
+  const reason = params.blockReason || 'external_portal_unsupported';
+  const subject =
+    reason === 'captcha'
+      ? `Vérification CAPTCHA requise : finalisez votre candidature — ${safeRole} (${safeCompany})`
+      : reason === 'login_required'
+        ? `Compte employeur requis : finalisez votre candidature — ${safeRole} (${safeCompany})`
+        : `Portail externe : finalisez votre candidature — ${safeRole} (${safeCompany})`;
+
+  const reasonSentenceHtml =
+    reason === 'captcha'
+      ? `Ce portail (<strong>${escapePortalEmailHtml(safeProvider)}</strong>) protège son formulaire par une <strong>vérification anti-bot (CAPTCHA)</strong> qui nécessite une validation humaine.`
+      : reason === 'login_required'
+        ? `Ce portail (<strong>${escapePortalEmailHtml(safeProvider)}</strong>) demande de <strong>créer un compte candidat</strong> ou de vous connecter sur le site officiel de l’employeur.`
+        : `Ce portail (<strong>${escapePortalEmailHtml(safeProvider)}</strong>) utilise un <strong>formulaire web interactif</strong> sans canal de soumission directe automatique.`;
+
+  const reasonSentenceText =
+    reason === 'captcha'
+      ? `Ce portail (${safeProvider}) protège son formulaire par une vérification anti-bot (CAPTCHA) qui nécessite une validation humaine.`
+      : reason === 'login_required'
+        ? `Ce portail (${safeProvider}) demande de créer un compte candidat ou de vous connecter sur le site officiel de l'employeur.`
+        : `Ce portail (${safeProvider}) utilise un formulaire web interactif sans canal de soumission directe automatique.`;
+
+  const ctaLabel =
+    reason === 'login_required'
+      ? 'Ouvrir l’offre &amp; créer mon compte employeur →'
+      : reason === 'captcha'
+        ? 'Ouvrir l’offre &amp; valider le CAPTCHA →'
+        : 'Ouvrir directement l’offre pour postuler →';
 
   const infoLines: Array<{ label: string; value: string }> = [
     { label: 'Nom complet', value: safeName },
@@ -1479,7 +1507,7 @@ export async function sendCandidatePortalActionEmail(
   const ctaHtml = safeUrl
     ? `<div style="margin:22px 0;text-align:center;">
         <a href="${escapePortalEmailHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#1D4ED8;color:#FFFFFF;text-decoration:none;font-weight:700;font-size:14px;padding:13px 24px;border-radius:10px;">
-          Ouvrir directement l’offre &amp; créer mon compte employeur →
+          ${ctaLabel}
         </a>
         <div style="margin-top:8px;font-size:11px;color:#64748B;word-break:break-all;">
           Lien direct : <a href="${escapePortalEmailHtml(safeUrl)}" style="color:#1D4ED8;">${escapePortalEmailHtml(safeUrl)}</a>
@@ -1503,7 +1531,7 @@ export async function sendCandidatePortalActionEmail(
           <p style="margin:0 0 12px;">Bonjour <strong>${escapePortalEmailHtml(safeName)}</strong>,</p>
           <p style="margin:0 0 14px;">
             Votre campagne JOBFOUNDS a identifié cette offre pertinente chez <strong>${escapePortalEmailHtml(safeCompany)}</strong>.
-            Ce portail (<strong>${escapePortalEmailHtml(safeProvider)}</strong>) demande de <strong>créer un compte candidat</strong> ou de valider une vérification humaine sur le site officiel de l’employeur.
+            ${reasonSentenceHtml}
           </p>
           <p style="margin:0 0 16px;">
             Pour vous faire gagner du temps, nous avons joint votre <strong>CV PDF adapté en pièce jointe</strong> et préparé ci-dessous vos informations ainsi que votre lettre prête à coller :
@@ -1541,7 +1569,7 @@ export async function sendCandidatePortalActionEmail(
     `Bonjour ${safeName},`,
     '',
     `Offre identifiée par votre campagne JOBFOUNDS : ${safeRole} chez ${safeCompany}.`,
-    `Ce portail (${safeProvider}) demande de créer un compte candidat ou de valider le formulaire sur le site officiel de l'employeur.`,
+    reasonSentenceText,
     '',
     safeUrl ? `Lien direct de l'offre : ${safeUrl}` : '',
     params.cvAttachment?.filename ? `CV PDF joint à cet e-mail : ${params.cvAttachment.filename}` : '',

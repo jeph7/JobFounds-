@@ -266,6 +266,15 @@ export function CampaignHub({
       onRequireSignIn();
       return;
     }
+    if (!canViewCampaignOpps) {
+      setErrorBanner(
+        isFr
+          ? 'Votre compte est sur le Plan Gratuit. Passez au Plan Professionnel (15,00 $/mois) ou Plan Premium (29,99 $/mois) pour créer et lancer une campagne Job-Boost.'
+          : 'Your account is on the Free Plan. Upgrade to Professional ($15/mo) or Premium ($29.99/mo) to create and launch Job-Boost campaigns.'
+      );
+      onUpgradePlan();
+      return;
+    }
     if (!hasRegisteredCv) {
       onOpenCvImport?.();
       return;
@@ -275,6 +284,10 @@ export function CampaignHub({
   };
 
   const handleOpenEditForm = (campaign: CampaignRecord) => {
+    if (!canViewCampaignOpps) {
+      onUpgradePlan();
+      return;
+    }
     if (!hasRegisteredCv) {
       onOpenCvImport?.();
       return;
@@ -284,6 +297,15 @@ export function CampaignHub({
   };
 
   const handleRunCampaign = async (campaignId: string) => {
+    if (!canViewCampaignOpps) {
+      setErrorBanner(
+        isFr
+          ? 'Votre compte est sur le Plan Gratuit. Passez au Plan Professionnel ou Plan Premium pour lancer une campagne Job-Boost.'
+          : 'Your account is on the Free Plan. Upgrade to Professional or Premium to launch a Job-Boost campaign.'
+      );
+      onUpgradePlan();
+      return;
+    }
     if (!hasRegisteredCv) {
       setErrorBanner(
         isFr
@@ -629,30 +651,100 @@ export function CampaignHub({
     );
   }
 
+  const activePlanLabel =
+    effectiveEntitlements?.effectivePlanId === 'candidate_premium'
+      ? isFr
+        ? 'Plan Premium'
+        : 'Premium Plan'
+      : effectiveEntitlements?.effectivePlanId === 'candidate_starter'
+        ? isFr
+          ? 'Plan Professionnel'
+          : 'Professional Plan'
+        : isFr
+          ? 'Plan Gratuit'
+          : 'Free Plan';
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <p className="text-[11px] font-bold tracking-[0.14em] text-jf-blue uppercase">
-            JOB-BOOST
-          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-[11px] font-bold tracking-[0.14em] text-jf-blue uppercase">
+              JOB-BOOST
+            </p>
+            <button
+              type="button"
+              onClick={onUpgradePlan}
+              className={`px-2.5 py-0.5 rounded-md text-[11px] font-semibold border cursor-pointer whitespace-nowrap ${
+                effectiveEntitlements?.effectivePlanId === 'candidate_premium'
+                  ? 'bg-jf-navy text-white border-jf-navy'
+                  : effectiveEntitlements?.effectivePlanId === 'candidate_starter'
+                    ? 'bg-jf-soft text-jf-blue border-jf-sky'
+                    : 'bg-white text-slate-700 border-jf-border hover:border-jf-blue'
+              }`}
+            >
+              {activePlanLabel}
+              {effectiveEntitlements?.isAdmin ? ' · Admin' : ''}
+            </button>
+          </div>
           <h1 className="font-display text-2xl sm:text-[32px] font-bold text-jf-navy tracking-tight mt-0.5">
             {isFr ? 'Mes campagnes Job-Boost' : 'My Job-Boost Campaigns'}
           </h1>
         </div>
 
-        <button
-          type="button"
-          onClick={handleOpenCreateForm}
-          className="px-5 py-3 text-sm font-semibold text-white gop-grad-btn rounded-2xl inline-flex items-center justify-center gap-2.5 cursor-pointer self-start sm:self-auto whitespace-nowrap"
-        >
-          <span className="w-5 h-5 rounded-full bg-white/20 text-white inline-flex items-center justify-center shrink-0">
-            <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
-          </span>
-          <span>{isFr ? 'Créer une campagne' : 'Create campaign'}</span>
-        </button>
+        {canViewCampaignOpps ? (
+          <button
+            type="button"
+            onClick={handleOpenCreateForm}
+            className="px-5 py-3 text-sm font-semibold text-white gop-grad-btn rounded-2xl inline-flex items-center justify-center gap-2.5 cursor-pointer self-start sm:self-auto whitespace-nowrap"
+          >
+            <span className="w-5 h-5 rounded-full bg-white/20 text-white inline-flex items-center justify-center shrink-0">
+              <Plus className="w-3.5 h-3.5 stroke-[2.75]" />
+            </span>
+            <span>{isFr ? 'Créer une campagne' : 'Create campaign'}</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onUpgradePlan}
+            className="px-5 py-3 text-sm font-semibold text-white gop-grad-btn rounded-2xl inline-flex items-center justify-center gap-2 cursor-pointer self-start sm:self-auto whitespace-nowrap"
+          >
+            <Lock className="w-4 h-4 shrink-0" />
+            <span>{isFr ? 'Débloquer Job-Boost (Pro / Premium)' : 'Unlock Job-Boost (Pro / Premium)'}</span>
+          </button>
+        )}
       </div>
+
+      {/* Explicit Free Plan Restriction Banner */}
+      {!canViewCampaignOpps && (
+        <div className="p-5 rounded-2xl bg-white border border-jf-border shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-jf-soft border border-jf-sky flex items-center justify-center shrink-0 text-jf-blue">
+              <Lock className="w-5 h-5" />
+            </div>
+            <div className="space-y-1">
+              <p className="text-sm font-bold text-jf-navy">
+                {isFr
+                  ? 'Votre compte est actuellement sur le Plan Gratuit'
+                  : 'Your account is currently on the Free Plan'}
+              </p>
+              <p className="text-xs text-slate-600 leading-relaxed max-w-2xl">
+                {isFr
+                  ? 'Le Plan Gratuit inclut 5 candidatures manuelles/mois dans le Job Board, 3 générations CV et 3 simulations d’entretien. Les campagnes Job-Boost sont activées dès le Plan Professionnel (15,00 $/mois · jusqu’à 3 campagnes) et l’envoi encadré automatique sur le Plan Premium (29,99 $/mois · jusqu’à 10 campagnes).'
+                  : 'The Free Plan includes 5 manual Job Board applications/month, 3 CV generations, and 3 interview simulations. Job-Boost campaigns unlock on the Professional Plan ($15/mo · up to 3 campaigns) and controlled auto-apply unlocks on the Premium Plan ($29.99/mo · up to 10 campaigns).'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onUpgradePlan}
+            className="px-4 py-2.5 text-xs font-semibold text-white bg-jf-navy hover:bg-jf-dark rounded-xl cursor-pointer whitespace-nowrap shrink-0 self-start md:self-center"
+          >
+            {isFr ? 'Voir les forfaits' : 'View plans'}
+          </button>
+        </div>
+      )}
 
       {errorBanner && (
         <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between gap-3">

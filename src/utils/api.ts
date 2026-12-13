@@ -1581,6 +1581,8 @@ export interface UserQuotaSnapshot {
 export interface BillingEntitlements {
   effectivePlanId: BillingPlanId;
   subscriptionStatus: 'free' | 'active' | 'trialing' | 'past_due' | 'canceled' | 'incomplete';
+  billingSource?: BillingSourceType;
+  isComplimentary?: boolean;
   isAdmin: boolean;
   isStripeProductionActive: boolean;
   isStarterOrAbove: boolean;
@@ -1786,10 +1788,15 @@ export interface InterviewBehavioralPayload {
   avgPauseSeconds: number;
   vocalEnergyStability: 'stable' | 'variable' | 'insufficient_data';
   gazeOffCenterRatio: number | null;
+  faceDetectedRatio?: number | null;
+  lookAwayBurstCount?: number;
   postureStabilityNote: string | null;
   tabSwitchCount: number;
   windowBlurCount: number;
   pasteEventCount: number;
+  copyEventCount?: number;
+  windowResizeCount?: number;
+  visionEngine?: 'face_detector' | 'local_cv_skin_box' | 'none';
 }
 
 export function fetchInterviewHistory() {
@@ -1834,6 +1841,7 @@ export function generateInterviewFinalReport(payload: {
   return requestJson<{
     session: InterviewSessionRecord;
     quotas?: UserQuotaSnapshot;
+    savedToHistory?: boolean;
   }>('POST', '/api/interview/report', payload);
 }
 

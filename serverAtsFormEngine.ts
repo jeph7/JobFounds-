@@ -49,9 +49,35 @@ export interface AnsweredFormQuestion {
   source: 'profile_cv' | 'ai_grounded' | 'user_edited';
 }
 
+export type FormBlockReason =
+  | 'none'
+  | 'captcha'
+  | 'login_required'
+  | 'external_portal_unsupported'
+  | 'aggregator_blocked'
+  | 'unreachable';
+
+export interface GenericHtmlFormSpec {
+  actionUrl: string;
+  method: 'POST';
+  enctype: 'multipart/form-data' | 'application/x-www-form-urlencoded';
+  hiddenFields: Array<{ name: string; value: string }>;
+  emailFieldName: string;
+  nameFieldName?: string;
+  firstNameFieldName?: string;
+  lastNameFieldName?: string;
+  phoneFieldName?: string;
+  linkedinFieldName?: string;
+  coverFieldName?: string;
+  fileFieldName?: string;
+  consentFieldName?: string;
+  cookies?: string;
+}
+
 export interface InspectedEmployerForm {
   officialUrl: string;
   applyUrl: string;
+  resolvedUrl?: string;
   provider: DetectedAtsFormProvider;
   providerLabel: string;
   boardToken: string;
@@ -60,6 +86,9 @@ export interface InspectedEmployerForm {
   directSubmitSupported: boolean;
   captchaDetected: boolean;
   loginRequired: boolean;
+  blockReason?: FormBlockReason;
+  discoveredHrEmail?: string;
+  htmlFormSpec?: GenericHtmlFormSpec;
   questions: EmployerFormQuestion[];
   screeningQuestionCount: number;
   summaryNote: string;
@@ -959,12 +988,360 @@ function parseHtmlFormQuestions(html: string): {
   };
 }
 
+const AGGREGATOR_LISTING_HOSTS = [
+  'adzuna.com',
+  'adzuna.fr',
+  'adzuna.co.uk',
+  'adzuna.ca',
+  'adzuna.de',
+  'adzuna.nl',
+  'adzuna.com.au',
+  'adzuna.co.za',
+  'adzuna.com.br',
+  'adzuna.in',
+  'adzuna.it',
+  'adzuna.es',
+  'adzuna.pl',
+  'adzuna.sg',
+  'jooble.org',
+  'remotive.com',
+  'arbeitnow.com',
+  'jobicy.com',
+  'workingnomads.com',
+  'remoteok.com',
+  'weworkremotely.com',
+  'themuse.com',
+  'himalayas.app',
+];
+
+function getUrlHostname(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+}
+
+export function isAggregatorListingUrl(rawUrl: string): boolean {
+  const host = getUrlHostname(rawUrl);
+  if (!host) return false;
+  return AGGREGATOR_LISTING_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
+}
+
+function resolveRelativeSafeUrl(href: string, baseUrl: string): string {
+  const raw = String(href || '').trim().replace(/&amp;/gi, '&');
+  if (!raw || /^(javascript:|mailto:|tel:|#)/i.test(raw)) return '';
+  try {
+    const resolved = new URL(raw, baseUrl).toString();
+    const clean = sanitizeHttpUrl(resolved);
+    return clean && isSafePublicHttpUrl(clean) ? clean : '';
+  } catch {
+    return '';
+  }
+}
+
+function extractOutboundApplyUrl(html: string, currentUrl: string): string {
+  const currentHost = getUrlHostname(currentUrl);
+  const onAggregator = isAggregatorListingUrl(currentUrl);
+
+  // 1. HTML <meta http-equiv="refresh" content="0;url=...">
+  const metaMatch = html.match(
+    /<meta[^>]*http-equiv=["']?refresh["']?[^>]*content=["'][^"']*url=([^"'\s>]+)/i
+  );
+  if (metaMatch?.[1]) {
+    const candidate = resolveRelativeSafeUrl(metaMatch[1], currentUrl);
+    if (candidate && candidate !== currentUrl) return candidate;
+  }
+
+  // 2. Direct embedded known ATS URLs anywhere in HTML
+  const embeddedMatch = html.match(
+    /https?:\/\/(?:boards\.greenhouse\.io|job-boards\.greenhouse\.io|jobs\.(?:eu\.)?lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|jobs\.smartrecruiters\.com|[a-z0-9-]+\.recruitee\.com|[a-z0-9-]+\.myworkdayjobs\.com)\/[a-zA-Z0-9._/?=&%-]+/i
+  );
+  if (embeddedMatch?.[0]) {
+    const candidate = resolveRelativeSafeUrl(embeddedMatch[0], currentUrl);
+    if (candidate && candidate !== currentUrl) {
+      const det = detectAtsJobUrl(candidate);
+      if (det.provider !== 'generic_html' && det.provider !== 'unknown' && det.jobId) {
+        return candidate;
+      }
+    }
+  }
+
+  // 3. Explicit outbound Apply / Postuler anchor links
+  const anchorMatches = html.matchAll(/<a\b([^>]*)>([\s\S]{0,300}?)<\/a>/gi);
+  let bestCandidate = '';
+  let bestScore = 0;
+
+  for (const m of anchorMatches) {
+    const attrs = m[1] || '';
+    const innerText = stripHtml(m[2] || '').toLowerCase();
+    const hrefMatch = attrs.match(/\bhref=["']([^"']+)["']/i);
+    if (!hrefMatch?.[1]) continue;
+    const candidate = resolveRelativeSafeUrl(hrefMatch[1], currentUrl);
+    if (!candidate || candidate === currentUrl) continue;
+
+    const candHost = getUrlHostname(candidate);
+    if (!candHost) continue;
+    if (/\b(facebook|twitter|x\.com|instagram|youtube|tiktok|pinterest|reddit|google\.com\/maps|apple\.com|play\.google)\b/i.test(candHost)) {
+      continue;
+    }
+
+    const attrLow = attrs.toLowerCase();
+    const isApplySignal =
+      /\b(apply|postuler|candidater|candidature|je postule|apply now|apply for this|apply on company|voir l.?offre|site de l.?employeur)\b/i.test(
+        `${innerText} ${attrLow} ${candidate}`
+      );
+    if (!isApplySignal) continue;
+
+    let score = 10;
+    if (candHost !== currentHost && !isAggregatorListingUrl(candidate)) score += 40;
+    if (detectAtsJobUrl(candidate).provider !== 'generic_html') score += 35;
+    if (/apply|postuler|candidat/i.test(innerText)) score += 20;
+    if (!onAggregator && candHost === currentHost && /\/(apply|application|postuler|candidature)\b/i.test(candidate)) {
+      score += 25;
+    }
+
+    if (score > bestScore && (onAggregator ? candHost !== currentHost || /\/land\/|\/redirect/i.test(candidate) : score >= 35)) {
+      bestScore = score;
+      bestCandidate = candidate;
+    }
+  }
+  if (bestCandidate) return bestCandidate;
+
+  // 4. Aggregator JS redirect hints (window.location / redirect_url)
+  if (onAggregator) {
+    const jsMatch = html.match(
+      /(?:window\.location(?:\.href)?\s*=\s*|location\.replace\(\s*|["']redirect_url["']\s*:\s*)["'](https?:\/\/[^"'\s<>]+)["']/i
+    );
+    if (jsMatch?.[1]) {
+      const candidate = resolveRelativeSafeUrl(jsMatch[1].replace(/\\\//g, '/'), currentUrl);
+      if (candidate && candidate !== currentUrl && getUrlHostname(candidate) !== currentHost) {
+        return candidate;
+      }
+    }
+  }
+
+  return '';
+}
+
+const DEDICATED_HR_EMAIL_PREFIXES = [
+  'careers',
+  'career',
+  'jobs',
+  'job',
+  'recrutement',
+  'recruitment',
+  'recruiting',
+  'talent',
+  'hiring',
+  'apply',
+  'candidature',
+  'candidatures',
+  'rh',
+  'hr',
+  'people',
+  'join',
+];
+
+const IGNORED_EMAIL_DOMAINS_OR_PREFIXES = [
+  'noreply',
+  'no-reply',
+  'donotreply',
+  'support',
+  'help',
+  'privacy',
+  'gdpr',
+  'rgpd',
+  'dpo',
+  'legal',
+  'abuse',
+  'security',
+  'billing',
+  'sales',
+  'press',
+  'media',
+  'webmaster',
+  'postmaster',
+  'example',
+  'sentry',
+  'info',
+  'contact',
+  'hello',
+  'bonjour',
+  'accueil',
+];
+
+function extractPublishedApplyEmailFromHtml(html: string, preferredHost: string): string {
+  if (!html) return '';
+  const pref = preferredHost.toLowerCase().replace(/^www\./, '');
+  const candidates: Array<{ email: string; rank: number }> = [];
+  const seen = new Set<string>();
+
+  const consider = (rawEmail: string, bonus: number) => {
+    const email = String(rawEmail || '').trim().toLowerCase().replace(/^mailto:/, '').split('?')[0];
+    if (!email || seen.has(email)) return;
+    if (!/^[a-z0-9._%+-]{2,64}@[a-z0-9.-]{2,120}\.[a-z]{2,14}$/.test(email)) return;
+    seen.add(email);
+    const [local, dom] = email.split('@');
+    if (!local || !dom) return;
+    if (/\.(png|jpg|jpeg|gif|svg|webp|css|js)$/i.test(dom)) return;
+    if (dom.includes('example.') || dom.includes('sentry.') || dom.includes('wixpress.')) return;
+    if (isAggregatorListingUrl(`https://${dom}`)) return;
+    if (IGNORED_EMAIL_DOMAINS_OR_PREFIXES.some((p) => local === p || local.startsWith(`${p}.`) || local.startsWith(`${p}-`))) {
+      return;
+    }
+    const prioIdx = DEDICATED_HR_EMAIL_PREFIXES.findIndex(
+      (kw) => local === kw || local.startsWith(`${kw}.`) || local.startsWith(`${kw}-`) || local.includes(kw)
+    );
+    if (prioIdx < 0) return;
+    let rank = 100 - prioIdx * 3 + bonus;
+    if (pref && (dom === pref || dom.endsWith(`.${pref}`))) rank += 35;
+    candidates.push({ email, rank });
+  };
+
+  // Explicit mailto links get highest priority
+  const mailtoMatches = html.matchAll(/href=["']mailto:([^"'\s?]+)/gi);
+  for (const m of mailtoMatches) consider(m[1], 25);
+
+  // Raw dedicated HR addresses on the employer page
+  const rawMatches = html.match(/[a-zA-Z0-9._%+-]{2,64}@[a-zA-Z0-9.-]{2,120}\.[a-zA-Z]{2,14}/g) || [];
+  for (const raw of rawMatches.slice(0, 40)) consider(raw, 0);
+
+  candidates.sort((a, b) => b.rank - a.rank);
+  return candidates[0]?.email || '';
+}
+
+function parseSubmittableHtmlApplicationForm(
+  html: string,
+  pageUrl: string,
+  cookies: string
+): GenericHtmlFormSpec | undefined {
+  const formBlocks = Array.from(html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi));
+  for (const block of formBlocks) {
+    const formAttrs = block[1] || '';
+    const formBody = block[2] || '';
+    const formAllLow = `${formAttrs} ${formBody}`.toLowerCase();
+
+    // Never auto-submit forms with CAPTCHA, password/login, search, or newsletter patterns
+    if (
+      /g-recaptcha|h-captcha|cf-turnstile|recaptcha|hcaptcha|turnstile|arkoselabs|funcaptcha/i.test(formAllLow)
+    ) {
+      continue;
+    }
+    if (
+      /type=["']password["']|\b(login|log-in|signin|sign-in|connexion|se connecter|newsletter|subscribe|unsubscribe|job-alert|job_alert|search-form|searchform)\b/i.test(
+        formAllLow
+      )
+    ) {
+      continue;
+    }
+
+    const methodMatch = formAttrs.match(/\bmethod=["']([^"']+)["']/i);
+    const enctypeMatch = formAttrs.match(/\benctype=["']([^"']+)["']/i);
+    const actionMatch = formAttrs.match(/\baction=["']([^"']*)["']/i);
+
+    const method = (methodMatch?.[1] || '').toUpperCase();
+    const isMultipart = /multipart\/form-data/i.test(enctypeMatch?.[1] || '');
+    if (method !== 'POST' && !isMultipart) continue;
+
+    const rawAction = actionMatch?.[1]?.trim() || pageUrl;
+    const actionUrl = resolveRelativeSafeUrl(rawAction, pageUrl);
+    if (!actionUrl || isAggregatorListingUrl(actionUrl)) continue;
+
+    const hiddenFields: Array<{ name: string; value: string }> = [];
+    let emailFieldName = '';
+    let nameFieldName = '';
+    let firstNameFieldName = '';
+    let lastNameFieldName = '';
+    let phoneFieldName = '';
+    let linkedinFieldName = '';
+    let coverFieldName = '';
+    let fileFieldName = '';
+    let consentFieldName = '';
+
+    const controlMatches = formBody.matchAll(/<(input|textarea|select)\b([^>]*)>/gi);
+    for (const cm of controlMatches) {
+      const tag = cm[1].toLowerCase();
+      const attrs = cm[2] || '';
+      const typeMatch = attrs.match(/\btype=["']([^"']+)["']/i);
+      const rawType = (typeMatch?.[1] || (tag === 'textarea' ? 'textarea' : 'text')).toLowerCase();
+      const nameMatch = attrs.match(/\bname=["']([^"']+)["']/i);
+      const fieldName = (nameMatch?.[1] || '').trim();
+      if (!fieldName) continue;
+
+      if (rawType === 'hidden') {
+        const valMatch = attrs.match(/\bvalue=["']([^"']*)["']/i);
+        hiddenFields.push({ name: fieldName, value: valMatch?.[1] ?? '' });
+        continue;
+      }
+      if (['submit', 'button', 'reset', 'image', 'search'].includes(rawType)) continue;
+
+      const idMatch = attrs.match(/\bid=["']([^"']+)["']/i);
+      const phMatch = attrs.match(/\bplaceholder=["']([^"']+)["']/i);
+      const ariaMatch = attrs.match(/\baria-label=["']([^"']+)["']/i);
+      const signal = stripAccents(`${fieldName} ${idMatch?.[1] || ''} ${phMatch?.[1] || ''} ${ariaMatch?.[1] || ''}`);
+
+      if (rawType === 'file') {
+        if (!fileFieldName) fileFieldName = fieldName;
+      } else if (rawType === 'email' || /\b(email|e-mail|courriel|mail)\b/.test(signal)) {
+        if (!emailFieldName) emailFieldName = fieldName;
+      } else if (/\b(first.?name|prenom|given.?name|fname)\b/.test(signal)) {
+        if (!firstNameFieldName) firstNameFieldName = fieldName;
+      } else if (/\b(last.?name|nom.?de.?famille|family.?name|surname|lname)\b/.test(signal)) {
+        if (!lastNameFieldName) lastNameFieldName = fieldName;
+      } else if (/\b(full.?name|your.?name|candidate.?name|name|nom)\b/.test(signal) && !/\b(company|file)\b/.test(signal)) {
+        if (!nameFieldName) nameFieldName = fieldName;
+      } else if (rawType === 'tel' || /\b(phone|tel|telephone|mobile|numero)\b/.test(signal)) {
+        if (!phoneFieldName) phoneFieldName = fieldName;
+      } else if (/\b(linkedin)\b/.test(signal)) {
+        if (!linkedinFieldName) linkedinFieldName = fieldName;
+      } else if (tag === 'textarea' || /\b(cover|motivation|message|letter|lettre|note|summary|comment)\b/.test(signal)) {
+        if (!coverFieldName) coverFieldName = fieldName;
+      } else if (rawType === 'checkbox' && /\b(gdpr|rgpd|privacy|consent|terms|agree|policy|donnees|accept)\b/.test(signal)) {
+        if (!consentFieldName) consentFieldName = fieldName;
+      }
+    }
+
+    // Must have an email input + at least one real application indicator (CV upload, cover letter, or name+apply wording)
+    const hasApplyContext =
+      /\b(apply|postuler|candidature|candidater|application|resume|curriculum|cv|job|career|recrut|envoyer ma candidature|submit application)\b/i.test(
+        formAllLow
+      );
+    const hasCandidateFields = Boolean(
+      fileFieldName ||
+        coverFieldName ||
+        ((nameFieldName || firstNameFieldName) && (phoneFieldName || hasApplyContext))
+    );
+    if (!emailFieldName || !hasCandidateFields || !hasApplyContext) continue;
+
+    return {
+      actionUrl,
+      method: 'POST',
+      enctype: isMultipart || Boolean(fileFieldName) ? 'multipart/form-data' : 'application/x-www-form-urlencoded',
+      hiddenFields: hiddenFields.slice(0, 30),
+      emailFieldName,
+      nameFieldName: nameFieldName || undefined,
+      firstNameFieldName: firstNameFieldName || undefined,
+      lastNameFieldName: lastNameFieldName || undefined,
+      phoneFieldName: phoneFieldName || undefined,
+      linkedinFieldName: linkedinFieldName || undefined,
+      coverFieldName: coverFieldName || undefined,
+      fileFieldName: fileFieldName || undefined,
+      consentFieldName: consentFieldName || undefined,
+      cookies: cookies || undefined,
+    };
+  }
+  return undefined;
+}
+
 /**
- * Inspects a real public employer job URL (SSRF-safe) to detect its ATS platform,
- * extract actual screening questions, and determine whether direct API submission is supported.
+ * Inspects a real public employer job URL (SSRF-safe) to unwrap aggregator redirects,
+ * detect its real ATS platform or direct public HTML application form, extract actual
+ * screening questions & published HR emails, and honestly report any real CAPTCHA/login blocker.
  */
 export async function inspectEmployerApplicationForm(
-  officialUrl: string
+  officialUrl: string,
+  _hopDepth = 0
 ): Promise<InspectedEmployerForm> {
   const detected = detectAtsJobUrl(officialUrl);
   const inspectedAt = new Date().toISOString();
@@ -981,6 +1358,7 @@ export async function inspectEmployerApplicationForm(
       directSubmitSupported: false,
       captchaDetected: false,
       loginRequired: false,
+      blockReason: 'unreachable',
       questions: [],
       screeningQuestionCount: 0,
       summaryNote: 'URL du formulaire invalide ou non publique.',
@@ -989,27 +1367,34 @@ export async function inspectEmployerApplicationForm(
   }
 
   if (detected.provider === 'greenhouse') {
-    return inspectGreenhouseForm(detected.boardToken, detected.jobId, detected.cleanUrl);
+    const gh = await inspectGreenhouseForm(detected.boardToken, detected.jobId, detected.cleanUrl);
+    return { ...gh, resolvedUrl: gh.applyUrl || detected.cleanUrl, blockReason: gh.directSubmitSupported ? 'none' : 'captcha' };
   }
   if (detected.provider === 'recruitee') {
-    return inspectRecruiteeForm(detected.boardToken, detected.jobId, detected.cleanUrl);
+    const rec = await inspectRecruiteeForm(detected.boardToken, detected.jobId, detected.cleanUrl);
+    return { ...rec, resolvedUrl: rec.applyUrl || detected.cleanUrl, blockReason: rec.directSubmitSupported ? 'none' : 'external_portal_unsupported' };
   }
   if (detected.provider === 'workable') {
-    return inspectWorkableForm(detected.boardToken, detected.jobId, detected.cleanUrl);
+    const wk = await inspectWorkableForm(detected.boardToken, detected.jobId, detected.cleanUrl);
+    return { ...wk, resolvedUrl: wk.applyUrl || detected.cleanUrl, blockReason: wk.directSubmitSupported ? 'none' : 'external_portal_unsupported' };
   }
   if (detected.provider === 'ashby') {
-    return inspectAshbyForm(detected.boardToken, detected.jobId, detected.cleanUrl);
+    const ash = await inspectAshbyForm(detected.boardToken, detected.jobId, detected.cleanUrl);
+    return { ...ash, resolvedUrl: ash.applyUrl || detected.cleanUrl, blockReason: 'captcha' };
   }
   if (detected.provider === 'lever') {
-    return inspectLeverForm(detected.boardToken, detected.jobId, detected.cleanUrl);
+    const lev = await inspectLeverForm(detected.boardToken, detected.jobId, detected.cleanUrl);
+    return { ...lev, resolvedUrl: lev.applyUrl || detected.cleanUrl, blockReason: 'captcha' };
   }
   if (detected.provider === 'smartrecruiters') {
-    return inspectSmartRecruitersForm(detected.boardToken, detected.jobId, detected.cleanUrl);
+    const sr = await inspectSmartRecruitersForm(detected.boardToken, detected.jobId, detected.cleanUrl);
+    return { ...sr, resolvedUrl: sr.applyUrl || detected.cleanUrl, blockReason: 'captcha' };
   }
   if (detected.provider === 'workday') {
     return {
       officialUrl: detected.cleanUrl,
       applyUrl: detected.cleanUrl,
+      resolvedUrl: detected.cleanUrl,
       provider: 'workday',
       providerLabel: 'Workday ATS',
       boardToken: detected.boardToken,
@@ -1018,6 +1403,7 @@ export async function inspectEmployerApplicationForm(
       directSubmitSupported: false,
       captchaDetected: true,
       loginRequired: true,
+      blockReason: 'login_required',
       questions: [],
       screeningQuestionCount: 0,
       summaryNote:
@@ -1026,76 +1412,156 @@ export async function inspectEmployerApplicationForm(
     };
   }
 
-  // Generic public career HTML page inspection
+  // Generic public career HTML page or aggregator redirect unwrapping
   try {
     const res = await safeFetch(
       detected.cleanUrl,
       { headers: { Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5' } },
-      6500
+      7500
     );
+    const finalUrl = sanitizeHttpUrl(res.url) || detected.cleanUrl;
+    const finalHost = getUrlHostname(finalUrl);
+
+    // 1. If HTTP redirect already landed on a known ATS platform (Recruitee, Workable, Greenhouse, Lever, Ashby, etc.), inspect THAT real ATS!
+    if (finalUrl !== detected.cleanUrl && _hopDepth < 2) {
+      const redirectedDetected = detectAtsJobUrl(finalUrl);
+      if (redirectedDetected.provider !== 'generic_html' && redirectedDetected.provider !== 'unknown') {
+        return inspectEmployerApplicationForm(finalUrl, _hopDepth + 1);
+      }
+    }
+
     if (!res.ok) {
+      const isBotWall = res.status === 403 || res.status === 429;
+      const isAuthWall = res.status === 401;
       return {
         officialUrl: detected.cleanUrl,
-        applyUrl: detected.cleanUrl,
+        applyUrl: finalUrl,
+        resolvedUrl: finalUrl,
         provider: 'generic_html',
-        providerLabel: 'Portail carrière officiel',
-        boardToken: detected.boardToken,
+        providerLabel: isAggregatorListingUrl(finalUrl) ? 'Lien agrégateur externe' : 'Portail carrière officiel',
+        boardToken: finalHost || detected.boardToken,
         jobId: '',
         formDetected: false,
         directSubmitSupported: false,
-        captchaDetected: res.status === 403 || res.status === 429,
-        loginRequired: res.status === 401,
+        captchaDetected: isBotWall,
+        loginRequired: isAuthWall,
+        blockReason: isBotWall
+          ? 'captcha'
+          : isAuthWall
+            ? 'login_required'
+            : isAggregatorListingUrl(finalUrl)
+              ? 'aggregator_blocked'
+              : 'unreachable',
         questions: [],
         screeningQuestionCount: 0,
-        summaryNote: `Le portail employeur répond HTTP ${res.status}. Utilisez le dossier préparé pour postuler directement sur le lien officiel.`,
+        summaryNote: isBotWall
+          ? `Le portail employeur bloque l’accès automatique (HTTP ${res.status} — protection anti-bot).`
+          : `Le portail répond HTTP ${res.status}. Utilisez le lien direct pour postuler.`,
         inspectedAt,
       };
     }
-    const html = (await res.text()).slice(0, 220_000);
-    // Check if the HTML embeds a real Greenhouse / Recruitee / Workable / Ashby / Lever apply URL
-    const embeddedMatch = html.match(
-      /https?:\/\/(?:boards\.greenhouse\.io|job-boards\.greenhouse\.io|jobs\.lever\.co|jobs\.ashbyhq\.com|apply\.workable\.com|[a-z0-9-]+\.recruitee\.com)\/[a-zA-Z0-9._/?=&-]+/i
-    );
-    if (embeddedMatch?.[0] && embeddedMatch[0] !== detected.cleanUrl) {
-      const embeddedDetected = detectAtsJobUrl(embeddedMatch[0]);
-      if (embeddedDetected.provider !== 'generic_html' && embeddedDetected.provider !== 'unknown' && embeddedDetected.jobId) {
-        return inspectEmployerApplicationForm(embeddedMatch[0]);
+
+    const rawSetCookie =
+      typeof (res.headers as any).getSetCookie === 'function'
+        ? ((res.headers as any).getSetCookie() as string[])
+            .map((c: string) => c.split(';')[0])
+            .filter(Boolean)
+            .join('; ')
+        : (res.headers.get('set-cookie') || '')
+            .split(/,(?=[^;]+=)/)
+            .map((c) => c.split(';')[0].trim())
+            .filter(Boolean)
+            .join('; ');
+
+    const html = (await res.text()).slice(0, 240_000);
+
+    // 2. Unwrap aggregator intermediary pages (Adzuna, Jooble, Remotive, WorkingNomads, etc.) or follow explicit ATS/apply links
+    if (_hopDepth < 2) {
+      const outboundUrl = extractOutboundApplyUrl(html, finalUrl);
+      if (outboundUrl && outboundUrl !== finalUrl && outboundUrl !== detected.cleanUrl) {
+        const outboundDet = detectAtsJobUrl(outboundUrl);
+        if (
+          outboundDet.provider !== 'generic_html' ||
+          isAggregatorListingUrl(finalUrl) ||
+          !/<form\b/i.test(html)
+        ) {
+          const hopped = await inspectEmployerApplicationForm(outboundUrl, _hopDepth + 1);
+          // Preserve discovered HR email from parent page if child didn't find one
+          if (!hopped.discoveredHrEmail) {
+            const parentEmail = extractPublishedApplyEmailFromHtml(html, finalHost);
+            if (parentEmail) hopped.discoveredHrEmail = parentEmail;
+          }
+          return hopped;
+        }
       }
     }
 
     const parsed = parseHtmlFormQuestions(html);
+    const discoveredHrEmail = extractPublishedApplyEmailFromHtml(html, finalHost);
+    const onAggregator = isAggregatorListingUrl(finalUrl);
+    const htmlFormSpec =
+      !parsed.captchaDetected && !parsed.loginRequired && !onAggregator
+        ? parseSubmittableHtmlApplicationForm(html, finalUrl, rawSetCookie)
+        : undefined;
+
+    const directSubmitSupported = Boolean(htmlFormSpec);
+    const blockReason: FormBlockReason = directSubmitSupported
+      ? 'none'
+      : parsed.captchaDetected
+        ? 'captcha'
+        : parsed.loginRequired
+          ? 'login_required'
+          : onAggregator
+            ? 'aggregator_blocked'
+            : 'external_portal_unsupported';
+
     const screeningCount = parsed.questions.filter((q) => !q.isStandardField).length;
+    const summaryNote = directSubmitSupported
+      ? `Formulaire employeur direct détecté sans CAPTCHA (${finalHost}) — soumission automatique prête avec votre CV PDF.`
+      : blockReason === 'captcha'
+        ? `Protection anti-bot / CAPTCHA détectée sur ${finalHost}. Dossier préparé pour finalisation rapide.`
+        : blockReason === 'login_required'
+          ? `Connexion ou création de compte requise sur ${finalHost}. Dossier préparé pour finalisation rapide.`
+          : blockReason === 'aggregator_blocked'
+            ? `Annonce hébergée sur agrégateur externe (${finalHost}) sans formulaire direct détectable.`
+            : screeningCount > 0
+              ? `${screeningCount} question(s) détectée(s) sur ${finalHost} (formulaire interactif JS). Dossier prêt pour soumission sur le lien officiel.`
+              : `Portail carrière interactif détecté sur ${finalHost} (sans canal POST public direct).`;
+
     return {
       officialUrl: detected.cleanUrl,
-      applyUrl: sanitizeHttpUrl(res.url) || detected.cleanUrl,
+      applyUrl: finalUrl,
+      resolvedUrl: finalUrl,
       provider: 'generic_html',
-      providerLabel: 'Portail carrière officiel',
-      boardToken: detected.boardToken,
+      providerLabel: onAggregator ? `Agrégateur externe (${finalHost})` : `Portail employeur (${finalHost || 'site officiel'})`,
+      boardToken: finalHost || detected.boardToken,
       jobId: '',
-      formDetected: parsed.formDetected,
-      directSubmitSupported: false,
+      formDetected: parsed.formDetected || Boolean(htmlFormSpec),
+      directSubmitSupported,
       captchaDetected: parsed.captchaDetected,
       loginRequired: parsed.loginRequired,
+      blockReason,
+      discoveredHrEmail: discoveredHrEmail || undefined,
+      htmlFormSpec,
       questions: parsed.questions.slice(0, 20),
       screeningQuestionCount: screeningCount,
-      summaryNote:
-        screeningCount > 0
-          ? `${screeningCount} question(s) détectée(s) sur la page employeur et pré-remplies avec votre CV.`
-          : 'Page employeur vérifiée. Dossier prêt pour soumission sur le formulaire officiel.',
+      summaryNote,
       inspectedAt,
     };
   } catch {
     return {
       officialUrl: detected.cleanUrl,
       applyUrl: detected.cleanUrl,
+      resolvedUrl: detected.cleanUrl,
       provider: 'generic_html',
-      providerLabel: 'Portail carrière officiel',
+      providerLabel: isAggregatorListingUrl(detected.cleanUrl) ? 'Agrégateur externe' : 'Portail carrière officiel',
       boardToken: detected.boardToken,
       jobId: '',
       formDetected: false,
       directSubmitSupported: false,
       captchaDetected: false,
       loginRequired: false,
+      blockReason: isAggregatorListingUrl(detected.cleanUrl) ? 'aggregator_blocked' : 'unreachable',
       questions: [],
       screeningQuestionCount: 0,
       summaryNote: 'Inspection directe indisponible sur ce portail ; dossier prêt pour soumission sur le lien officiel.',
@@ -1644,7 +2110,135 @@ export async function attemptDirectAtsFormSubmission(params: {
     }
   }
 
-  // 3. All CAPTCHA / login-gated ATS platforms (Greenhouse, Lever, Ashby, SmartRecruiters, Workday, custom portals)
+  // 3. GENERIC PUBLIC HTML APPLICATION FORM (non-CAPTCHA, non-login verified POST form on real employer career page)
+  if (
+    inspected.provider === 'generic_html' &&
+    inspected.directSubmitSupported &&
+    inspected.htmlFormSpec &&
+    isSafePublicHttpUrl(inspected.htmlFormSpec.actionUrl)
+  ) {
+    const spec = inspected.htmlFormSpec;
+    try {
+      const nameParts = params.candidateName.trim().split(/\s+/);
+      const firstName = nameParts[0] || params.candidateName;
+      const lastName = nameParts.slice(1).join(' ') || firstName;
+      const headers: Record<string, string> = {
+        Accept: 'text/html,application/json;q=0.9,*/*;q=0.5',
+        Referer: inspected.applyUrl || inspected.officialUrl,
+      };
+      if (spec.cookies) headers.Cookie = spec.cookies;
+
+      let body: FormData | URLSearchParams;
+      if (spec.enctype === 'multipart/form-data') {
+        const fd = new FormData();
+        for (const hf of spec.hiddenFields) fd.append(hf.name, hf.value);
+        fd.append(spec.emailFieldName, clampStr(params.candidateEmail, 160));
+        if (spec.nameFieldName) fd.append(spec.nameFieldName, clampStr(params.candidateName, 140));
+        if (spec.firstNameFieldName) fd.append(spec.firstNameFieldName, clampStr(firstName, 80));
+        if (spec.lastNameFieldName) fd.append(spec.lastNameFieldName, clampStr(lastName, 80));
+        if (spec.phoneFieldName && params.candidatePhone) fd.append(spec.phoneFieldName, clampStr(params.candidatePhone, 60));
+        if (spec.coverFieldName && params.coverLetter) fd.append(spec.coverFieldName, clampStr(params.coverLetter, 5000));
+        if (spec.consentFieldName) fd.append(spec.consentFieldName, '1');
+        if (spec.fileFieldName && params.pdfAttachment?.base64Content) {
+          const pdfBytes = Buffer.from(params.pdfAttachment.base64Content, 'base64');
+          const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+          fd.append(spec.fileFieldName, blob, params.pdfAttachment.filename || 'CV.pdf');
+        }
+        for (const ans of answers) {
+          if (ans.fieldName && ans.fieldName !== spec.emailFieldName && ans.fieldName !== spec.fileFieldName) {
+            fd.append(ans.fieldName, ans.selectedOptionValue || ans.answer);
+          }
+        }
+        body = fd;
+      } else {
+        const usp = new URLSearchParams();
+        for (const hf of spec.hiddenFields) usp.append(hf.name, hf.value);
+        usp.append(spec.emailFieldName, clampStr(params.candidateEmail, 160));
+        if (spec.nameFieldName) usp.append(spec.nameFieldName, clampStr(params.candidateName, 140));
+        if (spec.firstNameFieldName) usp.append(spec.firstNameFieldName, clampStr(firstName, 80));
+        if (spec.lastNameFieldName) usp.append(spec.lastNameFieldName, clampStr(lastName, 80));
+        if (spec.phoneFieldName && params.candidatePhone) usp.append(spec.phoneFieldName, clampStr(params.candidatePhone, 60));
+        if (spec.coverFieldName && params.coverLetter) usp.append(spec.coverFieldName, clampStr(params.coverLetter, 5000));
+        if (spec.consentFieldName) usp.append(spec.consentFieldName, '1');
+        for (const ans of answers) {
+          if (ans.fieldName && ans.fieldName !== spec.emailFieldName) {
+            usp.append(ans.fieldName, ans.selectedOptionValue || ans.answer);
+          }
+        }
+        headers['Content-Type'] = 'application/x-www-form-urlencoded';
+        body = usp;
+      }
+
+      const res = await safeFetch(
+        spec.actionUrl,
+        {
+          method: 'POST',
+          headers,
+          body,
+        },
+        12_000
+      );
+
+      const respText = (await res.text().catch(() => '')).slice(0, 40_000);
+      const respLow = respText.toLowerCase();
+      const rejectedSignals =
+        /g-recaptcha|h-captcha|cf-turnstile|captcha|csrf token mismatch|419 page expired|access denied|please log in|sign in to apply|field is required|ce champ est obligatoire|invalid email|email invalide|something went wrong|validation failed/i.test(
+          respLow
+        );
+
+      if (res.status >= 200 && res.status < 300 && !rejectedSignals) {
+        const refId = `html_${Date.now().toString(36)}`;
+        return {
+          attempted: true,
+          submitted: true,
+          requiresHumanPortal: false,
+          provider: 'generic_html',
+          providerReferenceId: refId,
+          httpStatus: res.status,
+          message: `Formulaire carrière direct (${inspected.boardToken || 'employeur'}) rempli et soumis avec votre CV PDF (HTTP ${res.status}, Réf. ${refId}).`,
+          answeredQuestions: answers,
+          applyUrl: inspected.applyUrl || inspected.officialUrl,
+        };
+      }
+
+      return {
+        attempted: true,
+        submitted: false,
+        requiresHumanPortal: true,
+        provider: 'generic_html',
+        providerReferenceId: '',
+        httpStatus: res.status,
+        message: rejectedSignals
+          ? `Le formulaire employeur a demandé une validation interactive supplémentaire (HTTP ${res.status}). Votre dossier reste prêt sur le lien direct.`
+          : `Le formulaire employeur n’a pas confirmé l’envoi direct (HTTP ${res.status}). Finalisation disponible sur le lien officiel.`,
+        answeredQuestions: answers,
+        applyUrl: inspected.applyUrl || inspected.officialUrl,
+      };
+    } catch (err) {
+      return {
+        attempted: true,
+        submitted: false,
+        requiresHumanPortal: true,
+        provider: 'generic_html',
+        providerReferenceId: '',
+        httpStatus: null,
+        message: `Soumission directe sur le formulaire HTML impossible (${err instanceof Error ? err.message : 'réseau'}). Lien direct prêt.`,
+        answeredQuestions: answers,
+        applyUrl: inspected.applyUrl || inspected.officialUrl,
+      };
+    }
+  }
+
+  // 4. Honest fallback reporting exact detected reason (never falsely blame CAPTCHA/login when none was detected)
+  const reasonMsg =
+    inspected.blockReason === 'captcha' || inspected.captchaDetected
+      ? `Ce portail ${inspected.providerLabel} protège son formulaire par une vérification anti-bot (CAPTCHA).`
+      : inspected.blockReason === 'login_required' || inspected.loginRequired
+        ? `Ce portail ${inspected.providerLabel} demande la création d’un compte ou une connexion candidat.`
+        : inspected.blockReason === 'aggregator_blocked'
+          ? `Cette offre passe par un agrégateur externe (${inspected.providerLabel}) sans canal de soumission directe.`
+          : `Ce portail ${inspected.providerLabel} utilise un formulaire web interactif sans API publique de soumission directe.`;
+
   return {
     attempted: false,
     submitted: false,
@@ -1654,8 +2248,8 @@ export async function attemptDirectAtsFormSubmission(params: {
     httpStatus: null,
     message:
       answers.length > 0
-        ? `Ce portail ${inspected.providerLabel} impose une vérification humaine (CAPTCHA ou compte candidat). JOBFOUNDS a extrait et répondu à ${answers.length} question(s) — il suffit de finaliser en 1 clic.`
-        : `Ce portail ${inspected.providerLabel} impose une validation humaine sur le formulaire officiel. Votre CV PDF et lettre sont prêts.`,
+        ? `${reasonMsg} JOBFOUNDS a préparé ${answers.length} réponse(s) et votre CV PDF pour finalisation rapide.`
+        : `${reasonMsg} Votre CV PDF et lettre sont prêts pour postuler sur le lien officiel.`,
     answeredQuestions: answers,
     applyUrl: inspected.applyUrl || inspected.officialUrl,
   };

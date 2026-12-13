@@ -32,6 +32,7 @@ import { L } from '../i18n';
 import { CandidateProfile, Lang } from '../types';
 import {
   type AvatarExpression,
+  type AvatarPersona,
   type AvatarState,
   RecruiterAvatarStage,
 } from './RecruiterAvatarStage';
@@ -59,6 +60,8 @@ type InterviewFocusType = 'general' | 'behavioral' | 'technical' | 'hr_motivatio
 type InterviewDifficulty = 'standard' | 'challenging';
 type VoiceName = 'Zephyr' | 'Kore' | 'Puck' | 'Charon' | 'Fenrir';
 
+const MAX_SESSION_SECONDS = 30 * 60;
+
 const INTERVIEW_FOCUSES: Array<{ id: InterviewFocusType; labelFr: string; labelEn: string }> = [
   { id: 'general', labelFr: 'Complet (Mixte)', labelEn: 'Full Balanced' },
   { id: 'behavioral', labelFr: 'Comportemental (STAR)', labelEn: 'Behavioral (STAR)' },
@@ -67,13 +70,47 @@ const INTERVIEW_FOCUSES: Array<{ id: InterviewFocusType; labelFr: string; labelE
   { id: 'executive', labelFr: 'Direction & Salaire', labelEn: 'Leadership & Salary' },
 ];
 
-const VOICES: Array<{ id: VoiceName; labelFr: string; labelEn: string }> = [
-  { id: 'Zephyr', labelFr: 'Zephyr (Clair & posé)', labelEn: 'Zephyr (Clear & calm)' },
-  { id: 'Kore', labelFr: 'Kore (Professionnel)', labelEn: 'Kore (Professional)' },
-  { id: 'Puck', labelFr: 'Puck (Dynamique)', labelEn: 'Puck (Energetic)' },
-  { id: 'Charon', labelFr: 'Charon (Direction)', labelEn: 'Charon (Executive)' },
-  { id: 'Fenrir', labelFr: 'Fenrir (Direct)', labelEn: 'Fenrir (Direct)' },
+const VOICES: Array<{
+  id: VoiceName;
+  gender: 'female' | 'male';
+  labelFr: string;
+  labelEn: string;
+}> = [
+  {
+    id: 'Zephyr',
+    gender: 'female',
+    labelFr: 'Zephyr · Voix féminine (Claire & posée)',
+    labelEn: 'Zephyr · Female voice (Clear & calm)',
+  },
+  {
+    id: 'Kore',
+    gender: 'female',
+    labelFr: 'Kore · Voix féminine (Professionnelle)',
+    labelEn: 'Kore · Female voice (Professional)',
+  },
+  {
+    id: 'Charon',
+    gender: 'male',
+    labelFr: 'Charon · Voix masculine (Direction)',
+    labelEn: 'Charon · Male voice (Executive)',
+  },
+  {
+    id: 'Fenrir',
+    gender: 'male',
+    labelFr: 'Fenrir · Voix masculine (Directe)',
+    labelEn: 'Fenrir · Male voice (Direct)',
+  },
+  {
+    id: 'Puck',
+    gender: 'male',
+    labelFr: 'Puck · Voix masculine (Dynamique)',
+    labelEn: 'Puck · Male voice (Energetic)',
+  },
 ];
+
+function getVoiceGender(voice: VoiceName): 'female' | 'male' {
+  return VOICES.find((v) => v.id === voice)?.gender ?? 'female';
+}
 
 function formatDuration(seconds: number): string {
   const mins = Math.floor(seconds / 60);
@@ -143,6 +180,7 @@ export function LiveVoiceCoach({
   const [interviewType, setInterviewType] = useState<InterviewFocusType>('general');
   const [difficulty, setDifficulty] = useState<InterviewDifficulty>('standard');
   const [voiceName, setVoiceName] = useState<VoiceName>('Zephyr');
+  const [avatarPersona, setAvatarPersona] = useState<AvatarPersona>('female');
   const [sessionMode, setSessionMode] = useState<'video_immersive' | 'classic_audio'>('video_immersive');
 
   // Explicit opt-in consent toggles (OFF by default — zero hidden activation)
@@ -151,6 +189,7 @@ export function LiveVoiceCoach({
 
   // Studio live states
   const [status, setStatus] = useState<'idle' | 'connecting' | 'live'>('idle');
+  const [reconnecting, setReconnecting] = useState(false);
   const [immersiveFullscreen, setImmersiveFullscreen] = useState(false);
   const [showTranscriptDrawer, setShowTranscriptDrawer] = useState(false);
   const [cameraEnabled, setCameraEnabled] = useState(false);
@@ -180,6 +219,10 @@ export function LiveVoiceCoach({
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const mutedRef = useRef(false);
   const activeRef = useRef(false);
+  const manualStopRef = useRef(false);
+  const autoReconnectCountRef = useRef(0);
+  const elapsedSecondsRef = useRef(0);
+  const transcriptRef = useRef<TranscriptEntry[]>([]);
   const coachSpeakingRef = useRef(false);
   const nextStartTimeRef = useRef(0);
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
@@ -187,6 +230,32 @@ export function LiveVoiceCoach({
 
   mutedRef.current = muted;
   coachSpeakingRef.current = coachSpeaking;
+  elapsedSecondsRef.current = elapsedSeconds;
+  transcriptRef.current = transcript;
+
+  // Bidirectional Gender Sync: Avatar <-> Voice always match cleanly
+  const handleSelectAvatarPersona = (nextPersona: AvatarPersona) => {
+    setAvatarPersona(nextPersona);
+    if (nextPersona === 'female' && getVoiceGender(voiceName) !== 'female') {
+      setVoiceName('Zephyr');
+    } else if (nextPersona === 'male' && getVoiceGender(voiceName) !== 'male') {
+      setVoiceName('Charon');
+    }
+  };
+
+  const handleSelectVoice = (nextVoice: VoiceName) => {
+    setVoiceName(nextVoice);
+    if (avatarPersona !== 'robot') {
+      setAvatarPersona(getVoiceGender(nextVoice));
+    }
+  };
+
+  const recruiterLabel =
+    avatarPersona === 'female'
+      ? L(lang, 'Recruteuse IA', 'AI Recruiter')
+      : avatarPersona === 'robot'
+        ? L(lang, 'Robot Recruteur IA', 'AI Robot Recruiter')
+        : L(lang, 'Recruteur IA', 'AI Recruiter');
 
   const candidateTranscriptText = useMemo(
     () =>
@@ -475,7 +544,9 @@ export function LiveVoiceCoach({
 
   const teardownSession = useCallback(
     (keepCamera = false) => {
+      manualStopRef.current = true;
       activeRef.current = false;
+      setReconnecting(false);
       stopQueuedPlayback();
 
       if (processorRef.current) {
@@ -539,6 +610,9 @@ export function LiveVoiceCoach({
   }, [teardownSession]);
 
   const handleStartVoiceSession = async (launchImmersive = false) => {
+    manualStopRef.current = false;
+    autoReconnectCountRef.current = 0;
+    setReconnecting(false);
     setError(null);
     setCameraError(null);
     setTranscript([]);
@@ -591,11 +665,37 @@ export function LiveVoiceCoach({
       outputAnalyserRef.current = analyser;
       nextStartTimeRef.current = outputCtx.currentTime;
 
-      const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
-      const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${wsProtocol}//${window.location.host}/api/live/interview`;
-      const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
+      // Wire mic capture pipeline once; audio frames stream to whichever active wsRef is open
+      const source = inputCtx.createMediaStreamSource(stream);
+      const processor = inputCtx.createScriptProcessor(4096, 1, 1);
+      processorRef.current = processor;
+
+      const silentGain = inputCtx.createGain();
+      silentGain.gain.value = 0;
+
+      source.connect(processor);
+      processor.connect(silentGain);
+      silentGain.connect(inputCtx.destination);
+
+      processor.onaudioprocess = (ev) => {
+        if (!activeRef.current || mutedRef.current) {
+          setMicLevel(0);
+          return;
+        }
+        const socket = wsRef.current;
+        if (!socket || socket.readyState !== WebSocket.OPEN) return;
+
+        const channel = ev.inputBuffer.getChannelData(0);
+        let sumSq = 0;
+        for (let i = 0; i < channel.length; i += 1) {
+          sumSq += channel[i] * channel[i];
+        }
+        const rms = Math.sqrt(sumSq / channel.length);
+        setMicLevel(Math.min(100, Math.round(rms * 320)));
+
+        const base64 = float32ToPcm16Base64(channel);
+        socket.send(JSON.stringify({ audio: base64 }));
+      };
 
       const candidateSummary = [
         profile.fullName,
@@ -607,110 +707,132 @@ export function LiveVoiceCoach({
         .filter(Boolean)
         .join(' · ');
 
-      ws.onopen = () => {
-        ws.send(
-          JSON.stringify({
-            type: 'start',
-            mode: coachMode,
-            interviewType,
-            difficulty,
-            sessionMode: useImmersive ? 'video_immersive' : 'classic_audio',
-            role: role || profile.currentTitle,
-            company: company.trim(),
-            details,
-            candidateSummary,
-            lang,
-            voiceName,
-            token: idToken || undefined,
-          })
-        );
-      };
+      const resolvedGender: 'female' | 'male' =
+        avatarPersona === 'male'
+          ? 'male'
+          : avatarPersona === 'female'
+            ? 'female'
+            : getVoiceGender(voiceName);
 
-      ws.onmessage = (event) => {
-        let msg: any;
-        try {
-          msg = JSON.parse(String(event.data));
-        } catch {
-          return;
-        }
+      const openLiveSocket = async (resumeContext?: string) => {
+        if (manualStopRef.current) return;
+        const idToken = auth.currentUser ? await auth.currentUser.getIdToken().catch(() => '') : '';
+        const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const wsUrl = `${wsProtocol}//${window.location.host}/api/live/interview`;
+        const ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
 
-        if (msg.ready) {
-          activeRef.current = true;
-          setStatus('live');
-
-          const source = inputCtx.createMediaStreamSource(stream);
-          const processor = inputCtx.createScriptProcessor(4096, 1, 1);
-          processorRef.current = processor;
-
-          const silentGain = inputCtx.createGain();
-          silentGain.gain.value = 0;
-
-          source.connect(processor);
-          processor.connect(silentGain);
-          silentGain.connect(inputCtx.destination);
-
-          processor.onaudioprocess = (ev) => {
-            if (!activeRef.current || mutedRef.current) {
-              setMicLevel(0);
-              return;
+        const attemptSeamlessContinuation = () => {
+          if (
+            manualStopRef.current ||
+            elapsedSecondsRef.current >= MAX_SESSION_SECONDS - 60 ||
+            autoReconnectCountRef.current >= 3
+          ) {
+            teardownSession(false);
+            return;
+          }
+          autoReconnectCountRef.current += 1;
+          setReconnecting(true);
+          const recentExcerpt = transcriptRef.current
+            .slice(-8)
+            .map((entry) => `${entry.speaker === 'coach' ? 'Recruiter' : 'Candidate'}: ${entry.text}`)
+            .join('\n')
+            .slice(-2200);
+          window.setTimeout(() => {
+            if (!manualStopRef.current) {
+              void openLiveSocket(recentExcerpt || 'Continue the ongoing interview naturally.');
             }
-            const socket = wsRef.current;
-            if (!socket || socket.readyState !== WebSocket.OPEN) return;
+          }, 500);
+        };
 
-            const channel = ev.inputBuffer.getChannelData(0);
-            let sumSq = 0;
-            for (let i = 0; i < channel.length; i += 1) {
-              sumSq += channel[i] * channel[i];
+        ws.onopen = () => {
+          ws.send(
+            JSON.stringify({
+              type: 'start',
+              mode: coachMode,
+              interviewType,
+              difficulty,
+              sessionMode: useImmersive ? 'video_immersive' : 'classic_audio',
+              recruiterGender: resolvedGender,
+              resumeContext: resumeContext || undefined,
+              role: role || profile.currentTitle,
+              company: company.trim(),
+              details,
+              candidateSummary,
+              lang,
+              voiceName,
+              token: idToken || undefined,
+            })
+          );
+        };
+
+        ws.onmessage = (event) => {
+          let msg: any;
+          try {
+            msg = JSON.parse(String(event.data));
+          } catch {
+            return;
+          }
+
+          if (msg.ready) {
+            activeRef.current = true;
+            setReconnecting(false);
+            setStatus('live');
+            return;
+          }
+
+          if (msg.audio) {
+            schedulePcm24kPlayback(msg.audio);
+          }
+          if (msg.interrupted) {
+            stopQueuedPlayback();
+          }
+          if (msg.turnComplete) {
+            setCoachThinking(false);
+          }
+          if (msg.inputTranscript) {
+            appendTranscript('candidate', msg.inputTranscript);
+          }
+          if (msg.outputTranscript) {
+            appendTranscript('coach', msg.outputTranscript);
+          }
+          if (msg.error) {
+            setError(String(msg.error));
+            teardownSession(false);
+          }
+          if (msg.ended) {
+            if (wsRef.current === ws) {
+              wsRef.current = null;
+              attemptSeamlessContinuation();
             }
-            const rms = Math.sqrt(sumSq / channel.length);
-            setMicLevel(Math.min(100, Math.round(rms * 320)));
+          }
+        };
 
-            const base64 = float32ToPcm16Base64(channel);
-            socket.send(JSON.stringify({ audio: base64 }));
-          };
-          return;
-        }
+        ws.onerror = () => {
+          if (wsRef.current === ws && !manualStopRef.current && activeRef.current) {
+            wsRef.current = null;
+            attemptSeamlessContinuation();
+          } else if (wsRef.current === ws) {
+            setError(
+              L(
+                lang,
+                'La connexion audio en temps réel a été interrompue. Vérifiez votre connexion et réessayez.',
+                'Real-time voice connection failed. Check your network and try again.'
+              )
+            );
+            teardownSession(false);
+          }
+        };
 
-        if (msg.audio) {
-          schedulePcm24kPlayback(msg.audio);
-        }
-        if (msg.interrupted) {
-          stopQueuedPlayback();
-        }
-        if (msg.turnComplete) {
-          setCoachThinking(false);
-        }
-        if (msg.inputTranscript) {
-          appendTranscript('candidate', msg.inputTranscript);
-        }
-        if (msg.outputTranscript) {
-          appendTranscript('coach', msg.outputTranscript);
-        }
-        if (msg.error) {
-          setError(String(msg.error));
-          teardownSession(false);
-        }
-        if (msg.ended) {
-          teardownSession(false);
-        }
+        ws.onclose = () => {
+          if (wsRef.current === ws && activeRef.current && !manualStopRef.current) {
+            wsRef.current = null;
+            attemptSeamlessContinuation();
+          }
+        };
       };
 
-      ws.onerror = () => {
-        setError(
-          L(
-            lang,
-            'La connexion audio en temps réel a été interrompue. Vérifiez votre connexion et réessayez.',
-            'Real-time voice connection failed. Check your network and try again.'
-          )
-        );
-        teardownSession(false);
-      };
-
-      ws.onclose = () => {
-        if (activeRef.current) {
-          teardownSession(false);
-        }
-      };
+      await openLiveSocket();
     } catch (err) {
       const msg =
         err instanceof Error
@@ -857,14 +979,17 @@ export function LiveVoiceCoach({
           <div className="flex flex-wrap items-center gap-2">
             {status !== 'idle' && (
               <div
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-mono tabular-nums border ${
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-mono tabular-nums border whitespace-nowrap ${
                   immersiveFullscreen
                     ? 'bg-slate-900 border-slate-700 text-sky-300'
                     : 'bg-jf-ice border-jf-border text-jf-navy'
                 }`}
               >
                 <Clock className="w-3.5 h-3.5" />
-                <span>{formatDuration(elapsedSeconds)} / 10:00</span>
+                <span>
+                  {formatDuration(elapsedSeconds)} / 30:00
+                  {reconnecting ? ` · ${L(lang, 'Reconnexion…', 'Reconnecting…')}` : ''}
+                </span>
               </div>
             )}
 
@@ -931,7 +1056,8 @@ export function LiveVoiceCoach({
           <div className={immersiveFullscreen ? 'flex-1 min-w-0 h-full' : ''}>
             <RecruiterAvatarStage
               lang={lang}
-              state={avatarState}
+              persona={avatarPersona}
+              state={reconnecting ? 'connecting' : avatarState}
               expression={avatarExpression}
               speechEnergy={speechEnergy}
               speechBands={speechBands}
@@ -979,7 +1105,7 @@ export function LiveVoiceCoach({
                     >
                       <div className="font-semibold text-[11px] text-sky-300 mb-0.5">
                         {entry.speaker === 'coach'
-                          ? `JOBFOUNDS · ${L(lang, 'Recruteur IA', 'AI Recruiter')}`
+                          ? `JOBFOUNDS · ${recruiterLabel}`
                           : profile.fullName || L(lang, 'Vous', 'You')}
                       </div>
                       <p className="whitespace-pre-line">{entry.text}</p>
@@ -1152,6 +1278,60 @@ export function LiveVoiceCoach({
         {/* Settings, Format Selection, Explicit Consent & Full Transcript (hidden while in fullscreen stage) */}
         {!immersiveFullscreen && (
           <>
+            {/* Recruiter Avatar & Voice Gender Sync Bar */}
+            <div className="p-3.5 rounded-xl bg-jf-ice/60 border border-jf-border flex flex-col md:flex-row md:items-center justify-between gap-3">
+              <div className="space-y-0.5">
+                <div className="text-xs font-semibold text-jf-navy">
+                  {L(lang, 'Choisissez votre interlocuteur IA', 'Choose Your AI Interviewer')}
+                </div>
+                <p className="text-[11px] text-slate-600">
+                  {L(
+                    lang,
+                    'L’avatar et la voix se synchronisent automatiquement (Femme -> voix féminine, Homme -> voix masculine).',
+                    'Avatar and voice stay automatically matched (Female -> female voice, Male -> male voice).'
+                  )}
+                </p>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={status !== 'idle'}
+                  onClick={() => handleSelectAvatarPersona('female')}
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-60 cursor-pointer ${
+                    avatarPersona === 'female'
+                      ? 'bg-jf-navy text-white border-jf-navy'
+                      : 'bg-white text-jf-navy border-jf-border hover:bg-jf-soft'
+                  }`}
+                >
+                  {L(lang, 'Recruteuse (Femme)', 'Female Recruiter')}
+                </button>
+                <button
+                  type="button"
+                  disabled={status !== 'idle'}
+                  onClick={() => handleSelectAvatarPersona('male')}
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-60 cursor-pointer ${
+                    avatarPersona === 'male'
+                      ? 'bg-jf-navy text-white border-jf-navy'
+                      : 'bg-white text-jf-navy border-jf-border hover:bg-jf-soft'
+                  }`}
+                >
+                  {L(lang, 'Recruteur (Homme)', 'Male Recruiter')}
+                </button>
+                <button
+                  type="button"
+                  disabled={status !== 'idle'}
+                  onClick={() => handleSelectAvatarPersona('robot')}
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-60 cursor-pointer ${
+                    avatarPersona === 'robot'
+                      ? 'bg-jf-navy text-white border-jf-navy'
+                      : 'bg-white text-jf-navy border-jf-border hover:bg-jf-soft'
+                  }`}
+                >
+                  {L(lang, 'Robot IA', 'AI Robot')}
+                </button>
+              </div>
+            </div>
+
             {/* Format Mode Switch: Immersive Video vs Classic Audio-Only */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div className="space-y-1.5">
@@ -1228,7 +1408,7 @@ export function LiveVoiceCoach({
                 <select
                   value={voiceName}
                   disabled={status !== 'idle'}
-                  onChange={(e) => setVoiceName(e.target.value as VoiceName)}
+                  onChange={(e) => handleSelectVoice(e.target.value as VoiceName)}
                   className="w-full px-3 py-2 text-sm bg-white border border-jf-border rounded-lg disabled:opacity-60"
                 >
                   {VOICES.map((v) => (
@@ -1367,27 +1547,49 @@ export function LiveVoiceCoach({
 
               {/* Live non-intrusive opt-in counters during active session */}
               {status === 'live' && (consentBehavioral || consentIntegrity) && (
-                <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-jf-border text-[11px] font-mono tabular-nums text-slate-600">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-2 border-t border-jf-border text-[11px] font-mono tabular-nums text-slate-600">
                   <span className="inline-flex items-center gap-1 text-jf-navy font-sans font-medium">
                     <Eye className="w-3.5 h-3.5 text-jf-blue" />
                     {L(lang, 'Observation active :', 'Active observation:')}
                   </span>
                   {consentBehavioral && (
-                    <span>
-                      {L(lang, 'Pauses longues', 'Long pauses')}: {monitor.longPauseCount}
-                    </span>
+                    <>
+                      <span>
+                        {L(lang, 'Pauses longues', 'Long pauses')}: {monitor.longPauseCount}
+                      </span>
+                      {cameraEnabled && monitor.gazeOffCenterRatio !== null && (
+                        <span>
+                          {L(lang, 'Hors-axe caméra', 'Off-axis gaze')}: {monitor.gazeOffCenterRatio}%
+                        </span>
+                      )}
+                      {cameraEnabled && monitor.faceDetectedRatio !== null && (
+                        <span>
+                          {L(lang, 'Visage suivi', 'Face tracked')}: {monitor.faceDetectedRatio}%
+                        </span>
+                      )}
+                    </>
                   )}
                   {consentIntegrity && (
                     <>
                       <span>
-                        {L(lang, 'Changements d’onglet', 'Tab switches')}: {monitor.tabSwitchCount}
+                        {L(lang, 'Onglets', 'Tabs')}: {monitor.tabSwitchCount}
                       </span>
                       <span>
-                        {L(lang, 'Pertes de focus', 'Focus losses')}: {monitor.windowBlurCount}
+                        {L(lang, 'Focus', 'Blur')}: {monitor.windowBlurCount}
                       </span>
                       <span>
-                        {L(lang, 'Copier-coller', 'Pastes')}: {monitor.pasteEventCount}
+                        {L(lang, 'Collages', 'Pastes')}: {monitor.pasteEventCount}
                       </span>
+                      {monitor.windowResizeCount > 0 && (
+                        <span>
+                          {L(lang, 'Écran scindé', 'Split-screen')}: {monitor.windowResizeCount}
+                        </span>
+                      )}
+                      {cameraEnabled && monitor.lookAwayBurstCount > 0 && (
+                        <span>
+                          {L(lang, 'Détours prolongés', 'Look-away bursts')}: {monitor.lookAwayBurstCount}
+                        </span>
+                      )}
                     </>
                   )}
                 </div>
@@ -1407,7 +1609,7 @@ export function LiveVoiceCoach({
                       const text = transcript
                         .map(
                           (entry) =>
-                            `${entry.speaker === 'coach' ? 'JOBFOUNDS — Recruteur IA' : profile.fullName}: ${entry.text}`
+                            `${entry.speaker === 'coach' ? `JOBFOUNDS — ${recruiterLabel}` : profile.fullName}: ${entry.text}`
                         )
                         .join('\n\n');
                       void navigator.clipboard?.writeText(text).then(() => {
@@ -1457,7 +1659,7 @@ export function LiveVoiceCoach({
                     >
                       <div className="font-semibold text-[11px] text-jf-blue mb-0.5">
                         {entry.speaker === 'coach'
-                          ? `JOBFOUNDS — ${L(lang, 'Recruteur IA', 'AI Recruiter')}`
+                          ? `JOBFOUNDS — ${recruiterLabel}`
                           : profile.fullName}
                       </div>
                       <p className="whitespace-pre-line">{entry.text}</p>

@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Eye,
+  Lock,
   Search,
   ShieldCheck,
   X,
@@ -14,6 +15,7 @@ import {
   CV_TEMPLATES,
   CvTemplateDefinition,
   getSamplePreviewCv,
+  isProCvTemplate,
   resolveCvTemplate,
 } from '../data/cvTemplates';
 import { CvDocumentRenderer } from './CvDocumentRenderer';
@@ -26,6 +28,8 @@ export interface CvTemplatesLibraryProps {
   onPreviewTemplate?: (template: CvTemplateDefinition | null) => void;
   /** Currently previewed template ID (when hovering or inspecting before finalizing) */
   previewTemplateId?: CvTemplateId | null;
+  /** Whether the active plan allows applying & exporting Pro JOBFOUNDS templates (Premium) */
+  canUseProTemplates?: boolean;
   /**
    * 'full' renders the complete 13-template library with filters and side-by-side live A4 preview.
    * 'strip' renders a compact horizontal filmstrip of all 13 live miniatures for instant switching inside CvBuilder.
@@ -88,6 +92,7 @@ export const CvTemplatesLibrary: React.FC<CvTemplatesLibraryProps> = ({
   onSelectTemplate,
   onPreviewTemplate,
   previewTemplateId = null,
+  canUseProTemplates = true,
   variant = 'full',
 }) => {
   const isFr = lang === 'fr';
@@ -198,6 +203,12 @@ export const CvTemplatesLibrary: React.FC<CvTemplatesLibraryProps> = ({
                       {isFr ? 'Aperçu' : 'Preview'}
                     </span>
                   )}
+                  {isProCvTemplate(tpl.id) && !canUseProTemplates && (
+                    <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded bg-amber-600 px-1.5 py-0.5 text-[9px] font-bold text-white">
+                      <Lock className="h-2.5 w-2.5" />
+                      Premium
+                    </span>
+                  )}
                 </button>
 
                 {/* Title + quick direct apply button */}
@@ -217,16 +228,20 @@ export const CvTemplatesLibrary: React.FC<CvTemplatesLibraryProps> = ({
                     className={`w-full rounded-md px-1.5 py-1 text-[10px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                       isCommitted
                         ? 'bg-emerald-50 text-emerald-700'
-                        : 'bg-[#F0F7FF] text-[#1F385C] hover:bg-[#06132F] hover:text-white'
+                        : isProCvTemplate(tpl.id) && !canUseProTemplates
+                          ? 'bg-amber-50 text-amber-800 hover:bg-amber-600 hover:text-white'
+                          : 'bg-[#F0F7FF] text-[#1F385C] hover:bg-[#06132F] hover:text-white'
                     }`}
                   >
                     {isCommitted
                       ? isFr
                         ? 'Sélectionné'
                         : 'Selected'
-                      : isFr
-                      ? 'Appliquer'
-                      : 'Apply'}
+                      : isProCvTemplate(tpl.id) && !canUseProTemplates
+                        ? 'Premium'
+                        : isFr
+                          ? 'Appliquer'
+                          : 'Apply'}
                   </button>
                 </div>
               </div>
@@ -477,13 +492,20 @@ export const CvTemplatesLibrary: React.FC<CvTemplatesLibraryProps> = ({
                           className={`flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                             isCommitted
                               ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-                              : 'bg-[#06132F] text-white hover:bg-[#102B52]'
+                              : isProCvTemplate(tpl.id) && !canUseProTemplates
+                                ? 'bg-amber-600 text-white hover:bg-amber-700'
+                                : 'bg-[#06132F] text-white hover:bg-[#102B52]'
                           }`}
                         >
                           {isCommitted ? (
                             <>
                               <Check className="h-3.5 w-3.5" />
                               {isFr ? 'Modifier ce modèle' : 'Edit this template'}
+                            </>
+                          ) : isProCvTemplate(tpl.id) && !canUseProTemplates ? (
+                            <>
+                              <Lock className="h-3.5 w-3.5" />
+                              {isFr ? 'Débloquer (Premium)' : 'Unlock (Premium)'}
                             </>
                           ) : isFr ? (
                             'Appliquer ce modèle'
@@ -570,16 +592,29 @@ export const CvTemplatesLibrary: React.FC<CvTemplatesLibraryProps> = ({
                     onPreviewTemplate?.(null);
                     onSelectTemplate(liveStageTemplate);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#06132F] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#102B52] whitespace-nowrap cursor-pointer"
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11px] font-semibold text-white whitespace-nowrap cursor-pointer ${
+                    isProCvTemplate(liveStageTemplate.id) && !canUseProTemplates
+                      ? 'bg-amber-600 hover:bg-amber-700'
+                      : 'bg-[#06132F] hover:bg-[#102B52]'
+                  }`}
                 >
-                  <Check className="h-3.5 w-3.5" />
-                  {isStageDifferentFromActive
-                    ? isFr
-                      ? 'Appliquer ce style'
-                      : 'Apply this style'
-                    : isFr
-                    ? 'Ouvrir l’éditeur'
-                    : 'Open editor'}
+                  {isProCvTemplate(liveStageTemplate.id) && !canUseProTemplates ? (
+                    <>
+                      <Lock className="h-3.5 w-3.5" />
+                      {isFr ? 'Débloquer (Premium)' : 'Unlock (Premium)'}
+                    </>
+                  ) : (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      {isStageDifferentFromActive
+                        ? isFr
+                          ? 'Appliquer ce style'
+                          : 'Apply this style'
+                        : isFr
+                        ? 'Ouvrir l’éditeur'
+                        : 'Open editor'}
+                    </>
+                  )}
                 </button>
               </div>
             </div>
@@ -628,10 +663,23 @@ export const CvTemplatesLibrary: React.FC<CvTemplatesLibraryProps> = ({
                     onSelectTemplate(zoomedTemplate);
                     setZoomedTemplate(null);
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-[#06132F] px-4 py-2 text-xs font-semibold text-white hover:bg-[#102B52] whitespace-nowrap cursor-pointer"
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold text-white whitespace-nowrap cursor-pointer ${
+                    isProCvTemplate(zoomedTemplate.id) && !canUseProTemplates
+                      ? 'bg-amber-600 hover:bg-amber-700'
+                      : 'bg-[#06132F] hover:bg-[#102B52]'
+                  }`}
                 >
-                  <Check className="h-3.5 w-3.5" />
-                  {isFr ? 'Appliquer et modifier' : 'Apply & edit'}
+                  {isProCvTemplate(zoomedTemplate.id) && !canUseProTemplates ? (
+                    <>
+                      <Lock className="h-3.5 w-3.5" />
+                      {isFr ? 'Débloquer avec Premium' : 'Unlock with Premium'}
+                    </>
+                  ) : (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      {isFr ? 'Appliquer et modifier' : 'Apply & edit'}
+                    </>
+                  )}
                 </button>
                 <button
                   type="button"

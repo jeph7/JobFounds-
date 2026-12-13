@@ -1,11 +1,14 @@
 import type http from 'http';
 import { GoogleGenAI, Modality, type LiveServerMessage } from '@google/genai';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { clampStr, verifyFirebaseIdToken } from './serverSecurity.ts';
+import { clampStr, resolveVerifiedAuthUser } from './serverSecurity.ts';
+import { getUserEntitlements } from './serverBillingEngine.ts';
+import { logAiUsage } from './serverEngineDb.ts';
+import { getPlatformSettings } from './serverSuperAdminDb.ts';
 
 const LIVE_VOICE_MODEL = 'gemini-4-live';
 const ALLOWED_VOICES = new Set(['Zephyr', 'Kore', 'Puck', 'Charon', 'Fenrir']);
-const MAX_SESSION_MS = 10 * 60_000; // 10 minutes max per live coaching session
+const MAX_SESSION_MS = 30 * 60_000; // 30 minutes max per live coaching session
 const MAX_CONCURRENT_SESSIONS = 16;
 
 const LANGUAGE_NAMES: Record<string, string> = {
@@ -42,6 +45,8 @@ interface StartControlPayload {
   interviewType?: 'general' | 'behavioral' | 'technical' | 'hr_motivation' | 'executive';
   difficulty?: 'standard' | 'challenging';
   sessionMode?: 'video_immersive' | 'classic_audio';
+  recruiterGender?: 'female' | 'male';
+  resumeContext?: string;
   role?: string;
   company?: string;
   details?: string;
@@ -67,6 +72,8 @@ function buildSystemInstruction(payload: StartControlPayload): string {
     rawCompany && !/^(entreprise cible|target company)$/i.test(rawCompany) ? rawCompany : '';
   const details = clampStr(payload.details, 1400);
   const candidateSummary = clampStr(payload.candidateSummary, 1200);
+  const resumeContext = clampStr(payload.resumeContext, 2400);
+  const isFemale = payload.recruiterGender !== 'male';
   const interviewType = payload.interviewType || 'general';
   const typeGuidance = INTERVIEW_TYPE_GUIDE[interviewType] || INTERVIEW_TYPE_GUIDE.general;
   const difficulty =
@@ -74,9 +81,15 @@ function buildSystemInstruction(payload: StartControlPayload): string {
       ? 'Use a rigorous, senior hiring-bar style: probe vague answers with focused follow-ups asking for concrete metrics, personal ownership, and trade-offs.'
       : 'Use a realistic, constructive, warm-but-structured interviewer style that gradually raises complexity as the candidate gains confidence.';
 
+  const personaTitleFr = isFemale ? 'votre recruteuse IA JOBFOUNDS' : 'votre recruteur IA JOBFOUNDS';
+  const genderGrammarRule = isFemale
+    ? 'Use feminine grammatical agreement in French/Spanish/Portuguese when referring to yourself (e.g. "Je suis ravie", "votre recruteuse IA JOBFOUNDS").'
+    : 'Use masculine grammatical agreement in French/Spanish/Portuguese when referring to yourself (e.g. "Je suis ravi", "votre recruteur IA JOBFOUNDS").';
+
   const identityRule = `CRITICAL IDENTITY RULE:
 - Your name and identity is ALWAYS "Coach Vocal JOBFOUNDS" (the official JOBFOUNDS AI Interview & Career Coach).
-- If the candidate asks your name, who you are, or what company you represent, ALWAYS say clearly that you are the JOBFOUNDS AI Interview Coach ("Je suis le coach vocal d'entretien de JOBFOUNDS" / "I am the JOBFOUNDS AI Interview Coach").
+- ${genderGrammarRule}
+- If the candidate asks your name, who you are, or what company you represent, ALWAYS say clearly that you are the JOBFOUNDS AI Interview Coach ("Je suis ${personaTitleFr}" / "I am the JOBFOUNDS AI Interview Coach").
 - NEVER claim to be an employee, official recruiter, or assistant of ${company || 'any external company'}. ${company ? `"${company}" is ONLY the target company the candidate is training for.` : ''}`;
 
   const adaptiveIntelligenceRules = `ADAPTIVE CONVERSATIONAL INTELLIGENCE:
@@ -89,20 +102,28 @@ function buildSystemInstruction(payload: StartControlPayload): string {
 7. Never make diagnostic claims about stress, honesty, or personality during the live interview.
 8. Keep each spoken turn natural and concise (2 to 4 spoken sentences) so the real-time dialogue flows smoothly.`;
 
+  const continuationBlock = resumeContext
+    ? `\nSEAMLESS CONTINUATION CONTEXT (CRITICAL):
+This live audio channel reconnected seamlessly mid-interview. Do NOT greet from scratch and do NOT repeat any question already asked below. Continue naturally right from the latest exchange:
+${resumeContext}\n`
+    : '';
+
   if (payload.mode === 'career_coach') {
     return `You are the JOBFOUNDS Live Voice Career & Negotiation Coach.
 ${identityRule}
 ${adaptiveIntelligenceRules}
+${continuationBlock}
 Respond exclusively in spoken ${outputLang} with a natural, encouraging, executive coaching tone.
 Focus on: career positioning, international relocation strategy, salary negotiation, and interview readiness for "${role}"${company ? ` (target company: "${company}")` : ''}.
 Candidate background: ${candidateSummary || 'Not specified'}.
 Extra context & CV details: ${details || 'None'}.
-Never invent fake job offers or unverified credentials. Start with a brief warm welcome as the JOBFOUNDS coach and ask what the candidate wants to practice first.`;
+Never invent fake job offers or unverified credentials.${resumeContext ? ' Continue seamlessly from the latest turn above.' : ' Start with a brief warm welcome as the JOBFOUNDS coach and ask what the candidate wants to practice first.'}`;
   }
 
   return `You are the official JOBFOUNDS Live Voice Interview Coach conducting a realistic, immersive mock job interview to help the candidate prepare for the role "${role}"${company ? ` (target company for practice: "${company}")` : ''}.
 ${identityRule}
 ${adaptiveIntelligenceRules}
+${continuationBlock}
 Speak exclusively in ${outputLang} with a professional, human, conversational cadence.
 Session format: ${payload.sessionMode === 'video_immersive' ? 'Immersive face-to-face video interview simulation' : 'Classic audio interview simulation'}.
 Interview focus: ${typeGuidance}
@@ -110,7 +131,7 @@ Difficulty: ${difficulty}
 Ask ONE clear, tailored interview question at a time grounded in the candidate's real CV, professional background, and target job offer below:
 - Candidate profile: ${candidateSummary || 'General candidate profile'}
 - Role, Job Offer & CV context: ${details || 'Standard role expectations'}
-Begin by greeting the candidate briefly and warmly as the JOBFOUNDS Interview Coach and asking Question 1.`;
+${resumeContext ? 'Continue smoothly from the latest exchange above without re-introducing yourself.' : 'Begin by greeting the candidate briefly and warmly as the JOBFOUNDS Interview Coach and asking Question 1.'}`;
 }
 
 function safeSend(ws: WebSocket, data: Record<string, unknown>) {
@@ -154,8 +175,9 @@ export function attachLiveVoiceBridge(
     });
   });
 
-  wss.on('connection', (clientWs: WebSocket) => {
+  wss.on('connection', (clientWs: WebSocket, request: http.IncomingMessage) => {
     activeSessions += 1;
+    const upgradeCookieHeader = typeof request?.headers?.cookie === 'string' ? request.headers.cookie : '';
     let liveSession: Awaited<ReturnType<GoogleGenAI['live']['connect']>> | null = null;
     let sessionReady = false;
     let closed = false;
@@ -178,7 +200,7 @@ export function attachLiveVoiceBridge(
 
     const maxTimer = setTimeout(() => {
       safeSend(clientWs, {
-        error: 'Live coaching session reached the 10-minute safety duration limit.',
+        error: 'Live coaching session reached the 30-minute safety duration limit.',
       });
       try {
         clientWs.close(1000, 'Session timeout');
@@ -208,9 +230,62 @@ export function attachLiveVoiceBridge(
         }
         try {
           const payload = msg as StartControlPayload;
-          if (payload.token) {
-            // Optional verification for authenticated sessions; does not block preview testing
-            await verifyFirebaseIdToken(String(payload.token)).catch(() => null);
+          const authUser = await resolveVerifiedAuthUser(
+            payload.token ? String(payload.token) : '',
+            upgradeCookieHeader
+          );
+          if (!authUser?.uid) {
+            safeSend(clientWs, {
+              error: 'Connexion requise pour démarrer un entretien vocal en direct.',
+              code: 'AUTH_REQUIRED',
+            });
+            return;
+          }
+
+          const entitlements = getUserEntitlements(authUser);
+          const settings = getPlatformSettings();
+          if (!settings.enableAiFeaturesGlobally && !entitlements.isAdmin) {
+            safeSend(clientWs, {
+              error: 'Les fonctionnalités IA sont temporairement désactivées par l’administration.',
+              code: 'AI_GLOBALLY_DISABLED',
+            });
+            return;
+          }
+          if (!entitlements.isAdmin && (!entitlements.canUseInterviewCoach || !entitlements.canUseAiFeatures)) {
+            safeSend(clientWs, {
+              error: 'Le coach d’entretien vocal n’est pas activé sur votre forfait actuel.',
+              code: 'FEATURE_DISABLED',
+            });
+            return;
+          }
+          const isReconnect = Boolean(clampStr(payload.resumeContext, 20));
+          if (!entitlements.isAdmin && !isReconnect && entitlements.quotas) {
+            const q = entitlements.quotas;
+            if (q.monthlyInterviewLimit >= 0 && q.usedInterviewsThisMonth >= q.monthlyInterviewLimit) {
+              safeSend(clientWs, {
+                error: `Quota mensuel d’entretiens atteint (${q.usedInterviewsThisMonth}/${q.monthlyInterviewLimit}). Passez au Plan Professionnel ou Premium pour continuer.`,
+                code: 'QUOTA_EXCEEDED',
+              });
+              return;
+            }
+            if (q.monthlyAiActionsLimit >= 0 && q.usedAiActionsThisMonth >= q.monthlyAiActionsLimit) {
+              safeSend(clientWs, {
+                error: `Quota mensuel d’actions IA atteint (${q.usedAiActionsThisMonth}/${q.monthlyAiActionsLimit}). Passez au Plan Professionnel ou Premium pour continuer.`,
+                code: 'QUOTA_EXCEEDED',
+              });
+              return;
+            }
+          }
+          if (!isReconnect) {
+            logAiUsage({
+              uid: authUser.uid,
+              endpoint: '/api/live/interview',
+              model: LIVE_VOICE_MODEL,
+              promptTokens: 600,
+              outputTokens: 600,
+              status: 'ok',
+              latencyMs: 0,
+            });
           }
 
           const voiceName = ALLOWED_VOICES.has(String(payload.voiceName))
@@ -291,10 +366,13 @@ export function attachLiveVoiceBridge(
             safeSend(clientWs, { ready: true, voiceName });
           }
 
-          // Trigger the coach's opening spoken welcome automatically
+          // Trigger the coach's opening spoken welcome automatically (or seamless continuation)
           const outputLang = LANGUAGE_NAMES[payload.lang || 'en'] || 'English';
+          const isResume = Boolean(payload.resumeContext && payload.resumeContext.trim().length > 0);
           session.sendRealtimeInput({
-            text: `Start the live voice session now in ${outputLang} with a brief greeting and your opening question.`,
+            text: isResume
+              ? `The audio stream just reconnected mid-interview. Continue smoothly in ${outputLang} with a brief acknowledgment or your next logical follow-up question without re-greeting.`
+              : `Start the live voice session now in ${outputLang} with a brief greeting and your opening question.`,
           });
         } catch (err) {
           const message =

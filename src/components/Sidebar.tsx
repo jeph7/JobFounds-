@@ -12,7 +12,46 @@ import {
 } from 'lucide-react';
 import { CandidateProfile, Lang, WorkspaceTab } from '../types';
 import { SUPPORTED_LANGUAGES, t } from '../i18n';
+import type { BillingEntitlements } from '../utils/api';
 import { BrandLogo } from './ui';
+
+export function resolvePlanBadgeInfo(
+  entitlements: BillingEntitlements | null | undefined,
+  lang: Lang
+): {
+  label: string;
+  tier: 'free' | 'starter' | 'premium';
+  isAdmin: boolean;
+  isPromo: boolean;
+} {
+  const isFr = lang === 'fr';
+  const isAdmin = Boolean(entitlements?.isAdmin);
+  const isPromo = entitlements?.billingSource === 'promotional';
+  const planId = entitlements?.effectivePlanId || 'free';
+
+  if (planId === 'candidate_premium') {
+    return {
+      label: isFr ? 'Plan Premium' : 'Premium Plan',
+      tier: 'premium',
+      isAdmin,
+      isPromo,
+    };
+  }
+  if (planId === 'candidate_starter') {
+    return {
+      label: isFr ? 'Plan Professionnel' : 'Professional Plan',
+      tier: 'starter',
+      isAdmin,
+      isPromo,
+    };
+  }
+  return {
+    label: isFr ? 'Plan Gratuit' : 'Free Plan',
+    tier: 'free',
+    isAdmin,
+    isPromo,
+  };
+}
 
 export type CoreModuleId = 'job_boost' | 'cv_boost' | 'job_board' | 'entretien';
 
@@ -50,6 +89,7 @@ interface SidebarProps {
   alertCount: number;
   messageCount: number;
   signedInEmail: string | null;
+  entitlements?: BillingEntitlements | null;
   isAdmin: boolean;
   onSignIn: () => void;
   mobileOpen: boolean;
@@ -65,6 +105,7 @@ export function Sidebar({
   trackedCount,
   alertCount,
   signedInEmail,
+  entitlements = null,
   isAdmin,
   onSignIn,
   mobileOpen,
@@ -73,6 +114,7 @@ export function Sidebar({
   const tr = t(lang);
   const isFr = lang === 'fr';
   const activeCore = resolveCoreModule(activeTab, careerSubTab);
+  const planInfo = resolvePlanBadgeInfo(entitlements, lang);
 
   const coreModules: Array<{
     key: CoreModuleId;
@@ -254,9 +296,64 @@ export function Sidebar({
         </div>
       </nav>
 
-      {/* Sign-in (guest) & 6-Language Switcher */}
+      {/* Current Plan Status (signed in) or Sign-in (guest) & 6-Language Switcher */}
       <div className="p-4 border-t border-[#E4E9F2] space-y-3 shrink-0 bg-[#F6F9FE]/70">
-        {!signedInEmail && (
+        {signedInEmail ? (
+          <button
+            type="button"
+            onClick={() => handleNav('account')}
+            className={`w-full text-left p-3 rounded-[12px] border transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] ${
+              planInfo.tier === 'premium'
+                ? 'bg-[#0B1220] text-white border-[#0B1220] hover:bg-[#13203A]'
+                : planInfo.tier === 'starter'
+                  ? 'bg-[#EEF4FF] text-[#0B1220] border-[#BFDBFE] hover:border-[#2563EB]'
+                  : 'bg-white text-[#0B1220] border-[#D9E2EC] hover:border-[#2563EB]'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className={`text-[10px] font-bold uppercase tracking-[0.08em] ${
+                  planInfo.tier === 'premium' ? 'text-sky-300' : 'text-[#64748B]'
+                }`}
+              >
+                {isFr ? 'Votre forfait' : 'Your plan'}
+              </span>
+              {planInfo.isAdmin && (
+                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-200">
+                  Admin
+                </span>
+              )}
+              {!planInfo.isAdmin && planInfo.isPromo && (
+                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800">
+                  Promo
+                </span>
+              )}
+            </div>
+            <div
+              className={`text-sm font-bold mt-0.5 truncate ${
+                planInfo.tier === 'premium'
+                  ? 'text-white'
+                  : planInfo.tier === 'starter'
+                    ? 'text-[#1D4ED8]'
+                    : 'text-[#0B1220]'
+              }`}
+            >
+              {planInfo.label}
+            </div>
+            <div
+              className={`text-[11px] truncate mt-0.5 ${
+                planInfo.tier === 'premium' ? 'text-slate-300' : 'text-[#64748B]'
+              }`}
+            >
+              {signedInEmail}
+            </div>
+            {planInfo.tier === 'free' && (
+              <div className="text-[11px] font-semibold text-[#2563EB] mt-1.5">
+                {isFr ? 'Passer à Pro ou Premium →' : 'Upgrade to Pro or Premium →'}
+              </div>
+            )}
+          </button>
+        ) : (
           <button
             type="button"
             onClick={onSignIn}
@@ -309,6 +406,9 @@ export function TopHeader({
   activeTab,
   careerSubTab,
   lang,
+  signedInEmail = null,
+  entitlements = null,
+  onOpenAccount,
   onOpenMobile,
   primaryActionLabel,
   onPrimaryAction,
@@ -316,6 +416,9 @@ export function TopHeader({
   activeTab: WorkspaceTab;
   careerSubTab?: 'tracker' | 'interview' | 'mobility';
   lang: Lang;
+  signedInEmail?: string | null;
+  entitlements?: BillingEntitlements | null;
+  onOpenAccount?: () => void;
   onOpenMobile: () => void;
   primaryActionLabel: string;
   onPrimaryAction: () => void;
@@ -323,6 +426,7 @@ export function TopHeader({
   const tr = t(lang);
   const isFr = lang === 'fr';
   const core = resolveCoreModule(activeTab, careerSubTab);
+  const planInfo = resolvePlanBadgeInfo(entitlements, lang);
 
   const moduleTitle =
     core === 'job_boost'
@@ -338,7 +442,7 @@ export function TopHeader({
             : tr.nav[activeTab];
 
   return (
-    <header className="h-14 sm:h-16 bg-white/95 backdrop-blur-md border-b border-[#E4E9F2] px-4 sm:px-8 flex items-center justify-between gap-4 sm:gap-6 sticky top-0 z-30">
+    <header className="h-14 sm:h-16 bg-white/95 backdrop-blur-md border-b border-[#E4E9F2] px-4 sm:px-8 flex items-center justify-between gap-3 sm:gap-6 sticky top-0 z-30">
       <div className="flex items-center gap-3 min-w-0">
         <button
           type="button"
@@ -366,13 +470,32 @@ export function TopHeader({
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={onPrimaryAction}
-        className="px-4 sm:px-5 h-10 text-xs sm:text-sm font-semibold rounded-full gop-grad-btn whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
-      >
-        {primaryActionLabel}
-      </button>
+      <div className="flex items-center gap-2.5 shrink-0">
+        {signedInEmail && (
+          <button
+            type="button"
+            onClick={onOpenAccount}
+            className={`px-3 h-9 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              planInfo.tier === 'premium'
+                ? 'bg-[#0B1220] text-white border-[#0B1220] hover:bg-[#13203A]'
+                : planInfo.tier === 'starter'
+                  ? 'bg-[#EEF4FF] text-[#1D4ED8] border-[#BFDBFE] hover:border-[#2563EB]'
+                  : 'bg-[#F8FAFC] text-[#334155] border-[#CBD5E1] hover:border-[#2563EB]'
+            }`}
+          >
+            {planInfo.label}
+            {planInfo.isAdmin ? ' · Admin' : ''}
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onPrimaryAction}
+          className="px-4 sm:px-5 h-10 text-xs sm:text-sm font-semibold rounded-full gop-grad-btn whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2563EB] focus-visible:ring-offset-2"
+        >
+          {primaryActionLabel}
+        </button>
+      </div>
     </header>
   );
 }

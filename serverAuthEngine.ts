@@ -43,6 +43,7 @@ import {
 } from './serverSuperAdminDb.ts';
 import { parseDeviceInfoFromRequest, resolveIpGeoForRequest } from './serverGeoIp.ts';
 import { getResendFromEmail } from './serverApplicationEngine.ts';
+import { getUserEntitlements } from './serverBillingEngine.ts';
 import {
   type AuthedRequest,
   BOOTSTRAP_ADMIN_EMAIL,
@@ -1455,10 +1456,23 @@ export function createAuthRouter(): express.Router {
               : undefined,
         });
         // Also mirror workspace CVs/applications if provided so Admin "Voir infos" shows full dossier even when signed in via Email/Password
+        const STANDARD_CV_TEMPLATES = new Set(['modern', 'classic', 'minimalist', 'standard', 'structured']);
+        const sanitizeCvsForPlan = (rawCvs: Record<string, any>[]): Record<string, any>[] => {
+          const entitlements = getUserEntitlements(req.authUser);
+          if (entitlements.isAdmin || entitlements.canUseProCvTemplates) return rawCvs;
+          return rawCvs.map((cv) => {
+            if (!cv || typeof cv !== 'object') return cv;
+            const tpl = String(cv.template || 'modern');
+            if (!STANDARD_CV_TEMPLATES.has(tpl)) {
+              return { ...cv, template: 'modern' };
+            }
+            return cv;
+          });
+        };
         if (body.profile !== undefined || Array.isArray(body.cvs) || Array.isArray(body.applications)) {
           upsertUserWorkspaceData(uid, {
             profile: body.profile !== undefined ? body.profile : undefined,
-            cvs: Array.isArray(body.cvs) ? body.cvs : undefined,
+            cvs: Array.isArray(body.cvs) ? sanitizeCvsForPlan(body.cvs) : undefined,
             applications: Array.isArray(body.applications) ? body.applications : undefined,
             accountRole:
               body.accountRole === 'recruiter' || body.accountRole === 'candidate'
@@ -1492,9 +1506,22 @@ export function createAuthRouter(): express.Router {
     try {
       const uid = req.authUser!.uid;
       const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const STANDARD_CV_TEMPLATES = new Set(['modern', 'classic', 'minimalist', 'standard', 'structured']);
+      let sanitizedCvs = Array.isArray(body.cvs) ? body.cvs : undefined;
+      if (sanitizedCvs) {
+        const entitlements = getUserEntitlements(req.authUser);
+        if (!entitlements.isAdmin && !entitlements.canUseProCvTemplates) {
+          sanitizedCvs = sanitizedCvs.map((cv: unknown) => {
+            if (!cv || typeof cv !== 'object') return cv;
+            const rec = cv as Record<string, unknown>;
+            const tpl = String(rec.template || 'modern');
+            return STANDARD_CV_TEMPLATES.has(tpl) ? rec : { ...rec, template: 'modern' };
+          });
+        }
+      }
       const workspace = upsertUserWorkspaceData(uid, {
         profile: body.profile !== undefined ? body.profile : undefined,
-        cvs: Array.isArray(body.cvs) ? body.cvs : undefined,
+        cvs: sanitizedCvs,
         applications: Array.isArray(body.applications) ? body.applications : undefined,
         watchlist: Array.isArray(body.watchlist) ? body.watchlist : undefined,
         accountRole:

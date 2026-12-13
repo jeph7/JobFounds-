@@ -20,6 +20,7 @@ import {
   attachFirebaseAuth,
   clampStr,
   createRateLimiter,
+  extractClientIp,
   extractDomainFromUrl,
   isAdminAuthUser,
   isSafePublicHttpUrl,
@@ -504,6 +505,42 @@ export function createJobfoundsExpressApp(options: {
           });
           return;
         }
+        const q = entitlements.quotas;
+        if (
+          !entitlements.isAdmin &&
+          q &&
+          q.monthlyAiActionsLimit >= 0 &&
+          q.usedAiActionsThisMonth >= q.monthlyAiActionsLimit
+        ) {
+          res.status(403).json({
+            error: `Quota mensuel d’actions IA atteint (${q.usedAiActionsThisMonth}/${q.monthlyAiActionsLimit}). Passez au Plan Professionnel ou Premium pour continuer.`,
+            code: 'QUOTA_EXCEEDED',
+            feature: 'monthlyAiActions',
+            used: q.usedAiActionsThisMonth,
+            limit: q.monthlyAiActionsLimit,
+            remaining: 0,
+            currentPlan: entitlements.effectivePlanId,
+          });
+          return;
+        }
+        if (
+          usesSearch &&
+          !entitlements.isAdmin &&
+          q &&
+          q.monthlySearchesLimit >= 0 &&
+          q.usedSearchesThisMonth >= q.monthlySearchesLimit
+        ) {
+          res.status(429).json({
+            error: `Quota mensuel de recherches atteint (${q.usedSearchesThisMonth}/${q.monthlySearchesLimit}). Passez au Plan Professionnel ou Premium pour continuer.`,
+            code: 'SEARCH_QUOTA_REACHED',
+            feature: 'monthlySearches',
+            used: q.usedSearchesThisMonth,
+            limit: q.monthlySearchesLimit,
+            remaining: 0,
+            currentPlan: entitlements.effectivePlanId,
+          });
+          return;
+        }
       }
       if (usesSearch && !isSourceEnabled('gemini_google_search')) {
         res.status(503).json({
@@ -577,9 +614,59 @@ export function createJobfoundsExpressApp(options: {
     });
   });
 
-  // REAL-TIME PUBLIC JOB BOARD CONNECTORS (Arbeitnow, Remotive, The Muse)
-  app.post('/api/jobs/feeds', feedsLimiter, async (req, res) => {
+  // Per-IP daily guest search counter so signing out cannot bypass the monthly Free search quota (60/month)
+  const guestFeedSearchBuckets = new Map<string, { count: number; resetAt: number }>();
+  const GUEST_FEED_SEARCH_DAILY_LIMIT = 10;
+  const GUEST_FEED_WINDOW_MS = 24 * 60 * 60_000;
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, b] of guestFeedSearchBuckets.entries()) {
+      if (now >= b.resetAt) guestFeedSearchBuckets.delete(k);
+    }
+  }, 60 * 60_000).unref?.();
+
+  // REAL-TIME PUBLIC JOB BOARD CONNECTORS (Arbeitnow, Remotive, The Muse, etc.)
+  app.post('/api/jobs/feeds', feedsLimiter, async (req: AuthedRequest, res) => {
     try {
+      const startedAt = Date.now();
+      const uid = req.authUser?.uid || null;
+      if (uid) {
+        const entitlements = getUserEntitlements(req.authUser);
+        const q = entitlements.quotas;
+        if (
+          !entitlements.isAdmin &&
+          q &&
+          q.monthlySearchesLimit >= 0 &&
+          q.usedSearchesThisMonth >= q.monthlySearchesLimit
+        ) {
+          res.status(429).json({
+            error: `Quota mensuel de recherches d’offres atteint (${q.usedSearchesThisMonth}/${q.monthlySearchesLimit}). Passez au Plan Professionnel (500/mois) ou Plan Premium (illimité) pour continuer.`,
+            code: 'SEARCH_QUOTA_REACHED',
+            used: q.usedSearchesThisMonth,
+            limit: q.monthlySearchesLimit,
+            remaining: 0,
+            currentPlan: entitlements.effectivePlanId,
+          });
+          return;
+        }
+      } else {
+        const ip = extractClientIp(req);
+        const now = Date.now();
+        const existing = guestFeedSearchBuckets.get(ip);
+        if (!existing || now >= existing.resetAt) {
+          guestFeedSearchBuckets.set(ip, { count: 1, resetAt: now + GUEST_FEED_WINDOW_MS });
+        } else if (existing.count >= GUEST_FEED_SEARCH_DAILY_LIMIT) {
+          res.status(429).json({
+            error: `Limite de recherches découverte atteinte (${GUEST_FEED_SEARCH_DAILY_LIMIT}/jour sans compte). Connectez-vous gratuitement pour accéder à vos 60 recherches mensuelles.`,
+            code: 'GUEST_SEARCH_LIMIT',
+            limit: GUEST_FEED_SEARCH_DAILY_LIMIT,
+          });
+          return;
+        } else {
+          existing.count += 1;
+        }
+      }
+
       const { query = '', country = '', city = '', workMode = '', contractType = '' } =
         req.body ?? {};
       const result = await fetchAggregatedLiveJobFeeds({
@@ -589,6 +676,19 @@ export function createJobfoundsExpressApp(options: {
         workMode: clampStr(workMode, 30),
         contractType: clampStr(contractType, 30),
       });
+
+      if (uid) {
+        logAiUsage({
+          uid,
+          endpoint: 'job:feeds_search',
+          model: 'public_feeds',
+          promptTokens: 0,
+          outputTokens: 0,
+          status: 'ok',
+          latencyMs: Date.now() - startedAt,
+        });
+      }
+
       res.json({
         jobs: result.jobs,
         activeProviders: result.activeProviders,
@@ -785,6 +885,23 @@ Return ONLY a valid JSON object in ${outputLang}:
         });
         return;
       }
+      const q = entitlements.quotas;
+      if (
+        !entitlements.isAdmin &&
+        q &&
+        q.monthlyCvGenerationsLimit >= 0 &&
+        q.usedCvGenerationsThisMonth >= q.monthlyCvGenerationsLimit
+      ) {
+        res.status(403).json({
+          error: `Quota mensuel d’imports / générations CV atteint (${q.usedCvGenerationsThisMonth}/${q.monthlyCvGenerationsLimit}). Passez au Plan Professionnel ou Premium pour un accès illimité.`,
+          code: 'QUOTA_EXCEEDED',
+          feature: 'cv_generation',
+          used: q.usedCvGenerationsThisMonth,
+          limit: q.monthlyCvGenerationsLimit,
+          remaining: 0,
+        });
+        return;
+      }
       next();
     },
     uploadLimiter,
@@ -804,6 +921,23 @@ Return ONLY a valid JSON object in ${outputLang}:
           currentPlan: entitlements.effectivePlanId,
           subscriptionStatus: entitlements.subscriptionStatus,
           feature: 'création guidée de CV',
+        });
+        return;
+      }
+      const q = entitlements.quotas;
+      if (
+        !entitlements.isAdmin &&
+        q &&
+        q.monthlyCvGenerationsLimit >= 0 &&
+        q.usedCvGenerationsThisMonth >= q.monthlyCvGenerationsLimit
+      ) {
+        res.status(403).json({
+          error: `Quota mensuel de générations CV atteint (${q.usedCvGenerationsThisMonth}/${q.monthlyCvGenerationsLimit}). Passez au Plan Professionnel ou Premium pour un accès illimité.`,
+          code: 'QUOTA_EXCEEDED',
+          feature: 'cv_generation',
+          used: q.usedCvGenerationsThisMonth,
+          limit: q.monthlyCvGenerationsLimit,
+          remaining: 0,
         });
         return;
       }
@@ -1953,7 +2087,7 @@ Return ONLY a valid JSON object in ${outputLang}:
   });
 
   // INTERACTIVE LIVE INTERVIEW SIMULATOR
-  app.post('/api/interview/simulate', async (req, res) => {
+  app.post('/api/interview/simulate', async (req: AuthedRequest, res) => {
     try {
       const {
         role = '',
@@ -1965,9 +2099,30 @@ Return ONLY a valid JSON object in ${outputLang}:
         lang = 'en',
       } = req.body ?? {};
 
+      const isOpening = !Array.isArray(history) || history.length === 0;
+      if (isOpening && req.authUser?.uid) {
+        const entitlements = getUserEntitlements(req.authUser);
+        const q = entitlements.quotas;
+        if (
+          !entitlements.isAdmin &&
+          q &&
+          q.monthlyInterviewLimit >= 0 &&
+          q.usedInterviewsThisMonth >= q.monthlyInterviewLimit
+        ) {
+          res.status(403).json({
+            error: `Quota mensuel de simulations d’entretien atteint (${q.usedInterviewsThisMonth}/${q.monthlyInterviewLimit}). Passez au Plan Professionnel ou Premium pour continuer.`,
+            code: 'QUOTA_EXCEEDED',
+            feature: 'interview_simulations',
+            used: q.usedInterviewsThisMonth,
+            limit: q.monthlyInterviewLimit,
+            remaining: 0,
+          });
+          return;
+        }
+      }
+
       const ai = getAiClient();
       const outputLang = getOutputLanguage(lang);
-      const isOpening = !Array.isArray(history) || history.length === 0;
       const questionCount = Array.isArray(history)
         ? history.filter((m: any) => m.speaker === 'interviewer').length
         : 0;
@@ -2063,6 +2218,7 @@ ${questionCount >= 5 ? 'This was the final question. Mark isComplete = true, lea
   // LOW-LATENCY SERVER-SIDE TTS FOR INTERVIEW COACH (gemini-3.8-flash-lite-tts)
   app.post('/api/interview/speak', requireFirebaseAuth, aiLimiter, async (req: AuthedRequest, res) => {
     try {
+      const startedAt = Date.now();
       const entitlements = getUserEntitlements(req.authUser);
       const settings = getPlatformSettings();
       if (!settings.enableAiFeaturesGlobally && !entitlements.isAdmin) {
@@ -2071,6 +2227,22 @@ ${questionCount >= 5 ? 'This was the final question. Mark isComplete = true, lea
       }
       if (!entitlements.isAdmin && !entitlements.canUseInterviewCoach) {
         res.status(403).json({ error: 'Le coach d’entretien n’est pas activé sur votre forfait actuel.' });
+        return;
+      }
+      const speakQuotas = entitlements.quotas;
+      if (
+        !entitlements.isAdmin &&
+        speakQuotas &&
+        speakQuotas.monthlyAiActionsLimit >= 0 &&
+        speakQuotas.usedAiActionsThisMonth >= speakQuotas.monthlyAiActionsLimit
+      ) {
+        res.status(403).json({
+          error: `Quota mensuel d’actions IA atteint (${speakQuotas.usedAiActionsThisMonth}/${speakQuotas.monthlyAiActionsLimit}). Passez au Plan Professionnel ou Premium pour continuer.`,
+          code: 'QUOTA_EXCEEDED',
+          used: speakQuotas.usedAiActionsThisMonth,
+          limit: speakQuotas.monthlyAiActionsLimit,
+          remaining: 0,
+        });
         return;
       }
       const rawText = clampStr(String(req.body?.text || ''), 900);
@@ -2114,6 +2286,15 @@ ${questionCount >= 5 ? 'This was the final question. Mark isComplete = true, lea
         res.status(502).json({ error: 'Speech synthesis returned empty audio.' });
         return;
       }
+      logAiUsage({
+        uid: req.authUser!.uid,
+        endpoint: '/api/interview/speak',
+        model: 'gemini-3.8-flash-lite-tts',
+        promptTokens: Math.ceil(rawText.length / 4),
+        outputTokens: 300,
+        status: 'ok',
+        latencyMs: Date.now() - startedAt,
+      });
       res.json({
         audioBase64: base64Audio,
         mimeType: 'audio/wav',
@@ -2125,12 +2306,13 @@ ${questionCount >= 5 ? 'This was the final question. Mark isComplete = true, lea
     }
   });
 
-  // INTERVIEW FINAL STRUCTURED EVALUATION REPORT + PROGRESS PERSISTENCE
+  // INTERVIEW FINAL STRUCTURED EVALUATION REPORT + PROGRESS PERSISTENCE (verified accounts only — strictly enforces monthly plan quota)
   app.post('/api/interview/report', requireFirebaseAuth, aiLimiter, async (req: AuthedRequest, res) => {
     try {
+      const reportStartedAt = Date.now();
       const uid = req.authUser!.uid;
-      const entitlements = getUserEntitlements(req.authUser);
       const settings = getPlatformSettings();
+      const entitlements = getUserEntitlements(req.authUser);
       if (!settings.enableAiFeaturesGlobally && !entitlements.isAdmin) {
         res.status(503).json({
           error: 'Les fonctionnalités IA sont temporairement désactivées par l’administration.',
@@ -2164,10 +2346,26 @@ ${questionCount >= 5 ? 'This was the final question. Mark isComplete = true, lea
         q.usedInterviewsThisMonth >= q.monthlyInterviewLimit
       ) {
         res.status(403).json({
-          error: `Monthly interview simulation report quota reached (${q.usedInterviewsThisMonth}/${q.monthlyInterviewLimit}). Upgrade your plan to unlock more simulations.`,
+          error: `Quota mensuel de rapports d’entretien atteint (${q.usedInterviewsThisMonth}/${q.monthlyInterviewLimit}). Passez au Plan Professionnel ou Premium pour débloquer plus de simulations.`,
           code: 'QUOTA_EXCEEDED',
           used: q.usedInterviewsThisMonth,
           limit: q.monthlyInterviewLimit,
+          remaining: 0,
+        });
+        return;
+      }
+      if (
+        !entitlements.isAdmin &&
+        q &&
+        q.monthlyAiActionsLimit >= 0 &&
+        q.usedAiActionsThisMonth >= q.monthlyAiActionsLimit
+      ) {
+        res.status(403).json({
+          error: `Quota mensuel d’actions IA atteint (${q.usedAiActionsThisMonth}/${q.monthlyAiActionsLimit}). Passez au Plan Professionnel ou Premium pour continuer.`,
+          code: 'QUOTA_EXCEEDED',
+          feature: 'monthlyAiActions',
+          used: q.usedAiActionsThisMonth,
+          limit: q.monthlyAiActionsLimit,
           remaining: 0,
         });
         return;
@@ -2237,10 +2435,17 @@ ${questionCount >= 5 ? 'This was the final question. Mark isComplete = true, lea
                 typeof behavioralMetrics?.gazeOffCenterRatio === 'number'
                   ? behavioralMetrics.gazeOffCenterRatio
                   : null,
+              faceDetectedRatio:
+                typeof behavioralMetrics?.faceDetectedRatio === 'number'
+                  ? behavioralMetrics.faceDetectedRatio
+                  : null,
+              lookAwayBurstCount: Number(behavioralMetrics?.lookAwayBurstCount || 0),
               postureStabilityNote: clampStr(String(behavioralMetrics?.postureStabilityNote || ''), 240),
               tabSwitchCount: consentIntegrity ? Number(behavioralMetrics?.tabSwitchCount || 0) : 0,
               windowBlurCount: consentIntegrity ? Number(behavioralMetrics?.windowBlurCount || 0) : 0,
               pasteEventCount: consentIntegrity ? Number(behavioralMetrics?.pasteEventCount || 0) : 0,
+              copyEventCount: consentIntegrity ? Number(behavioralMetrics?.copyEventCount || 0) : 0,
+              windowResizeCount: consentIntegrity ? Number(behavioralMetrics?.windowResizeCount || 0) : 0,
             }
           : null;
 
@@ -2556,12 +2761,14 @@ ${consentIntegrity ? '- vigilanceNotes (1-3 strictly neutral, non-accusatory not
         if (
           sanitizedBehavioralContext.tabSwitchCount === 0 &&
           sanitizedBehavioralContext.windowBlurCount === 0 &&
-          sanitizedBehavioralContext.pasteEventCount === 0
+          sanitizedBehavioralContext.pasteEventCount === 0 &&
+          sanitizedBehavioralContext.windowResizeCount === 0 &&
+          sanitizedBehavioralContext.lookAwayBurstCount === 0
         ) {
           fallbackNotes.push(
             isFr
-              ? 'Aucun changement d’onglet, perte de focus ni copier-coller détecté dans la fenêtre d’entretien.'
-              : 'No tab switches, window focus losses, or paste events were observed in the interview window.'
+              ? 'Aucun changement d’onglet, perte de focus, redimensionnement ni copier-coller détecté dans la fenêtre d’entretien.'
+              : 'No tab switches, window focus losses, split-screen resizes, or paste events were observed in the interview window.'
           );
         } else {
           if (sanitizedBehavioralContext.tabSwitchCount > 0) {
@@ -2583,6 +2790,20 @@ ${consentIntegrity ? '- vigilanceNotes (1-3 strictly neutral, non-accusatory not
               isFr
                 ? `${sanitizedBehavioralContext.pasteEventCount} événement(s) de copier-coller détecté(s) dans la zone de saisie.`
                 : `${sanitizedBehavioralContext.pasteEventCount} copy-paste event(s) detected in the response input.`
+            );
+          }
+          if (sanitizedBehavioralContext.windowResizeCount > 0) {
+            fallbackNotes.push(
+              isFr
+                ? `${sanitizedBehavioralContext.windowResizeCount} redimensionnement(s) notable(s) de fenêtre (type écran scindé) observé(s).`
+                : `${sanitizedBehavioralContext.windowResizeCount} notable window resize / split-screen adjustment(s) observed.`
+            );
+          }
+          if (sanitizedBehavioralContext.cameraEnabled && sanitizedBehavioralContext.lookAwayBurstCount > 0) {
+            fallbackNotes.push(
+              isFr
+                ? `${sanitizedBehavioralContext.lookAwayBurstCount} détournement(s) prolongé(s) de l’axe caméra (>2,4 s) pendant les réponses (indice incertain, non concluant).`
+                : `${sanitizedBehavioralContext.lookAwayBurstCount} sustained off-camera glance(s) (>2.4s) during responses (uncertain indicator, non-conclusive).`
             );
           }
         }
@@ -2607,10 +2828,21 @@ ${consentIntegrity ? '- vigilanceNotes (1-3 strictly neutral, non-accusatory not
         report: reportPayload,
       });
 
+      logAiUsage({
+        uid,
+        endpoint: '/api/interview/report',
+        model: MODEL,
+        promptTokens: 1200,
+        outputTokens: 900,
+        status: 'ok',
+        latencyMs: Date.now() - reportStartedAt,
+      });
+
       const updatedEntitlements = getUserEntitlements(req.authUser);
       res.json({
         session: saved,
         quotas: updatedEntitlements.quotas,
+        savedToHistory: true,
       });
     } catch (err) {
       const { status, message } = formatApiError(err);

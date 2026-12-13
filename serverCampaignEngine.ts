@@ -26,6 +26,7 @@ import {
   listCompanies,
   listHrContacts,
   listOpenEmployerJobs,
+  listUserCampaignActivityLogs,
   logAiUsage,
   logCampaignActivity,
   recordSourceCall,
@@ -48,6 +49,7 @@ import {
   type CandidateFormContext,
   generateScreeningQuestionAnswers,
   inspectEmployerApplicationForm,
+  isAggregatorListingUrl,
 } from './serverAtsFormEngine.ts';
 import { getUserEntitlements } from './serverBillingEngine.ts';
 import { discoverPublicJobsFromCareerUrl, monitorCompanyCareerPage } from './serverCareerMonitor.ts';
@@ -1512,6 +1514,12 @@ export async function runDualEngineCampaignCycle(params: {
   const entitlements = getUserEntitlements(params.authUser);
   const trigger = params.trigger || 'manual';
 
+  // Strict server-side plan verification (blocks Free or expired accounts even in background cron/worker runs)
+  const maxActiveCampaigns = entitlements.quotas?.maxActiveCampaigns ?? 0;
+  if (!entitlements.isAdmin && (!entitlements.isStarterOrAbove || maxActiveCampaigns === 0)) {
+    throw new Error('PLAN_REQUIRED');
+  }
+
   // Enforce monthly search quota for manual scans (unless unlimited/-1 or admin)
   if (
     !entitlements.isAdmin &&
@@ -1679,7 +1687,44 @@ export async function runDualEngineCampaignCycle(params: {
     rankedCandidates.push({ opp, scored });
   }
 
-  rankedCandidates.sort((a, b) => b.scored.score - a.scored.score);
+  // Prioritize genuinely submittable channels (JOBFOUNDS Direct, Direct-Submit Recruitee/Workable, Verified HR Email, Official Non-Aggregator Portals)
+  // AND enforce multi-source diversity so no single aggregator (like Adzuna) monopolizes the campaign!
+  const getActionabilityTier = (opp: DiscoveredCampaignCandidate): number => {
+    const lowUrl = (opp.officialUrl || '').toLowerCase();
+    const lowSrc = (opp.sourceName || '').toLowerCase();
+    if (opp.channel === 'jobfounds_direct') return 5;
+    if (lowUrl.includes('.recruitee.com') || lowUrl.includes('apply.workable.com') || lowSrc.includes('direct ats')) return 4;
+    if (opp.channel === 'resend_email' && opp.recipientEmail) return 4;
+    if (!isAggregatorListingUrl(opp.officialUrl)) return 2;
+    return 0;
+  };
+
+  const getCampaignSourceBucket = (opp: DiscoveredCampaignCandidate): string => {
+    const low = (opp.sourceName || '').toLowerCase();
+    if (opp.engineSource === 'employer_direct') return 'jobfounds_direct';
+    if (low.includes('direct ats (recruitee)') || low.includes('direct ats (workable)')) return 'direct_ats';
+    if (low.includes('adzuna')) return 'adzuna';
+    if (low.includes('jooble')) return 'jooble';
+    if (opp.engineSource === 'hidden_discovery') return 'hidden_discovery';
+    if (low.includes('official ats')) return 'official_ats';
+    if (low.includes('reliefweb')) return 'reliefweb';
+    if (low.includes('himalayas')) return 'himalayas';
+    if (low.includes('jobicy')) return 'jobicy';
+    if (low.includes('remotive')) return 'remotive';
+    if (low.includes('working nomads')) return 'workingnomads';
+    if (low.includes('remoteok')) return 'remoteok';
+    if (low.includes('we work remotely')) return 'wwr';
+    if (low.includes('arbeitnow')) return 'arbeitnow';
+    if (low.includes('muse')) return 'themuse';
+    return 'other';
+  };
+
+  rankedCandidates.sort((a, b) => {
+    // Give directly submittable offers a clear tie-break / priority boost among strong matches
+    const aEffective = a.scored.score + getActionabilityTier(a.opp) * 3;
+    const bEffective = b.scored.score + getActionabilityTier(b.opp) * 3;
+    return bEffective - aEffective;
+  });
 
   const effectiveMinScore =
     campaign.minMatchScore && campaign.minMatchScore !== 70
@@ -1687,18 +1732,69 @@ export async function runDualEngineCampaignCycle(params: {
       : 60;
   const MAX_PERSISTED_OFFERS = 200;
 
-  // Select up to 200 offers (all matched offers prioritized; small verified tail if scarce)
+  // Diversify across providers before capping so Adzuna never crowds out Official ATS / Direct / Multi-Provider feeds
+  const matchedPool = rankedCandidates.filter(
+    (item) => item.scored.score >= effectiveMinScore && !item.scored.dealbreakerFailed
+  );
+  const tailPool = rankedCandidates.filter(
+    (item) => !(item.scored.score >= effectiveMinScore && !item.scored.dealbreakerFailed)
+  );
+  const nonAggregatorMatchedCount = matchedPool.filter((i) => {
+    const b = getCampaignSourceBucket(i.opp);
+    return b !== 'adzuna' && b !== 'jooble';
+  }).length;
+
+  let orderedMatched = matchedPool;
+  if (nonAggregatorMatchedCount >= 6) {
+    const byBucket = new Map<string, typeof matchedPool>();
+    const bucketNames: string[] = [];
+    for (const item of matchedPool) {
+      const b = getCampaignSourceBucket(item.opp);
+      if (!byBucket.has(b)) {
+        byBucket.set(b, []);
+        bucketNames.push(b);
+      }
+      byBucket.get(b)!.push(item);
+    }
+    bucketNames.sort((a, b) => {
+      const prio = (k: string) =>
+        k === 'jobfounds_direct' ? 0 : k === 'direct_ats' ? 1 : k === 'hidden_discovery' ? 2 : k === 'official_ats' ? 3 : k === 'adzuna' || k === 'jooble' ? 9 : 4;
+      return prio(a) - prio(b);
+    });
+    const maxAggregatorSlots = Math.max(15, Math.min(40, Math.ceil(nonAggregatorMatchedCount * 0.6)));
+    let aggTaken = 0;
+    orderedMatched = [];
+    let moved = true;
+    while (moved && orderedMatched.length < MAX_PERSISTED_OFFERS) {
+      moved = false;
+      for (const b of bucketNames) {
+        const arr = byBucket.get(b);
+        if (!arr || arr.length === 0) continue;
+        if ((b === 'adzuna' || b === 'jooble') && aggTaken >= maxAggregatorSlots) continue;
+        orderedMatched.push(arr.shift()!);
+        if (b === 'adzuna' || b === 'jooble') aggTaken++;
+        moved = true;
+        if (orderedMatched.length >= MAX_PERSISTED_OFFERS) break;
+      }
+    }
+  }
+
+  // Select up to 200 offers (all diversified matched offers prioritized; small verified tail if scarce)
   const selectedCandidates: Array<{
     opp: DiscoveredCampaignCandidate;
     scored: ReturnType<typeof scoreOpportunityForCampaign>;
     isMatched: boolean;
   }> = [];
 
-  for (const item of rankedCandidates) {
-    const isMatched = item.scored.score >= effectiveMinScore && !item.scored.dealbreakerFailed;
-    if (!isMatched && selectedCandidates.length >= 25) continue;
-    selectedCandidates.push({ ...item, isMatched });
+  for (const item of orderedMatched) {
+    selectedCandidates.push({ ...item, isMatched: true });
     if (selectedCandidates.length >= MAX_PERSISTED_OFFERS) break;
+  }
+  if (selectedCandidates.length < 25) {
+    for (const item of tailPool) {
+      selectedCandidates.push({ ...item, isMatched: false });
+      if (selectedCandidates.length >= 25) break;
+    }
   }
 
   // For Premium auto-apply runs: resolve corporate official website (including for ATS/aggregator jobs
@@ -2198,6 +2294,47 @@ export async function executeSingleCampaignApplication(params: {
     };
   }
 
+  // Re-verify live Premium entitlement & monthly auto-apply quota before every paced dispatch
+  const liveEntitlements = getUserEntitlements({
+    uid: params.userId,
+    email: params.candidateEmail || '',
+    emailVerified: true,
+  });
+  const canStillAutoApply = Boolean(
+    liveEntitlements.isAdmin ||
+      (liveEntitlements.isPremium && liveEntitlements.canUseAutoApply)
+  );
+  const remainingAutoQuota = liveEntitlements.quotas?.remainingAuto;
+  if (
+    !canStillAutoApply ||
+    (!liveEntitlements.isAdmin &&
+      remainingAutoQuota !== null &&
+      remainingAutoQuota !== undefined &&
+      remainingAutoQuota <= 0)
+  ) {
+    const oppExisting = getCampaignOpportunityById(params.opportunityId, params.userId);
+    const updated = oppExisting
+      ? updateCampaignOpportunityStatus({
+          campaignId: campaign.id,
+          opportunityId: oppExisting.id,
+          userId: params.userId,
+          status: 'prepared',
+          scheduledSendAt: null,
+          note: !canStillAutoApply
+            ? 'Envoi automatique interrompu : Plan Premium actif requis.'
+            : 'Quota mensuel d’envois automatiques atteint pour ce mois.',
+        })
+      : null;
+    return {
+      outcome: 'skipped',
+      message: !canStillAutoApply
+        ? 'Plan Premium requis pour l’envoi automatique.'
+        : 'Quota mensuel d’envois automatiques atteint.',
+      answeredQuestionsCount: oppExisting?.formAnswers.length || 0,
+      updatedOpportunity: updated,
+    };
+  }
+
   const opp = getCampaignOpportunityById(params.opportunityId, params.userId);
   if (!opp) {
     return { outcome: 'skipped', message: 'Offre introuvable.', answeredQuestionsCount: 0, updatedOpportunity: null };
@@ -2348,8 +2485,10 @@ export async function executeSingleCampaignApplication(params: {
     }
   }
   const storedFormAnswers = toStoredAnswers(formAnswers);
+  const effectiveApplyUrl =
+    sanitizeHttpUrl(inspectedForm?.applyUrl || inspectedForm?.resolvedUrl || '') || opp.officialUrl;
 
-  // Step 2: Try real direct ATS form submission first if supported (Recruitee / Workable)
+  // Step 2: Try real direct form submission first if supported (Recruitee, Workable, OR simple public HTML <form> without CAPTCHA/login)
   if (inspectedForm && inspectedForm.directSubmitSupported && candidateEmail) {
     try {
       const atsRes = await submitRealApplication({
@@ -2363,7 +2502,7 @@ export async function executeSingleCampaignApplication(params: {
         roleTitle: opp.roleTitle,
         opportunityType: opp.engineSource === 'hidden_discovery' ? 'hidden_opportunity' : 'published_job',
         channel: 'ats_form',
-        officialUrl: opp.officialUrl,
+        officialUrl: effectiveApplyUrl,
         subject: `Candidature — ${opp.roleTitle} (${opp.companyName})`,
         coverLetter: baseCoverLetter,
         cvVersionName: tailoredPdf.filename,
@@ -2499,7 +2638,7 @@ export async function executeSingleCampaignApplication(params: {
     }
   }
 
-  // Step 4: Dedicated HR / Recruiting Email (strictly verified HR address — NEVER generic info@/contact@)
+  // Step 4: Dedicated HR / Recruiting Email (strictly verified HR address + DNS MX — NEVER generic info@/contact@)
   const resendReady = getResendConfigStatus().ready;
   let dedicatedHrEmail = isDedicatedRecruitingEmail(params.recipientEmailHint || '')
     ? String(params.recipientEmailHint).trim().toLowerCase()
@@ -2510,6 +2649,33 @@ export async function executeSingleCampaignApplication(params: {
     const hrContact = knownContacts.find((c) => c.publicEmail && c.mxVerified && isDedicatedRecruitingEmail(c.publicEmail));
     if (hrContact?.publicEmail) {
       dedicatedHrEmail = hrContact.publicEmail.trim().toLowerCase();
+    }
+  }
+
+  // 4B: Check real HR email discovered directly on the resolved employer job page (verify DNS MX!)
+  if (!dedicatedHrEmail && inspectedForm?.discoveredHrEmail && isDedicatedRecruitingEmail(inspectedForm.discoveredHrEmail)) {
+    const candEmail = inspectedForm.discoveredHrEmail.trim().toLowerCase();
+    const emailDom = candEmail.split('@')[1] || '';
+    if (emailDom) {
+      const mx = await verifyCorporateDomainMx(emailDom).catch(() => ({ verified: false }));
+      if (mx.verified) {
+        dedicatedHrEmail = candEmail;
+      }
+    }
+  }
+
+  // 4C: If we unwrapped an aggregator redirect to a REAL corporate website, probe its /careers /recrutement /jobs pages live for a verified HR email
+  if (!dedicatedHrEmail && resendReady && effectiveApplyUrl && !isAggregatorListingUrl(effectiveApplyUrl)) {
+    const resolvedDomain = extractDomainFromUrl(effectiveApplyUrl);
+    if (resolvedDomain && !isAggregatorOrAtsHost(resolvedDomain)) {
+      const liveProbedEmail = await probePublicCorporateRecruitingEmail({
+        officialUrl: effectiveApplyUrl,
+        companyName: opp.companyName,
+        companyId: opp.companyId || undefined,
+      }).catch(() => '');
+      if (liveProbedEmail && isDedicatedRecruitingEmail(liveProbedEmail)) {
+        dedicatedHrEmail = liveProbedEmail.trim().toLowerCase();
+      }
     }
   }
 
@@ -2540,7 +2706,7 @@ export async function executeSingleCampaignApplication(params: {
           opportunityType: opp.engineSource === 'hidden_discovery' ? 'hidden_opportunity' : 'published_job',
           channel: 'resend_email',
           recipientEmail: dedicatedHrEmail,
-          officialUrl: opp.officialUrl,
+          officialUrl: effectiveApplyUrl,
           subject: `Candidature — ${opp.roleTitle} (${opp.companyName})`,
           coverLetter: `${baseCoverLetter}${qaAppendix}`,
           cvVersionName: tailoredPdf.filename,
@@ -2626,13 +2792,40 @@ export async function executeSingleCampaignApplication(params: {
     }
   }
 
-  // Step 5: Honest Portal Handoff (CAPTCHA / login / account creation required on employer portal)
-  // Automatically email the candidate their tailored PDF CV, direct official link, cover letter & pre-filled answers!
+  // Step 5: Honest, Non-Spammy Portal Handoff
+  // CRITICAL INTEGRITY & ANTI-SPAM RULES:
+  //   1. Report the EXACT real reason (CAPTCHA vs login/account vs interactive external portal vs aggregator link). NEVER lie!
+  //   2. NEVER spam the candidate's inbox with 80 consecutive emails! Only send an automatic handoff email when
+  //      a genuine employer portal requires CAPTCHA / login (or direct interactive completion on a non-aggregator site),
+  //      capped at max 5 automatic handoff emails per campaign per 24 hours. All other offers stay cleanly ready in the dashboard!
   const providerLabel = inspectedForm?.providerLabel || 'Portail officiel employeur';
   const candidateLocation = clampStr(selectedCv?.location || profile?.location || '', 140);
+  const blockReason: 'captcha' | 'login_required' | 'external_portal_unsupported' | 'aggregator_blocked' | 'unreachable' =
+    inspectedForm?.blockReason && inspectedForm.blockReason !== 'none'
+      ? inspectedForm.blockReason
+      : inspectedForm?.captchaDetected
+        ? 'captcha'
+        : inspectedForm?.loginRequired
+          ? 'login_required'
+          : isAggregatorListingUrl(effectiveApplyUrl)
+            ? 'aggregator_blocked'
+            : 'external_portal_unsupported';
+
+  const MAX_AUTO_HANDOFF_EMAILS_24H = 5;
+  const recentLogs = listUserCampaignActivityLogs(params.userId, campaign.id, 100);
+  const cutoff24h = Date.now() - 24 * 60 * 60_000;
+  const recentHandoffEmails24h = recentLogs.filter((entry) => {
+    const ts = Date.parse(entry.createdAt || '');
+    return Number.isFinite(ts) && ts >= cutoff24h && Boolean(entry.metadata?.handoffEmailSent);
+  }).length;
+
+  const isTrueActionablePortal =
+    blockReason === 'captcha' ||
+    blockReason === 'login_required' ||
+    (blockReason === 'external_portal_unsupported' && !isAggregatorListingUrl(effectiveApplyUrl));
 
   let handoffEmailSent = false;
-  if (candidateEmail) {
+  if (candidateEmail && isTrueActionablePortal && recentHandoffEmails24h < MAX_AUTO_HANDOFF_EMAILS_24H) {
     const emailOutcome = await sendCandidatePortalActionEmail({
       toEmail: candidateEmail,
       candidateName,
@@ -2643,7 +2836,8 @@ export async function executeSingleCampaignApplication(params: {
       roleTitle: opp.roleTitle,
       location: opp.location,
       providerLabel,
-      officialUrl: opp.officialUrl,
+      blockReason,
+      officialUrl: effectiveApplyUrl,
       coverLetter: baseCoverLetter,
       formAnswers: storedFormAnswers.map((qa) => ({ label: qa.label, answer: qa.answer })),
       cvAttachment: {
@@ -2654,11 +2848,27 @@ export async function executeSingleCampaignApplication(params: {
     handoffEmailSent = emailOutcome.sent;
   }
 
+  const honestReasonPrefix =
+    blockReason === 'captcha'
+      ? `Protection anti-bot (CAPTCHA) détectée sur ${providerLabel}`
+      : blockReason === 'login_required'
+        ? `Création de compte ou connexion requise sur ${providerLabel}`
+        : blockReason === 'aggregator_blocked'
+          ? `Offre hébergée sur agrégateur externe (${providerLabel}) sans canal d’envoi direct`
+          : `Formulaire interactif sur ${providerLabel} sans API de soumission directe`;
+
   const handoffNote = handoffEmailSent
-    ? `Ce portail (${providerLabel}) demande la création d’un compte candidat : votre CV PDF, le lien direct de l’offre et vos réponses ont été envoyés par e-mail à ${candidateEmail}.`
+    ? `${honestReasonPrefix} : votre CV PDF, le lien direct (${effectiveApplyUrl}) et vos réponses ont été envoyés à ${candidateEmail}.`
     : formAnswers.length > 0
-      ? `Formulaire ${providerLabel} analysé — ${formAnswers.length} question(s) pré-remplie(s) depuis votre CV. Ouvrez le portail pour créer votre compte et finaliser en 1 clic.`
-      : `CV PDF sur mesure et lettre prêts — création de compte ou validation requise sur ${providerLabel}.`;
+      ? `${honestReasonPrefix} — ${formAnswers.length} question(s) pré-remplie(s) prêtes dans votre tableau de bord (aucun spam e-mail envoyé).`
+      : `${honestReasonPrefix} — CV PDF et lettre prêts dans votre tableau de bord pour postuler en 1 clic sur le lien direct.`;
+
+  const activityTitle =
+    blockReason === 'captcha'
+      ? `CAPTCHA détecté — ${opp.companyName}`
+      : blockReason === 'login_required'
+        ? `Compte employeur requis — ${opp.companyName}`
+        : `Finalisation portail — ${opp.companyName}`;
 
   const updated = updateCampaignOpportunityStatus({
     campaignId: campaign.id,
@@ -2666,7 +2876,7 @@ export async function executeSingleCampaignApplication(params: {
     userId: params.userId,
     status: 'action_required',
     deliveryMethod: inspectedForm?.provider ? `ats_${inspectedForm.provider}` : 'official_portal',
-    tailoredCvNote: `CV PDF (${tailoredPdf.filename}) ${handoffEmailSent ? 'envoyé par e-mail avec lien direct' : 'prêt'}${formAnswers.length > 0 ? ` · ${formAnswers.length} question(s) pré-remplie(s)` : ''}.`,
+    tailoredCvNote: `CV PDF (${tailoredPdf.filename}) ${handoffEmailSent ? 'envoyé par e-mail avec lien direct' : 'prêt dans votre espace'}${formAnswers.length > 0 ? ` · ${formAnswers.length} question(s) pré-remplie(s)` : ''}.`,
     formAnswers: storedFormAnswers,
     scheduledSendAt: null,
     note: handoffNote,
@@ -2677,31 +2887,32 @@ export async function executeSingleCampaignApplication(params: {
     campaignId: campaign.id,
     campaignName: campaign.name,
     eventType: 'application_status_updated',
-    title: `Compte employeur requis — ${opp.companyName}`,
+    title: activityTitle,
     description: handoffEmailSent
-      ? `${opp.roleTitle} · CV PDF + lien direct envoyés par e-mail à ${candidateEmail} pour finalisation rapide.`
-      : `${opp.roleTitle} · Formulaire ${providerLabel} préparé pour finalisation sur le portail officiel.`,
+      ? `${opp.roleTitle} · CV PDF + lien direct envoyés par e-mail à ${candidateEmail}.`
+      : `${opp.roleTitle} · ${honestReasonPrefix} (dossier prêt dans votre espace JOBFOUNDS).`,
     metadata: {
       opportunityId: opp.id,
       provider: inspectedForm?.provider || 'official_portal',
-      officialUrl: opp.officialUrl,
+      blockReason,
+      officialUrl: effectiveApplyUrl,
       handoffEmailSent,
       answeredQuestions: formAnswers.length,
     },
   });
 
-  createNotification({
-    uid: params.userId,
-    type: 'application_update',
-    title: `Compte employeur requis : ${opp.roleTitle} (${opp.companyName})`,
-    body: handoffEmailSent
-      ? `Nous vous avons envoyé votre CV PDF et le lien direct par e-mail (${candidateEmail}) pour créer votre compte sur ${providerLabel} et soumettre vos infos en 1 fois.`
-      : `Ouvrez l’offre sur ${providerLabel} pour créer votre compte candidat et coller vos infos préparées.`,
-    companyName: opp.companyName,
-    evidenceUrl: opp.officialUrl || undefined,
-    classification: 'confirmed_job',
-    channelStatus: { inApp: true, emailSent: handoffEmailSent, pushReady: true },
-  });
+  if (handoffEmailSent) {
+    createNotification({
+      uid: params.userId,
+      type: 'application_update',
+      title: `${activityTitle} (${opp.roleTitle})`,
+      body: `${honestReasonPrefix}. Nous vous avons envoyé votre CV PDF et le lien direct par e-mail (${candidateEmail}).`,
+      companyName: opp.companyName,
+      evidenceUrl: effectiveApplyUrl || undefined,
+      classification: 'confirmed_job',
+      channelStatus: { inApp: true, emailSent: true, pushReady: true },
+    });
+  }
 
   return {
     outcome: 'action_required',

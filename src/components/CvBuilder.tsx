@@ -49,6 +49,7 @@ import {
   CV_LAYOUT_OPTIONS,
   CV_TEMPLATES,
   CvTemplateDefinition,
+  isProCvTemplate,
   loadCvPhoto,
   resolveCvTemplate,
   saveCvPhoto,
@@ -503,6 +504,15 @@ export function CvBuilder({
 
   const handleApplyTemplate = (tpl: CvTemplateDefinition) => {
     if (!currentCv) return;
+    if (isProCvTemplate(tpl.id) && !canUseProTemplates) {
+      setImportError(
+        isFr
+          ? `Le modèle professionnel « ${tpl.nameFr} » est réservé au Plan Premium (29,99 $ / mois). Passez au Plan Premium pour l’appliquer et l’exporter.`
+          : `The Pro template "${tpl.nameEn}" is reserved for the Premium Plan ($29.99/mo). Upgrade to Premium to apply and export it.`
+      );
+      onUpgradePlan?.();
+      return;
+    }
     // Strictly preserve ALL user data when transforming the active CvDocument structure
     patchCurrentCv({
       template: tpl.id,
@@ -873,6 +883,16 @@ export function CvBuilder({
 
   const handleExportPdf = async () => {
     if (!currentCv) return;
+    const targetTemplateId = previewTemplate?.id ?? currentCv.template;
+    if (isProCvTemplate(targetTemplateId) && !canUseProTemplates) {
+      setImportError(
+        isFr
+          ? 'L’export PDF avec un modèle professionnel JOBFOUNDS est réservé au Plan Premium. Sélectionnez un modèle standard (Sauge Éditorial, Minimaliste ou Classique) ou passez au Plan Premium.'
+          : 'PDF export using a JOBFOUNDS Pro template is reserved for the Premium Plan. Switch to a standard template or upgrade to Premium.'
+      );
+      onUpgradePlan?.();
+      return;
+    }
     setExportingPdf(true);
     try {
       const resolvedPhoto =
@@ -898,6 +918,16 @@ export function CvBuilder({
 
   const handleExportWord = async () => {
     if (!currentCv) return;
+    const targetTemplateId = previewTemplate?.id ?? currentCv.template;
+    if (isProCvTemplate(targetTemplateId) && !canUseProTemplates) {
+      setImportError(
+        isFr
+          ? 'L’export Word avec un modèle professionnel JOBFOUNDS est réservé au Plan Premium. Sélectionnez un modèle standard ou passez au Plan Premium.'
+          : 'Word export using a JOBFOUNDS Pro template is reserved for the Premium Plan. Switch to a standard template or upgrade to Premium.'
+      );
+      onUpgradePlan?.();
+      return;
+    }
     setExportingWord(true);
     try {
       const resolvedPhoto =
@@ -1544,6 +1574,7 @@ export function CvBuilder({
           previewTemplateId={previewTemplate?.id ?? null}
           onPreviewTemplate={setPreviewTemplate}
           onSelectTemplate={handleApplyTemplate}
+          canUseProTemplates={canUseProTemplates}
           variant="full"
         />
       )}
@@ -2218,10 +2249,20 @@ export function CvBuilder({
                       <button
                         type="button"
                         onClick={() => handleApplyTemplate(previewTemplate)}
-                        className="inline-flex items-center gap-1 rounded-lg bg-[#06132F] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#102B52] whitespace-nowrap cursor-pointer"
+                        className={`inline-flex items-center gap-1 rounded-lg px-3 py-1 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+                          isProCvTemplate(previewTemplate.id) && !canUseProTemplates
+                            ? 'bg-amber-600 text-white hover:bg-amber-700'
+                            : 'bg-[#06132F] text-white hover:bg-[#102B52]'
+                        }`}
                       >
                         <Check className="h-3 w-3" />
-                        {isFr ? 'Finaliser ce modèle' : 'Finalize template'}
+                        {isProCvTemplate(previewTemplate.id) && !canUseProTemplates
+                          ? isFr
+                            ? 'Débloquer (Premium)'
+                            : 'Unlock (Premium)'
+                          : isFr
+                            ? 'Finaliser ce modèle'
+                            : 'Finalize template'}
                       </button>
                     </div>
                   </div>
@@ -2238,6 +2279,7 @@ export function CvBuilder({
                         setPreviewTemplate(tpl && tpl.id !== activeTemplateDef.id ? tpl : null)
                       }
                       onSelectTemplate={handleApplyTemplate}
+                      canUseProTemplates={canUseProTemplates}
                       variant="strip"
                     />
                   </div>

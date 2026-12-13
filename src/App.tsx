@@ -1771,6 +1771,7 @@ export default function App() {
         alertCount={alertCount}
         messageCount={conversations.length}
         signedInEmail={verifiedAccount?.email ?? null}
+        entitlements={entitlements}
         isAdmin={isAdmin}
         onSignIn={handleOpenLoginModal}
         mobileOpen={mobileMenuOpen}
@@ -1783,6 +1784,9 @@ export default function App() {
             activeTab={activeTab}
             careerSubTab={careerSubTab}
             lang={lang}
+            signedInEmail={verifiedAccount?.email ?? null}
+            entitlements={entitlements}
+            onOpenAccount={() => handleSelectWorkspaceTab('account')}
             onOpenMobile={() => setMobileMenuOpen(true)}
             primaryActionLabel={tr.topActions[activeTab]}
             onPrimaryAction={() => void handleTopPrimaryAction()}

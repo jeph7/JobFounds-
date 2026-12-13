@@ -801,43 +801,57 @@ export function AccountPrivacyHub({
             </div>
           )}
 
-          {billing?.subscription && billing.subscription.status !== 'free' && (
-            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-lg bg-jf-ice/60 border border-jf-border text-xs text-jf-navy">
+          {user && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-lg bg-jf-ice/75 border border-jf-border text-xs text-jf-navy">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold">
-                  {L(lang, 'Abonnement actuel :', 'Current subscription:')}
+                  {L(lang, 'Forfait actuel :', 'Current plan:')}
                 </span>
-                <span>
-                  {billing.subscription.planId === 'candidate_premium'
-                    ? L(lang, 'Plan Premium', 'Candidate Premium')
-                    : billing.subscription.planId === 'candidate_starter'
-                      ? L(lang, 'Plan Professional', 'Candidate Professional')
-                      : L(lang, 'Gratuit', 'Free')}
+                <span className="font-bold text-jf-blue">
+                  {(billing?.entitlements?.effectivePlanId || billing?.subscription?.planId) ===
+                  'candidate_premium'
+                    ? L(lang, 'Plan Premium', 'Premium Plan')
+                    : (billing?.entitlements?.effectivePlanId || billing?.subscription?.planId) ===
+                        'candidate_starter'
+                      ? L(lang, 'Plan Professionnel', 'Professional Plan')
+                      : L(lang, 'Plan Gratuit', 'Free Plan')}
                 </span>
                 <span>·</span>
-                <span className="font-semibold uppercase text-jf-blue">
-                  {billing.subscription.status}
+                <span className="font-semibold uppercase text-slate-600">
+                  {billing?.entitlements?.isAdmin
+                    ? L(lang, 'Accès Administrateur', 'Admin Access')
+                    : billing?.subscription?.status && billing.subscription.status !== 'free'
+                      ? billing.subscription.status
+                      : L(lang, 'Actif (Gratuit)', 'Active (Free)')}
                 </span>
-                {billing.subscription.billingSource === 'promotional' && (
+                {billing?.subscription?.billingSource === 'promotional' && (
                   <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-semibold text-[11px]">
                     <Ticket className="w-3 h-3" />
                     {L(lang, 'Promotionnel', 'Promotional')}
                   </span>
                 )}
-                {billing.subscription.grantReason && (
+                {billing?.subscription?.grantReason && (
                   <span className="text-[11px] text-slate-600">
                     ({billing.subscription.grantReason})
                   </span>
                 )}
               </div>
-              {billing.subscription.currentPeriodEnd ? (
+              {billing?.subscription?.currentPeriodEnd ? (
                 <span className="text-slate-600">
                   {L(lang, 'Renouvellement / échéance :', 'Renewal / period end:')}{' '}
                   {billing.subscription.currentPeriodEnd.slice(0, 10)}
                 </span>
-              ) : billing.subscription.billingSource === 'promotional' ? (
+              ) : billing?.subscription?.billingSource === 'promotional' ? (
                 <span className="text-slate-600">
                   {L(lang, 'Offert · Sans facturation Stripe', 'Complimentary · No Stripe billing')}
+                </span>
+              ) : (billing?.entitlements?.effectivePlanId || 'free') === 'free' ? (
+                <span className="text-slate-600">
+                  {L(
+                    lang,
+                    '5 candidatures manuelles/mois · 0 campagne Job-Boost',
+                    '5 manual applications/month · 0 Job-Boost campaigns'
+                  )}
                 </span>
               ) : null}
             </div>

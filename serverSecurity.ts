@@ -207,6 +207,29 @@ export async function attachFirebaseAuth(
   next();
 }
 
+/**
+ * Verifies a caller from either a raw Bearer/JWT token or an HttpOnly jf_session cookie header.
+ * Used by WebSocket upgrade/start handlers (e.g., Live Voice Interview) to enforce the same
+ * server-side identity and plan quotas as HTTP routes.
+ */
+export async function resolveVerifiedAuthUser(
+  rawToken?: string,
+  cookieHeader?: string
+): Promise<VerifiedAuthUser | null> {
+  const cleanToken = (rawToken || '').trim();
+  if (cleanToken) {
+    const appUser = appSessionVerifier ? appSessionVerifier(cleanToken) : null;
+    if (appUser) return appUser;
+    const fbUser = await verifyFirebaseIdToken(cleanToken).catch(() => null);
+    if (fbUser) return fbUser;
+  }
+  const cookieToken = parseCookieValue(cookieHeader, SESSION_COOKIE_NAME);
+  if (cookieToken && appSessionVerifier) {
+    return appSessionVerifier(cookieToken);
+  }
+  return null;
+}
+
 interface RateBucket {
   count: number;
   resetAt: number;

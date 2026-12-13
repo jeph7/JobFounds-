@@ -851,7 +851,7 @@ async function fetchArbeitnowJobs(): Promise<NormalizedFeedJob[]> {
     return [];
   }
   recordSourceCall('arbeitnow_api', true);
-  return data.data.slice(0, 35).map((item: any, idx: number) => {
+  return data.data.slice(0, 85).map((item: any, idx: number) => {
     const location = String(item.location || 'Germany');
     const parts = location.split(',').map((s: string) => s.trim()).filter(Boolean);
     const city = parts[0] || 'Berlin';
@@ -903,15 +903,32 @@ async function fetchArbeitnowJobs(): Promise<NormalizedFeedJob[]> {
 
 async function fetchRemotiveJobs(queryText: string): Promise<NormalizedFeedJob[]> {
   if (!isSourceEnabled('remotive_api')) return [];
-  const params = new URLSearchParams({ limit: '40' });
-  if (queryText) params.set('search', queryText);
-  const data = await fetchJsonWithTimeout(`https://remotive.com/api/remote-jobs?${params.toString()}`);
-  if (!Array.isArray(data?.jobs)) {
+  const enQuery = translateQueryForEnglishFeeds(queryText);
+  const fetchSlice = async (searchTerm: string): Promise<any[]> => {
+    const params = new URLSearchParams({ limit: '50' });
+    if (searchTerm) params.set('search', searchTerm);
+    const data = await fetchJsonWithTimeout(`https://remotive.com/api/remote-jobs?${params.toString()}`, 5000);
+    return Array.isArray(data?.jobs) ? data.jobs : [];
+  };
+
+  let rawJobs = await fetchSlice(enQuery || queryText);
+  if (rawJobs.length < 5 && (enQuery || queryText)) {
+    const fallbackJobs = await fetchSlice('');
+    const seen = new Set(rawJobs.map((j: any) => String(j?.id || '')));
+    for (const j of fallbackJobs) {
+      const k = String(j?.id || '');
+      if (!seen.has(k)) {
+        seen.add(k);
+        rawJobs.push(j);
+      }
+    }
+  }
+  if (rawJobs.length === 0) {
     recordSourceCall('remotive_api', false, 'Empty or unreachable response');
     return [];
   }
   recordSourceCall('remotive_api', true);
-  return data.jobs.slice(0, 40).map((item: any, idx: number) => {
+  return rawJobs.slice(0, 55).map((item: any, idx: number) => {
     const loc = clampStr(item.candidate_required_location, 100) || 'Worldwide';
     const rawType = String(item.job_type || '').toLowerCase();
     const contractType: NormalizedFeedJob['contractType'] = rawType.includes('contract')
@@ -957,15 +974,38 @@ async function fetchRemotiveJobs(queryText: string): Promise<NormalizedFeedJob[]
   });
 }
 
-async function fetchMuseJobs(): Promise<NormalizedFeedJob[]> {
+function mapCountryToMuseLocation(countryTokens: string[]): string {
+  const joined = stripAccents(countryTokens.join(' '));
+  if (/france|paris/.test(joined)) return 'Paris, France';
+  if (/canada|montreal/.test(joined)) return 'Toronto, Canada';
+  if (/united kingdom|royaume|london|\buk\b/.test(joined)) return 'London, United Kingdom';
+  if (/germany|allemagne|berlin/.test(joined)) return 'Berlin, Germany';
+  if (/spain|espagne|madrid/.test(joined)) return 'Madrid, Spain';
+  if (/netherlands|pays-bas|amsterdam/.test(joined)) return 'Amsterdam, Netherlands';
+  if (/switzerland|suisse|zurich|geneva/.test(joined)) return 'Zurich, Switzerland';
+  return '';
+}
+
+async function fetchMuseJobs(countryTokens: string[] = []): Promise<NormalizedFeedJob[]> {
   if (!isSourceEnabled('themuse_api')) return [];
-  const data = await fetchJsonWithTimeout('https://www.themuse.com/api/public/jobs?page=1');
-  if (!Array.isArray(data?.results)) {
+  const museLoc = mapCountryToMuseLocation(countryTokens);
+  const urls = [
+    museLoc
+      ? `https://www.themuse.com/api/public/jobs?page=1&location=${encodeURIComponent(museLoc)}`
+      : 'https://www.themuse.com/api/public/jobs?page=1',
+    'https://www.themuse.com/api/public/jobs?page=2',
+  ];
+  const [d1, d2] = await Promise.all(urls.map((u) => fetchJsonWithTimeout(u, 4500)));
+  const results = [
+    ...(Array.isArray(d1?.results) ? d1.results : []),
+    ...(Array.isArray(d2?.results) ? d2.results : []),
+  ];
+  if (results.length === 0) {
     recordSourceCall('themuse_api', false, 'Empty or unreachable response');
     return [];
   }
   recordSourceCall('themuse_api', true);
-  return data.results.slice(0, 35).map((item: any, idx: number) => {
+  return results.slice(0, 50).map((item: any, idx: number) => {
     const locList: string[] = Array.isArray(item.locations)
       ? item.locations.map((l: any) => String(l?.name || '').trim()).filter(Boolean)
       : [];
@@ -1021,17 +1061,37 @@ async function fetchMuseJobs(): Promise<NormalizedFeedJob[]> {
 
 async function fetchJobicyJobs(queryText: string, countryTokens: string[]): Promise<NormalizedFeedJob[]> {
   if (!isSourceEnabled('jobicy_api')) return [];
-  const params = new URLSearchParams({ count: '40' });
   const geo = mapCountryToJobicyGeo(countryTokens);
-  if (geo) params.set('geo', geo);
-  if (queryText && queryText.length >= 2) params.set('tag', queryText.split(/\s+/)[0]);
-  const data = await fetchJsonWithTimeout(`https://jobicy.com/api/v2/remote-jobs?${params.toString()}`);
-  if (!Array.isArray(data?.jobs)) {
+  const enQuery = translateQueryForEnglishFeeds(queryText);
+  const tagWord = (enQuery || queryText).split(/\s+/).find((w) => w.length >= 3) || '';
+
+  const callJobicy = async (useTag: boolean): Promise<any[]> => {
+    const params = new URLSearchParams({ count: '50' });
+    if (geo) params.set('geo', geo);
+    if (useTag && tagWord) params.set('tag', tagWord);
+    const data = await fetchJsonWithTimeout(`https://jobicy.com/api/v2/remote-jobs?${params.toString()}`, 5000);
+    return Array.isArray(data?.jobs) ? data.jobs : [];
+  };
+
+  let rawJobs = await callJobicy(Boolean(tagWord));
+  // Jobicy's tag filter is strict; if it returned few/no jobs, fetch the broader geo/global feed so bilingual matching still catches real matches
+  if (rawJobs.length < 5 && tagWord) {
+    const broader = await callJobicy(false);
+    const seen = new Set(rawJobs.map((j: any) => String(j?.id || '')));
+    for (const j of broader) {
+      const k = String(j?.id || '');
+      if (!seen.has(k)) {
+        seen.add(k);
+        rawJobs.push(j);
+      }
+    }
+  }
+  if (rawJobs.length === 0) {
     recordSourceCall('jobicy_api', false, 'Empty or unreachable response');
     return [];
   }
   recordSourceCall('jobicy_api', true);
-  return data.jobs.slice(0, 40).map((item: any, idx: number) => {
+  return rawJobs.slice(0, 50).map((item: any, idx: number) => {
     const geoStr = clampStr(item.jobGeo, 100) || 'Anywhere';
     const rawTypes = Array.isArray(item.jobType) ? item.jobType.join(' ').toLowerCase() : String(item.jobType || '').toLowerCase();
     const contractType: NormalizedFeedJob['contractType'] = rawTypes.includes('contract')
@@ -1082,15 +1142,33 @@ async function fetchJobicyJobs(queryText: string, countryTokens: string[]): Prom
   });
 }
 
-async function fetchHimalayasJobs(): Promise<NormalizedFeedJob[]> {
+async function fetchHimalayasJobs(queryText = ''): Promise<NormalizedFeedJob[]> {
   if (!isSourceEnabled('himalayas_api')) return [];
-  const data = await fetchJsonWithTimeout('https://himalayas.app/jobs/api?limit=50');
-  if (!Array.isArray(data?.jobs)) {
+  const enQuery = translateQueryForEnglishFeeds(queryText);
+  const urls: string[] = [];
+  if (enQuery) {
+    urls.push(`https://himalayas.app/jobs/api/search?q=${encodeURIComponent(enQuery)}&limit=50`);
+  }
+  urls.push('https://himalayas.app/jobs/api?limit=50');
+
+  const settled = await Promise.all(urls.map((u) => fetchJsonWithTimeout(u, 5000)));
+  const combinedRaw: any[] = [];
+  const seenGuids = new Set<string>();
+  for (const data of settled) {
+    if (!Array.isArray(data?.jobs)) continue;
+    for (const item of data.jobs) {
+      const k = String(item?.guid || item?.applicationLink || `${item?.companyName}_${item?.title}`);
+      if (seenGuids.has(k)) continue;
+      seenGuids.add(k);
+      combinedRaw.push(item);
+    }
+  }
+  if (combinedRaw.length === 0) {
     recordSourceCall('himalayas_api', false, 'Empty or unreachable response');
     return [];
   }
   recordSourceCall('himalayas_api', true);
-  return data.jobs.slice(0, 50).map((item: any, idx: number) => {
+  return combinedRaw.slice(0, 75).map((item: any, idx: number) => {
     const locs = Array.isArray(item.locationRestrictions)
       ? item.locationRestrictions.map(String).filter(Boolean)
       : [];
@@ -1271,17 +1349,26 @@ async function fetchWorkingNomadsJobs(queryText: string): Promise<NormalizedFeed
     return [];
   }
   recordSourceCall('workingnomads_api', true);
-  const qLower = queryText.toLowerCase();
-  const filtered = qLower
-    ? data.filter((j: any) =>
-        `${j?.title || ''} ${j?.company_name || ''} ${j?.category_name || ''} ${j?.tags || ''} ${j?.location || ''}`
-          .toLowerCase()
-          .includes(qLower)
-      )
-    : data;
+  const enQuery = translateQueryForEnglishFeeds(queryText);
+  const tokens = Array.from(
+    new Set(
+      `${stripAccents(queryText)} ${stripAccents(enQuery)}`
+        .split(/[^a-z0-9]+/)
+        .filter((t) => t.length >= 3)
+    )
+  );
+  const filtered =
+    tokens.length > 0
+      ? data.filter((j: any) => {
+          const hay = stripAccents(
+            `${j?.title || ''} ${j?.company_name || ''} ${j?.category_name || ''} ${j?.tags || ''} ${j?.location || ''}`
+          );
+          return tokens.some((t) => hay.includes(t));
+        })
+      : data;
   const list = filtered.length > 0 ? filtered : data;
 
-  return list.slice(0, 35).map((j: any, idx: number) => {
+  return list.slice(0, 60).map((j: any, idx: number) => {
     const rawTags = String(j?.tags || '')
       .split(',')
       .map((t: string) => t.trim())
@@ -1522,7 +1609,7 @@ async function fetchRemoteOkJobs(): Promise<NormalizedFeedJob[]> {
   recordSourceCall('remoteok_api', true);
   // First element of RemoteOK API is legal/notice metadata
   const rows = data.filter((item: any) => item && typeof item === 'object' && item.position && item.company);
-  return rows.slice(0, 60).map((item: any, idx: number) => {
+  return rows.slice(0, 90).map((item: any, idx: number) => {
     const companyName = clampStr(item.company, 120) || 'Employer';
     const title = clampStr(item.position, 160) || 'Remote Position';
     const loc = clampStr(item.location, 100) || 'Worldwide';
@@ -1659,14 +1746,92 @@ async function fetchWeWorkRemotelyRss(): Promise<NormalizedFeedJob[]> {
 }
 
 interface MultiSectorAtsBoard {
-  provider: 'smartrecruiters' | 'greenhouse';
+  provider: 'smartrecruiters' | 'greenhouse' | 'recruitee' | 'workable' | 'ashby' | 'lever';
   slug: string;
   companyName: string;
   sectorTag: string;
   keywords: RegExp;
+  directSubmitCapable?: boolean;
 }
 
 const MULTI_SECTOR_ATS_BOARDS: MultiSectorAtsBoard[] = [
+  // Direct-Submit Verified Public ATS Boards (Recruitee & Workable — JOBFOUNDS submits directly with CV PDF!)
+  {
+    provider: 'recruitee',
+    slug: 'bunq',
+    companyName: 'bunq',
+    sectorTag: 'Finance, Tech, Operations & Support',
+    keywords: /financ|bank|compta|account|operat|support|client|legal|jurist|rh|hr|market|sales|commerc|dev|engin|ingenieur|data|product|design|manag|analyst/i,
+    directSubmitCapable: true,
+  },
+  {
+    provider: 'recruitee',
+    slug: 'channable',
+    companyName: 'Channable',
+    sectorTag: 'E-commerce, Sales, Marketing & Tech',
+    keywords: /sales|commerc|market|client|support|success|account|dev|engin|ingenieur|data|product|operat|financ|rh|hr|manag/i,
+    directSubmitCapable: true,
+  },
+  {
+    provider: 'workable',
+    slug: 'epignosis',
+    companyName: 'Epignosis',
+    sectorTag: 'Education, EdTech, Sales & Engineering',
+    keywords: /educat|teach|prof|enseign|format|sales|commerc|market|support|client|dev|engin|ingenieur|product|design|manag|financ|hr|rh/i,
+    directSubmitCapable: true,
+  },
+  {
+    provider: 'workable',
+    slug: 'skroutz',
+    companyName: 'Skroutz',
+    sectorTag: 'Commerce, Logistics, Operations & Tech',
+    keywords: /logist|supply|operat|commerc|sales|market|support|client|dev|engin|ingenieur|data|product|financ|manag/i,
+    directSubmitCapable: true,
+  },
+  {
+    provider: 'workable',
+    slug: 'blueground',
+    companyName: 'Blueground',
+    sectorTag: 'Hospitality, Real Estate & Operations',
+    keywords: /hotel|hospital|immobil|real estate|operat|client|guest|sales|commerc|financ|market|manag|admin|assist/i,
+    directSubmitCapable: true,
+  },
+  // Verified Live France / Europe / Global Multi-Sector Official ATS Boards (Ashby & Lever)
+  {
+    provider: 'ashby',
+    slug: 'pennylane',
+    companyName: 'Pennylane',
+    sectorTag: 'Accounting, Finance, Sales & Tech (France/Europe)',
+    keywords: /compta|account|financ|audit|control|sales|commerc|market|client|support|rh|hr|legal|jurist|dev|engin|ingenieur|data|product|operat|admin|manag|projet|project/i,
+  },
+  {
+    provider: 'ashby',
+    slug: 'alan',
+    companyName: 'Alan',
+    sectorTag: 'Healthcare, Insurance, Care & Operations (France/Europe)',
+    keywords: /sant|health|medic|care|assur|insur|client|support|sales|commerc|market|financ|legal|rh|hr|dev|engin|ingenieur|data|product|operat|manag/i,
+  },
+  {
+    provider: 'ashby',
+    slug: 'qonto',
+    companyName: 'Qonto',
+    sectorTag: 'Finance, Compliance, Operations & Tech (France/Europe)',
+    keywords: /financ|compta|account|bank|complianc|risk|legal|jurist|client|support|sales|commerc|market|dev|engin|ingenieur|data|product|operat|rh|hr|manag/i,
+  },
+  {
+    provider: 'ashby',
+    slug: 'notion',
+    companyName: 'Notion',
+    sectorTag: 'Global SaaS, Sales, Operations, Finance & Engineering',
+    keywords: /sales|commerc|market|operat|financ|legal|support|client|dev|engin|ingenieur|data|product|design|rh|hr|manag|educat/i,
+  },
+  {
+    provider: 'lever',
+    slug: 'blablacar',
+    companyName: 'BlaBlaCar',
+    sectorTag: 'Mobility, Operations, Marketing & Tech (France/Europe)',
+    keywords: /mobilit|transport|logist|operat|market|sales|commerc|client|support|financ|dev|engin|ingenieur|data|product|manag/i,
+  },
   // Agriculture & Food
   {
     provider: 'smartrecruiters',
@@ -1865,13 +2030,25 @@ const MULTI_SECTOR_ATS_BOARDS: MultiSectorAtsBoard[] = [
   },
 ];
 
-function mapQueryForGlobalAts(rawQuery: string): string {
-  const clean = stripAccents(rawQuery).trim();
+function translateQueryForEnglishFeeds(rawQuery: string): string {
+  const clean = stripAccents(rawQuery || '').trim();
   if (!clean) return '';
-  const map: Array<[RegExp, string]> = [
-    [/ingenieur\s+civil|genie\s+civil|btp|conducteur\s+de\s+travaux/i, 'civil'],
+  const phraseMap: Array<[RegExp, string]> = [
+    [/ingenieur\s+civil|genie\s+civil|conducteur\s+de\s+travaux|\bbtp\b/i, 'civil engineer'],
+    [/developpeur\s+web|developpeur\s+fullstack|developpeur\s+logiciel/i, 'software developer'],
+    [/chef\s+de\s+projet|gestionnaire\s+de\s+projet/i, 'project manager'],
+    [/assistant\s+administratif|assistante\s+administrative/i, 'administrative assistant'],
+    [/ressources\s+humaines/i, 'human resources'],
+    [/service\s+client|support\s+client|charge\s+de\s+clientele/i, 'customer support'],
+    [/responsable\s+marketing|charge\s+de\s+marketing/i, 'marketing'],
+    [/responsable\s+commercial|charge\s+d.?affaires/i, 'sales'],
+    [/controleur\s+de\s+gestion/i, 'financial controller'],
+    [/data\s+scientist|scientifique\s+des\s+donnees/i, 'data scientist'],
+    [/analyste\s+de\s+donnees/i, 'data analyst'],
+    [/developpeur|programmeur/i, 'developer'],
+    [/ingenieur/i, 'engineer'],
     [/agronom|agricult|agricole|agroaliment/i, 'agriculture'],
-    [/infirmier|infirmiere|soignant/i, 'nurse'],
+    [/infirmier|infirmiere|aide\s+soignant|soignant/i, 'nurse'],
     [/medecin|docteur/i, 'physician'],
     [/pharmacien/i, 'pharmacist'],
     [/professeur|enseignant|instituteur|formateur/i, 'teacher'],
@@ -1879,16 +2056,32 @@ function mapQueryForGlobalAts(rawQuery: string): string {
     [/cuisinier/i, 'chef'],
     [/hotellerie|receptionniste/i, 'hotel'],
     [/juriste|avocat/i, 'legal'],
-    [/comptable/i, 'accountant'],
+    [/comptable|comptabilite/i, 'accountant'],
+    [/commercial|vendeur|vente/i, 'sales'],
     [/architecte/i, 'architect'],
-    [/mecanique/i, 'mechanical'],
+    [/mecanique|mecanicien/i, 'mechanical'],
     [/electrique|electricien/i, 'electrical'],
-    [/logistique/i, 'logistics'],
+    [/logistique|approvisionnement/i, 'logistics'],
+    [/technicien/i, 'technician'],
+    [/chauffeur|livreur/i, 'driver'],
+    [/secretaire|administratif/i, 'administrative'],
+    [/recruteur|\brh\b/i, 'recruiter'],
+    [/financier|finance/i, 'finance'],
+    [/analyste/i, 'analyst'],
+    [/gestionnaire|responsable/i, 'manager'],
+    [/securite|cybersecurite/i, 'security'],
+    [/biologiste|laboratoire/i, 'laboratory'],
+    [/sante|medical/i, 'healthcare'],
   ];
-  for (const [rx, en] of map) {
+  for (const [rx, en] of phraseMap) {
     if (rx.test(clean)) return en;
   }
   return clean.split(/\s+/).slice(0, 3).join(' ');
+}
+
+function mapQueryForGlobalAts(rawQuery: string): string {
+  const en = translateQueryForEnglishFeeds(rawQuery);
+  return en.split(/\s+/)[0] || en;
 }
 
 const ISO2_COUNTRY_NAMES: Record<string, string> = {
@@ -2079,37 +2272,331 @@ async function fetchGreenhouseLiveBoard(
     .filter((x): x is NormalizedFeedJob => Boolean(x));
 }
 
+async function fetchRecruiteeLiveBoard(
+  board: MultiSectorAtsBoard,
+  limit = 30
+): Promise<NormalizedFeedJob[]> {
+  const data = await fetchJsonWithTimeout(
+    `https://${encodeURIComponent(board.slug)}.recruitee.com/api/offers/`,
+    4500
+  );
+  const items: any[] = Array.isArray(data?.offers) ? data.offers : [];
+  return items
+    .slice(0, limit)
+    .map((item, idx): NormalizedFeedJob | null => {
+      const title = clampStr(item?.title, 160);
+      const canonicalRecruiteeUrl = item?.slug
+        ? `https://${encodeURIComponent(board.slug)}.recruitee.com/o/${encodeURIComponent(String(item.slug))}`
+        : '';
+      const url = sanitizeHttpUrl(canonicalRecruiteeUrl || item?.careers_apply_url || item?.careers_url);
+      if (!title || !url) return null;
+      const city = clampStr(item?.city || item?.location || 'Europe', 80);
+      const country = clampStr(item?.country || 'Europe', 80);
+      const isRemote = Boolean(item?.remote);
+      const isHybrid = Boolean(item?.hybrid);
+      const workMode: NormalizedFeedJob['workMode'] = isRemote
+        ? 'Remote'
+        : isHybrid
+          ? 'Hybrid'
+          : 'On-site';
+      const dept = clampStr(item?.department || board.sectorTag, 80);
+      const published =
+        typeof item?.published_at === 'string' && item.published_at.length >= 10
+          ? item.published_at.slice(0, 10)
+          : new Date().toISOString().slice(0, 10);
+      return {
+        id: `feed_recruitee_${board.slug}_${item?.id || idx}`,
+        title,
+        company: board.companyName,
+        country: isRemote && !country ? 'Worldwide' : country,
+        city: isRemote ? `Remote (${city})` : city,
+        workMode,
+        contractType: /intern|stage/i.test(title)
+          ? 'Internship'
+          : /part[- ]?time/i.test(String(item?.employment_type_code || ''))
+            ? 'Part-time'
+            : 'Full-time',
+        experienceLevel: /senior|lead|director|head|principal|manager/i.test(title)
+          ? 'Senior'
+          : /intern|junior|entry|graduate/i.test(title)
+            ? 'Junior'
+            : 'Mid-level',
+        degreeRequired: 'See official listing',
+        salaryRange: 'See official listing',
+        languages: /france|belgium|switzerland|canada/i.test(`${country} ${city}`)
+          ? ['French', 'English']
+          : ['English'],
+        skills: [dept, board.sectorTag].filter(Boolean),
+        publishedDate: published,
+        sourceName: `Direct ATS (Recruitee) · ${board.companyName}`,
+        sourceUrl: url,
+        verificationStatus: 'Verified',
+        verificationSummary: `Live official job on ${board.companyName} Recruitee portal (supports direct JOBFOUNDS submission).`,
+        description: stripHtml(item?.description || '').slice(0, 600) || `${title} — ${dept} at ${board.companyName} (${city}, ${country}).`,
+        recruiterHint: `Official Careers · ${board.companyName}`,
+        visaSponsorship: 'See official listing',
+      };
+    })
+    .filter((x): x is NormalizedFeedJob => Boolean(x));
+}
+
+async function fetchWorkableLiveBoard(
+  board: MultiSectorAtsBoard,
+  limit = 30
+): Promise<NormalizedFeedJob[]> {
+  const data = await fetchJsonWithTimeout(
+    `https://apply.workable.com/api/v1/widget/accounts/${encodeURIComponent(board.slug)}`,
+    4500
+  );
+  const items: any[] = Array.isArray(data?.jobs) ? data.jobs : [];
+  return items
+    .slice(0, limit)
+    .map((item, idx): NormalizedFeedJob | null => {
+      const title = clampStr(item?.title, 160);
+      const url = sanitizeHttpUrl(
+        item?.application_url || item?.url || (item?.shortcode ? `https://apply.workable.com/${board.slug}/j/${item.shortcode}/` : '')
+      );
+      if (!title || !url) return null;
+      const city = clampStr(item?.city || 'International', 80);
+      const country = clampStr(item?.country || 'Europe', 80);
+      const isRemote = Boolean(item?.telecommuting);
+      const workMode: NormalizedFeedJob['workMode'] = isRemote
+        ? 'Remote'
+        : /hybrid/i.test(`${title} ${city}`)
+          ? 'Hybrid'
+          : 'On-site';
+      const dept = clampStr(item?.department || board.sectorTag, 80);
+      const published =
+        typeof item?.published_on === 'string' && item.published_on.length >= 10
+          ? item.published_on.slice(0, 10)
+          : new Date().toISOString().slice(0, 10);
+      return {
+        id: `feed_workable_${board.slug}_${item?.shortcode || idx}`,
+        title,
+        company: board.companyName,
+        country: isRemote && !country ? 'Worldwide' : country,
+        city: isRemote ? `Remote (${city})` : city,
+        workMode,
+        contractType: /intern|stage/i.test(title) ? 'Internship' : 'Full-time',
+        experienceLevel: /senior|lead|director|head|principal|manager/i.test(title)
+          ? 'Senior'
+          : /intern|junior|entry/i.test(title)
+            ? 'Junior'
+            : 'Mid-level',
+        degreeRequired: 'See official listing',
+        salaryRange: 'See official listing',
+        languages: /france|belgium|switzerland|canada/i.test(`${country} ${city}`)
+          ? ['French', 'English']
+          : ['English'],
+        skills: [dept, board.sectorTag].filter(Boolean),
+        publishedDate: published,
+        sourceName: `Direct ATS (Workable) · ${board.companyName}`,
+        sourceUrl: url,
+        verificationStatus: 'Verified',
+        verificationSummary: `Live official job on ${board.companyName} Workable portal (supports direct JOBFOUNDS submission).`,
+        description: `${title} — ${dept} at ${board.companyName} (${city}, ${country}).`,
+        recruiterHint: `Official Careers · ${board.companyName}`,
+        visaSponsorship: 'See official listing',
+      };
+    })
+    .filter((x): x is NormalizedFeedJob => Boolean(x));
+}
+
+async function fetchAshbyLiveBoard(
+  board: MultiSectorAtsBoard,
+  limit = 60
+): Promise<NormalizedFeedJob[]> {
+  const data = await fetchJsonWithTimeout(
+    `https://api.ashbyhq.com/posting-api/job-board/${encodeURIComponent(board.slug)}`,
+    4500
+  );
+  const items: any[] = Array.isArray(data?.jobs) ? data.jobs : [];
+  return items
+    .slice(0, limit)
+    .map((item, idx): NormalizedFeedJob | null => {
+      const title = clampStr(item?.title, 160);
+      const url = sanitizeHttpUrl(item?.applyUrl || item?.jobUrl);
+      if (!title || !url) return null;
+      const loc = clampStr(item?.location || 'International', 100);
+      const isRemote = Boolean(item?.isRemote) || /remote|worldwide|anywhere/i.test(loc);
+      const workMode: NormalizedFeedJob['workMode'] = isRemote
+        ? 'Remote'
+        : /hybrid/i.test(String(item?.workplaceType || loc))
+          ? 'Hybrid'
+          : 'On-site';
+      const dept = clampStr(item?.department || item?.team || board.sectorTag, 80);
+      const published =
+        typeof item?.publishedAt === 'string' && item.publishedAt.length >= 10
+          ? item.publishedAt.slice(0, 10)
+          : new Date().toISOString().slice(0, 10);
+      const country = /paris|france|lyon|nantes|bordeaux|lille/i.test(loc)
+        ? 'France'
+        : /london|uk|united kingdom/i.test(loc)
+          ? 'United Kingdom'
+          : /berlin|munich|germany/i.test(loc)
+            ? 'Germany'
+            : /barcelona|madrid|spain/i.test(loc)
+              ? 'Spain'
+              : /milan|italy/i.test(loc)
+                ? 'Italy'
+                : /canada|toronto|montreal/i.test(loc)
+                  ? 'Canada'
+                  : /remote|worldwide|anywhere/i.test(loc)
+                    ? 'Worldwide'
+                    : loc;
+      return {
+        id: `feed_ashby_${board.slug}_${item?.id || idx}`,
+        title,
+        company: board.companyName,
+        country,
+        city: loc,
+        workMode,
+        contractType: /intern|stage/i.test(title)
+          ? 'Internship'
+          : /contract/i.test(String(item?.employmentType || ''))
+            ? 'Contract'
+            : 'Full-time',
+        experienceLevel: /senior|lead|director|head|principal|manager/i.test(title)
+          ? 'Senior'
+          : /intern|junior|entry|graduate/i.test(title)
+            ? 'Junior'
+            : 'Mid-level',
+        degreeRequired: 'See official listing',
+        salaryRange: 'See official listing',
+        languages: /france|paris|belgium|switzerland|canada/i.test(`${country} ${loc}`)
+          ? ['French', 'English']
+          : ['English'],
+        skills: [dept, board.sectorTag].filter(Boolean),
+        publishedDate: published,
+        sourceName: `Official ATS · ${board.companyName}`,
+        sourceUrl: url,
+        verificationStatus: 'Verified',
+        verificationSummary: `Live official job retrieved directly from ${board.companyName} Ashby careers portal.`,
+        description: stripHtml(item?.descriptionPlain || item?.descriptionHtml || '').slice(0, 600) || `${title} — ${dept} at ${board.companyName} (${loc}).`,
+        recruiterHint: `Official Careers · ${board.companyName}`,
+        visaSponsorship: 'See official listing',
+      };
+    })
+    .filter((x): x is NormalizedFeedJob => Boolean(x));
+}
+
+async function fetchLeverLiveBoard(
+  board: MultiSectorAtsBoard,
+  limit = 35
+): Promise<NormalizedFeedJob[]> {
+  const data = await fetchJsonWithTimeout(
+    `https://api.lever.co/v0/postings/${encodeURIComponent(board.slug)}?mode=json&limit=${limit}`,
+    4500
+  );
+  const items: any[] = Array.isArray(data) ? data : [];
+  return items
+    .slice(0, limit)
+    .map((item, idx): NormalizedFeedJob | null => {
+      const title = clampStr(item?.text, 160);
+      const url = sanitizeHttpUrl(item?.applyUrl || item?.hostedUrl);
+      if (!title || !url) return null;
+      const loc = clampStr(item?.categories?.location || 'Europe', 100);
+      const dept = clampStr(item?.categories?.department || item?.categories?.team || board.sectorTag, 80);
+      const isRemote = /remote/i.test(`${loc} ${item?.workplaceType || ''}`);
+      const workMode: NormalizedFeedJob['workMode'] = isRemote
+        ? 'Remote'
+        : /hybrid/i.test(String(item?.workplaceType || loc))
+          ? 'Hybrid'
+          : 'On-site';
+      const country = /paris|france|lyon/i.test(loc)
+        ? 'France'
+        : /spain|madrid/i.test(loc)
+          ? 'Spain'
+          : /germany|berlin/i.test(loc)
+            ? 'Germany'
+            : /remote|worldwide/i.test(loc)
+              ? 'Worldwide'
+              : loc;
+      const published =
+        typeof item?.createdAt === 'number'
+          ? new Date(item.createdAt).toISOString().slice(0, 10)
+          : new Date().toISOString().slice(0, 10);
+      return {
+        id: `feed_lever_${board.slug}_${item?.id || idx}`,
+        title,
+        company: board.companyName,
+        country,
+        city: loc,
+        workMode,
+        contractType: /intern|stage/i.test(title) ? 'Internship' : 'Full-time',
+        experienceLevel: /senior|lead|director|head|manager/i.test(title) ? 'Senior' : 'Mid-level',
+        degreeRequired: 'See official listing',
+        salaryRange: 'See official listing',
+        languages: /france|paris/i.test(loc) ? ['French', 'English'] : ['English'],
+        skills: [dept, board.sectorTag].filter(Boolean),
+        publishedDate: published,
+        sourceName: `Official ATS · ${board.companyName}`,
+        sourceUrl: url,
+        verificationStatus: 'Verified',
+        verificationSummary: `Live official job retrieved directly from ${board.companyName} Lever careers portal.`,
+        description: stripHtml(item?.descriptionPlain || '').slice(0, 600) || `${title} — ${dept} at ${board.companyName} (${loc}).`,
+        recruiterHint: `Official Careers · ${board.companyName}`,
+        visaSponsorship: 'See official listing',
+      };
+    })
+    .filter((x): x is NormalizedFeedJob => Boolean(x));
+}
+
 async function fetchMultiSectorLiveAtsJobs(queryText: string): Promise<NormalizedFeedJob[]> {
   const cleanQ = stripAccents(queryText || '').trim();
-  const matchedBoards = cleanQ
-    ? MULTI_SECTOR_ATS_BOARDS.filter((b) => b.keywords.test(cleanQ))
-    : [
-        // Balanced cross-sector default slice when browsing without a query
-        MULTI_SECTOR_ATS_BOARDS[0], // Syngenta (Agriculture)
-        MULTI_SECTOR_ATS_BOARDS[3], // One Medical (Healthcare)
-        MULTI_SECTOR_ATS_BOARDS[6], // SGS (Civil Engineering & Inspection)
-        MULTI_SECTOR_ATS_BOARDS[9], // Achievement First (Education / Teaching)
-        MULTI_SECTOR_ATS_BOARDS[11], // GiveDirectly (NGO / International Org)
-        MULTI_SECTOR_ATS_BOARDS[15], // Accor (Hospitality)
-      ];
+  const enQ = translateQueryForEnglishFeeds(cleanQ);
+  const combinedQ = `${cleanQ} ${enQ}`.trim();
 
-  // If the user typed a specific non-matching query (e.g. a specialty job title), probe the broadest multi-sector SmartRecruiters boards with `?q=`
-  const selectedBoards =
-    matchedBoards.length > 0
-      ? matchedBoards.slice(0, 7)
-      : MULTI_SECTOR_ATS_BOARDS.filter((b) => b.provider === 'smartrecruiters').slice(0, 6);
+  const directCapableBoards = MULTI_SECTOR_ATS_BOARDS.filter((b) => b.directSubmitCapable);
+  const matchedBoards = combinedQ
+    ? MULTI_SECTOR_ATS_BOARDS.filter((b) => b.keywords.test(combinedQ))
+    : MULTI_SECTOR_ATS_BOARDS.slice(0, 12);
+
+  // Deduplicate selected boards by provider+slug and ALWAYS include direct-submit Recruitee/Workable + major multi-sector boards
+  const uniqueSelected: MultiSectorAtsBoard[] = [];
+  const seenKey = new Set<string>();
+  const addBoard = (b: MultiSectorAtsBoard) => {
+    const k = `${b.provider}:${b.slug.toLowerCase()}`;
+    if (seenKey.has(k)) return;
+    seenKey.add(k);
+    uniqueSelected.push(b);
+  };
+
+  for (const b of matchedBoards.filter((x) => x.directSubmitCapable)) addBoard(b);
+  for (const b of directCapableBoards.slice(0, 3)) addBoard(b);
+  for (const b of matchedBoards) {
+    if (uniqueSelected.length >= 12) break;
+    addBoard(b);
+  }
+  if (uniqueSelected.length < 10) {
+    for (const b of MULTI_SECTOR_ATS_BOARDS.filter((x) => x.provider === 'ashby' || x.provider === 'smartrecruiters')) {
+      if (uniqueSelected.length >= 12) break;
+      addBoard(b);
+    }
+  }
 
   const srQuery = mapQueryForGlobalAts(cleanQ);
   const results = await Promise.allSettled(
-    selectedBoards.map((board) =>
-      board.provider === 'smartrecruiters'
-        ? withProviderFeedCache(`sr_live::${board.slug}::${srQuery || 'all'}`, () =>
-            fetchSmartRecruitersLiveBoard(board, srQuery, 18)
-          )
-        : withProviderFeedCache(`gh_live::${board.slug}`, () =>
-            fetchGreenhouseLiveBoard(board, 45)
-          )
-    )
+    uniqueSelected.map((board) => {
+      if (board.provider === 'recruitee') {
+        return withProviderFeedCache(`recruitee_live::${board.slug}`, () => fetchRecruiteeLiveBoard(board, 35));
+      }
+      if (board.provider === 'workable') {
+        return withProviderFeedCache(`workable_live::${board.slug}`, () => fetchWorkableLiveBoard(board, 35));
+      }
+      if (board.provider === 'ashby') {
+        return withProviderFeedCache(`ashby_live::${board.slug}`, () => fetchAshbyLiveBoard(board, 65));
+      }
+      if (board.provider === 'lever') {
+        return withProviderFeedCache(`lever_live::${board.slug}`, () => fetchLeverLiveBoard(board, 35));
+      }
+      if (board.provider === 'smartrecruiters') {
+        return withProviderFeedCache(`sr_live::${board.slug}::${srQuery || 'all'}`, () =>
+          fetchSmartRecruitersLiveBoard(board, srQuery, 20)
+        );
+      }
+      return withProviderFeedCache(`gh_live::${board.slug}`, () => fetchGreenhouseLiveBoard(board, 45));
+    })
   );
 
   const out: NormalizedFeedJob[] = [];
@@ -2315,9 +2802,9 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
     withProviderFeedCache(`multisector_ats::${q || 'balanced'}`, () => fetchMultiSectorLiveAtsJobs(q)),
     withProviderFeedCache('arbeitnow::all', () => fetchArbeitnowJobs()),
     withProviderFeedCache(`remotive::${q || 'all'}`, () => fetchRemotiveJobs(q)),
-    withProviderFeedCache('themuse::page1', () => fetchMuseJobs()),
+    withProviderFeedCache(`themuse::${ctryTokens[0] || 'global'}`, () => fetchMuseJobs(ctryTokens)),
     withProviderFeedCache(`jobicy::${jobicyGeoKey}::${q || 'all'}`, () => fetchJobicyJobs(q, ctryTokens)),
-    withProviderFeedCache('himalayas::all', () => fetchHimalayasJobs()),
+    withProviderFeedCache(`himalayas::${q || 'all'}`, () => fetchHimalayasJobs(q)),
     withProviderFeedCache(`workingnomads::${q || 'all'}`, () => fetchWorkingNomadsJobs(q)),
     withProviderFeedCache('remoteok::all', () => fetchRemoteOkJobs()),
     withProviderFeedCache('weworkremotely::rss', () => fetchWeWorkRemotelyRss()),
@@ -2584,17 +3071,82 @@ export async function fetchAggregatedLiveJobFeeds(filters: {
     }
   }
 
-  // Rank exact-country matches first, then strongest query relevance, then Verified official ATS jobs, then newest date
+  // Rank Direct-Submit ATS & Verified official ATS alongside exact-country matches, and NEVER let one aggregator (Adzuna) monopolize the feed
+  const providerBucket = (sourceName: string): string => {
+    const low = String(sourceName || '').toLowerCase();
+    if (low.includes('direct ats (recruitee)') || low.includes('direct ats (workable)')) return 'direct_ats';
+    if (low.includes('official ats')) return 'official_ats';
+    if (low.includes('adzuna')) return 'adzuna';
+    if (low.includes('jooble')) return 'jooble';
+    if (low.includes('reliefweb')) return 'reliefweb';
+    if (low.includes('himalayas')) return 'himalayas';
+    if (low.includes('jobicy')) return 'jobicy';
+    if (low.includes('remotive')) return 'remotive';
+    if (low.includes('working nomads')) return 'workingnomads';
+    if (low.includes('remoteok')) return 'remoteok';
+    if (low.includes('we work remotely')) return 'wwr';
+    if (low.includes('arbeitnow')) return 'arbeitnow';
+    if (low.includes('muse')) return 'themuse';
+    return 'other';
+  };
+
   scoredWithRel.sort((a, b) => {
+    const aDirect = providerBucket(a.job.sourceName) === 'direct_ats' ? 1 : 0;
+    const bDirect = providerBucket(b.job.sourceName) === 'direct_ats' ? 1 : 0;
     if (b.geoScore !== a.geoScore) return b.geoScore - a.geoScore;
+    if (bDirect !== aDirect) return bDirect - aDirect;
     if (b.relScore !== a.relScore) return b.relScore - a.relScore;
     if (a.job.verificationStatus === 'Verified' && b.job.verificationStatus !== 'Verified') return -1;
     if (b.job.verificationStatus === 'Verified' && a.job.verificationStatus !== 'Verified') return 1;
     return (b.job.publishedDate || '').localeCompare(a.job.publishedDate || '');
   });
 
+  // Fair multi-source interleaving: if non-aggregator sources have matches, prevent any single aggregator (Adzuna/Jooble) from drowning them out
+  const nonAggregatorCount = scoredWithRel.filter((s) => {
+    const b = providerBucket(s.job.sourceName);
+    return b !== 'adzuna' && b !== 'jooble';
+  }).length;
+
+  let diversified: NormalizedFeedJob[];
+  if (nonAggregatorCount >= 8) {
+    const buckets = new Map<string, NormalizedFeedJob[]>();
+    const bucketOrder: string[] = [];
+    for (const s of scoredWithRel) {
+      const b = providerBucket(s.job.sourceName);
+      if (!buckets.has(b)) {
+        buckets.set(b, []);
+        bucketOrder.push(b);
+      }
+      buckets.get(b)!.push(s.job);
+    }
+    // Prioritize non-aggregator providers ahead of adzuna/jooble in round-robin order
+    bucketOrder.sort((a, b) => {
+      const weight = (k: string) => (k === 'direct_ats' ? 0 : k === 'official_ats' ? 1 : k === 'adzuna' || k === 'jooble' ? 9 : 2);
+      return weight(a) - weight(b);
+    });
+    const maxAdzunaSlots = Math.max(20, Math.min(45, Math.ceil(nonAggregatorCount * 0.65)));
+    let adzunaTaken = 0;
+    diversified = [];
+    let progress = true;
+    while (progress && diversified.length < 250) {
+      progress = false;
+      for (const b of bucketOrder) {
+        const arr = buckets.get(b);
+        if (!arr || arr.length === 0) continue;
+        if ((b === 'adzuna' || b === 'jooble') && adzunaTaken >= maxAdzunaSlots) continue;
+        const nextJob = arr.shift()!;
+        diversified.push(nextJob);
+        if (b === 'adzuna' || b === 'jooble') adzunaTaken++;
+        progress = true;
+        if (diversified.length >= 250) break;
+      }
+    }
+  } else {
+    diversified = scoredWithRel.slice(0, 250).map((s) => s.job);
+  }
+
   return {
-    jobs: scoredWithRel.slice(0, 250).map((s) => s.job),
+    jobs: diversified,
     activeProviders,
     filteredOutCount,
   };

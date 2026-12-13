@@ -57,6 +57,23 @@ export const CV_LAYOUT_OPTIONS: Array<{
 ];
 
 /**
+ * Standard ATS templates included in Free & Professional plans.
+ * All remaining signature JOBFOUNDS templates require Plan Premium (canUseProCvTemplates).
+ */
+export const STANDARD_CV_TEMPLATE_IDS = new Set<string>([
+  'modern',
+  'classic',
+  'minimalist',
+  'standard',
+  'structured',
+]);
+
+export function isProCvTemplate(templateId?: string | null): boolean {
+  if (!templateId) return false;
+  return !STANDARD_CV_TEMPLATE_IDS.has(String(templateId));
+}
+
+/**
  * The 13 authentic, fully editable professional CV templates.
  * Canonical template IDs are preserved for full Firestore & export compatibility.
  */

@@ -1224,7 +1224,7 @@ export function getEngineDb(): DatabaseSync {
   // Keep unedited system-seeded quota rows aligned with current plan promises (never overwrite admin edits)
   db.prepare(
     `UPDATE plan_quota_configs
-     SET monthly_cover_letters = 0, allow_ats_optimization = 0
+     SET monthly_cover_letters = 0, allow_ats_optimization = 0, max_active_campaigns = 0, max_target_companies = 0, allow_auto_apply = 0, monthly_auto_applications = 0
      WHERE plan_id = 'free' AND updated_by = 'system'`
   ).run();
   db.prepare(
@@ -6940,8 +6940,8 @@ const DEFAULT_PLAN_QUOTAS: Record<QuotaPlanId, Omit<PlanQuotaConfigRecord, 'upda
     monthlySearches: 60,
     monthlyManualApplications: 5,
     monthlyAutoApplications: 0,
-    maxActiveCampaigns: 1,
-    maxTargetCompanies: 25,
+    maxActiveCampaigns: 0,
+    maxTargetCompanies: 0,
     monthlyCvGenerations: 3,
     monthlyCoverLetters: 0,
     monthlyAiActions: 10,
@@ -9899,8 +9899,16 @@ export function countUserMonthlyUsageMetrics(userId: string): {
     .prepare('SELECT COUNT(*) AS cnt FROM campaign_runs WHERE user_id = ? AND started_at >= ?')
     .get(cleanUid, monthStart) as { cnt?: number } | undefined;
 
+  const boardSearchRow = db
+    .prepare(
+      "SELECT COUNT(*) AS cnt FROM ai_usage_logs WHERE uid = ? AND status = 'ok' AND endpoint IN ('job:feeds_search', '/api/jobs/search', '/api/opportunities/discover') AND created_at >= ?"
+    )
+    .get(cleanUid, monthStart) as { cnt?: number } | undefined;
+
   const aiRow = db
-    .prepare("SELECT COUNT(*) AS cnt FROM ai_usage_logs WHERE uid = ? AND status = 'ok' AND created_at >= ?")
+    .prepare(
+      "SELECT COUNT(*) AS cnt FROM ai_usage_logs WHERE uid = ? AND status = 'ok' AND endpoint != 'job:feeds_search' AND created_at >= ?"
+    )
     .get(cleanUid, monthStart) as { cnt?: number } | undefined;
 
   const coverRow = db
@@ -9911,12 +9919,12 @@ export function countUserMonthlyUsageMetrics(userId: string): {
 
   const cvGenRow = db
     .prepare(
-      "SELECT COUNT(*) AS cnt FROM ai_usage_logs WHERE uid = ? AND status = 'ok' AND endpoint = 'cv:generate' AND created_at >= ?"
+      "SELECT COUNT(*) AS cnt FROM ai_usage_logs WHERE uid = ? AND status = 'ok' AND endpoint IN ('cv:generate', '/api/cv/import-file', '/api/cv/guided-draft') AND created_at >= ?"
     )
     .get(cleanUid, monthStart) as { cnt?: number } | undefined;
 
   return {
-    searchesThisMonth: Number(runsRow?.cnt || 0),
+    searchesThisMonth: Number(runsRow?.cnt || 0) + Number(boardSearchRow?.cnt || 0),
     aiActionsThisMonth: Number(aiRow?.cnt || 0),
     activeCampaigns: countUserActiveCampaigns(cleanUid),
     coverLettersThisMonth: Number(coverRow?.cnt || 0),

@@ -785,10 +785,6 @@ export function CareerHub({
     customTranscript?: InterviewSimMessage[],
     behavioralMetrics?: InterviewBehavioralPayload | null
   ) => {
-    if (!signedIn) {
-      onRequireSignIn?.();
-      return;
-    }
     const sourceTranscript = customTranscript ?? simMessages;
     const answeredCount = sourceTranscript.filter((m) => m.speaker === 'candidate').length;
     if (answeredCount === 0) {
@@ -815,10 +811,12 @@ export function CareerHub({
       if (!customTranscript) {
         setSimComplete(true);
       }
-      setInterviewHistory((prev) => [
-        res.session,
-        ...prev.filter((item) => item.id !== res.session.id),
-      ]);
+      if (signedIn && res.savedToHistory !== false) {
+        setInterviewHistory((prev) => [
+          res.session,
+          ...prev.filter((item) => item.id !== res.session.id),
+        ]);
+      }
     } catch (err) {
       setIntError(
         err instanceof Error

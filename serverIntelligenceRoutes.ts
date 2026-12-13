@@ -2715,9 +2715,21 @@ export function createIntelligenceRouter() {
     const isPremium = Boolean(entitlements.isPremium || entitlements.isAdmin);
     const data = parsed.data;
 
+    // Strict server-side plan gate: Job-Boost campaigns require Plan Professionnel (15 $/mois) or Plan Premium (29,99 $/mois)
+    const maxCampaigns = entitlements.quotas?.maxActiveCampaigns ?? 0;
+    if (!entitlements.isAdmin && (!entitlements.isStarterOrAbove || maxCampaigns === 0)) {
+      res.status(403).json({
+        error:
+          'Votre compte est actuellement sur le Plan Gratuit. La création et le lancement de campagnes Job-Boost nécessitent le Plan Professionnel (15,00 $/mois) ou le Plan Premium (29,99 $/mois).',
+        code: 'STARTER_REQUIRED',
+        requiredPlan: 'candidate_starter',
+        currentPlan: entitlements.effectivePlanId,
+      });
+      return;
+    }
+
     // Enforce maxActiveCampaigns quota
     const activeCount = countUserActiveCampaigns(uid);
-    const maxCampaigns = entitlements.quotas?.maxActiveCampaigns ?? 1;
     if (!entitlements.isAdmin && maxCampaigns >= 0 && activeCount >= maxCampaigns) {
       res.status(429).json({
         error: `Limite de campagnes actives atteinte (${activeCount}/${maxCampaigns}) pour votre formule actuelle.`,
@@ -2915,6 +2927,19 @@ export function createIntelligenceRouter() {
       return;
     }
 
+    const entitlements = getUserEntitlements(req.authUser);
+    const maxCampaigns = entitlements.quotas?.maxActiveCampaigns ?? 0;
+    if (!entitlements.isAdmin && (!entitlements.isStarterOrAbove || maxCampaigns === 0)) {
+      res.status(403).json({
+        error:
+          'Votre compte est actuellement sur le Plan Gratuit. Le lancement de campagnes Job-Boost nécessite le Plan Professionnel (15,00 $/mois) ou le Plan Premium (29,99 $/mois).',
+        code: 'STARTER_REQUIRED',
+        requiredPlan: 'candidate_starter',
+        currentPlan: entitlements.effectivePlanId,
+      });
+      return;
+    }
+
     try {
       const allowWebSearch = req.body?.allowWebSearch !== false;
       const result = await runDualEngineCampaignCycle({
@@ -2931,6 +2956,16 @@ export function createIntelligenceRouter() {
           error:
             'Vous devez d’abord importer et enregistrer votre CV dans CV Boost avant de lancer une campagne.',
           code: 'CV_REQUIRED',
+        });
+        return;
+      }
+      if (msg === 'PLAN_REQUIRED') {
+        res.status(403).json({
+          error:
+            'Votre compte est sur le Plan Gratuit. Passez au Plan Professionnel ou Plan Premium pour lancer une campagne.',
+          code: 'STARTER_REQUIRED',
+          requiredPlan: 'candidate_starter',
+          currentPlan: entitlements.effectivePlanId,
         });
         return;
       }
