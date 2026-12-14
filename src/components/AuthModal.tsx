@@ -97,6 +97,7 @@ export function AuthModal({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [websiteHp, setWebsiteHp] = useState('');
 
   // 5-digit verification code state
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '']);
@@ -353,6 +354,7 @@ export function AuthModal({
         email: trimmedEmail,
         password,
         turnstileToken: turnstileToken || undefined,
+        websiteHp: websiteHp || undefined,
       });
 
       setAppSessionToken(res.token);
@@ -867,6 +869,17 @@ export function AuthModal({
           {/* REGISTER FORM — Dedicated, Separate Nom & Prénom Fields */}
           {mode === 'register' && (
             <form onSubmit={handleRegisterSubmit} className="space-y-3.5">
+              <div className="sr-only" aria-hidden="true">
+                <label htmlFor="auth-reg-website-hp">Website</label>
+                <input
+                  id="auth-reg-website-hp"
+                  type="text"
+                  tabIndex={-1}
+                  autoComplete="off"
+                  value={websiteHp}
+                  onChange={(e) => setWebsiteHp(e.target.value)}
+                />
+              </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <label htmlFor="auth-lastname" className="block text-xs font-semibold text-jf-navy">

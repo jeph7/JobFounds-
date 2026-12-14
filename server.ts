@@ -284,12 +284,12 @@ export function createJobfoundsExpressApp(options: {
   // Production HTTPS & security headers (Hostinger reverse proxy + AI Studio preview safe)
   const CSP_POLICY = [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.gstatic.com https://accounts.google.com https://js.stripe.com https://challenges.cloudflare.com",
+    "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://apis.google.com https://www.gstatic.com https://accounts.google.com https://js.stripe.com https://challenges.cloudflare.com https://www.googletagmanager.com",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src 'self' data: https://fonts.gstatic.com",
     "img-src 'self' data: blob: https:",
     "media-src 'self' blob: data:",
-    "connect-src 'self' wss: ws: https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://api.stripe.com https://challenges.cloudflare.com https://*.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com",
+    "connect-src 'self' wss: ws: https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://api.stripe.com https://challenges.cloudflare.com https://*.openstreetmap.org https://*.tile.openstreetmap.org https://*.basemaps.cartocdn.com https://www.google-analytics.com https://region1.google-analytics.com",
     "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com https://js.stripe.com https://checkout.stripe.com https://billing.stripe.com https://challenges.cloudflare.com",
     "worker-src 'self' blob:",
     "object-src 'none'",
@@ -298,15 +298,39 @@ export function createJobfoundsExpressApp(options: {
   ].join('; ');
 
   app.use((req, res, next) => {
+    const rawHost = String(req.headers.host || '').trim().toLowerCase();
+    const isLocalHost =
+      !rawHost ||
+      rawHost.startsWith('localhost') ||
+      rawHost.startsWith('127.0.0.1') ||
+      rawHost.startsWith('0.0.0.0') ||
+      rawHost.startsWith('[::1]');
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    const isHttpsRequest = req.secure || forwardedProto === 'https';
+
+    // Force HTTPS in production behind reverse proxy (preserving local health/cron checks on localhost)
+    if (
+      process.env.NODE_ENV === 'production' &&
+      !isLocalHost &&
+      !isHttpsRequest &&
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      /^[a-z0-9.-]+(?::\d{1,5})?$/.test(rawHost)
+    ) {
+      res.redirect(301, `https://${rawHost}${req.originalUrl || '/'}`);
+      return;
+    }
+
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=(self)');
     res.setHeader('Content-Security-Policy', CSP_POLICY);
-    const reqHost = String(req.headers.host || '').toLowerCase();
-    if (reqHost === 'jobfounds.com' || reqHost === 'www.jobfounds.com') {
+    if (rawHost === 'jobfounds.com' || rawHost === 'www.jobfounds.com') {
       res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     }
-    if (process.env.NODE_ENV === 'production' && (req.secure || req.headers['x-forwarded-proto'] === 'https')) {
+    if (process.env.NODE_ENV === 'production' && isHttpsRequest) {
       res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     }
     next();
@@ -442,14 +466,24 @@ export function createJobfoundsExpressApp(options: {
       ? rawBase
       : 'https://jobfounds.com';
     const today = new Date().toISOString().slice(0, 10);
+    const entries = [
+      { loc: `${safeBase}/`, changefreq: 'daily', priority: '1.0' },
+      { loc: `${safeBase}/mentions-legales`, changefreq: 'monthly', priority: '0.4' },
+      { loc: `${safeBase}/confidentialite`, changefreq: 'monthly', priority: '0.4' },
+      { loc: `${safeBase}/cgu`, changefreq: 'monthly', priority: '0.4' },
+    ];
     const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>${safeBase}/</loc>
+${entries
+  .map(
+    (entry) => `  <url>
+    <loc>${entry.loc}</loc>
     <lastmod>${today}</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>1.0</priority>
-  </url>
+    <changefreq>${entry.changefreq}</changefreq>
+    <priority>${entry.priority}</priority>
+  </url>`
+  )
+  .join('\n')}
 </urlset>`;
     res.type('application/xml; charset=utf-8').send(xml);
   });
@@ -3400,6 +3434,11 @@ async function startServer() {
     process.env.NODE_ENV === 'production' ||
     ((isCompiledServerJs || process.env.npm_lifecycle_event === 'start') &&
       fs.existsSync(path.join(distPath, 'index.html')));
+  // Unknown /api/* routes return JSON 404 in both dev and production rather than falling through to SPA HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'API route not found.' });
+  });
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
@@ -3495,12 +3534,37 @@ export class ErrorOverlay extends HTMLElement {}
       );
     }
 
+    const KNOWN_SPA_PATHS = new Set([
+      '/',
+      '/admin',
+      '/mentions-legales',
+      '/confidentialite',
+      '/cgu',
+      '/matching',
+      '/jobs',
+      '/cv',
+      '/ats',
+      '/companies',
+      '/watchlist',
+      '/verify',
+      '/career',
+      '/account',
+      '/recruiter',
+      '/messages',
+    ]);
+
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api/')) {
         next();
         return;
       }
+      const normalizedPath = req.path === '/' ? '/' : req.path.replace(/\/+$/, '');
+      const isKnownRoute = KNOWN_SPA_PATHS.has(normalizedPath);
       setNoCacheHeaders(res);
+      if (!isKnownRoute) {
+        res.status(404);
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+      }
       if (fs.existsSync(indexHtmlPath)) {
         res.sendFile(indexHtmlPath);
         return;

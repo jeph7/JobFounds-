@@ -147,6 +147,7 @@ export function authRegisterWithPassword(payload: {
   accountRole?: 'candidate' | 'recruiter';
   turnstileToken?: string;
   turnstileReceipt?: string;
+  websiteHp?: string;
 }) {
   return postJson<{
     user: AppAuthUser;
@@ -1956,12 +1957,17 @@ export function runAutoApplyNowApi(payload?: {
   }>('POST', '/api/auto-apply/run', payload ?? {});
 }
 
-export function subscribeNewsletter(email: string, lang: string, source = 'homepage') {
+export function subscribeNewsletter(
+  email: string,
+  lang: string,
+  source = 'homepage',
+  antiSpam?: { websiteHp?: string; elapsedMs?: number }
+) {
   return requestJson<{
     subscribed: boolean;
     alreadySubscribed: boolean;
     email: string;
-  }>('POST', '/api/newsletter/subscribe', { email, lang, source });
+  }>('POST', '/api/newsletter/subscribe', { email, lang, source, ...(antiSpam || {}) });
 }
 
 export interface AdminNewsletterSubscriber {

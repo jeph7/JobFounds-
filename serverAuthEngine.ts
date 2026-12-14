@@ -783,6 +783,11 @@ export function createAuthRouter(): express.Router {
   // 1. POST /api/auth/register — Create unverified account + send 5-digit code by email
   router.post('/auth/register', registerLimiter, async (req, res) => {
     try {
+      const hpField = typeof req.body?.websiteHp === 'string' ? req.body.websiteHp.trim() : '';
+      if (hpField.length > 0) {
+        res.status(400).json({ error: 'Requête rejetée par la protection anti-spam.' });
+        return;
+      }
       const turnstile = await verifyTurnstileForRequest(req, ['register']);
       if (!turnstile.ok) {
         res.status(turnstile.status).json({

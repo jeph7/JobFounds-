@@ -57,6 +57,7 @@ interface AccountPrivacyHubProps {
   onSignOut: () => void;
   onDeleteAllData: () => Promise<void>;
   onBillingUpdated?: (status: BillingStatusResponse) => void;
+  onOpenCookiePrefs?: () => void;
   exportPayload: {
     profile: CandidateProfile;
     cvVersions: CvDocument[];
@@ -82,6 +83,7 @@ export function AccountPrivacyHub({
   onSignOut,
   onDeleteAllData,
   onBillingUpdated,
+  onOpenCookiePrefs,
   exportPayload,
 }: AccountPrivacyHubProps) {
   const tr = t(lang);
@@ -696,20 +698,33 @@ export function AccountPrivacyHub({
           </div>
 
           <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-4">
-            <button
-              type="button"
-              onClick={handleExportGdprJson}
-              className="px-4 py-2 text-xs font-medium text-jf-dark bg-jf-ice hover:bg-jf-soft rounded-lg inline-flex items-center gap-1.5"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>
-                {L(
-                  lang,
-                  'Exporter toutes mes données (JSON RGPD)',
-                  'Export All Personal Data (GDPR JSON)'
-                )}
-              </span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={handleExportGdprJson}
+                className="px-4 py-2 text-xs font-medium text-jf-dark bg-jf-ice hover:bg-jf-soft rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>
+                  {L(
+                    lang,
+                    'Exporter toutes mes données (JSON RGPD)',
+                    'Export All Personal Data (GDPR JSON)'
+                  )}
+                </span>
+              </button>
+
+              {onOpenCookiePrefs && (
+                <button
+                  type="button"
+                  onClick={onOpenCookiePrefs}
+                  className="px-4 py-2 text-xs font-medium text-jf-navy bg-white hover:bg-jf-ice border border-jf-border rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Shield className="w-3.5 h-3.5 text-jf-blue" />
+                  <span>{L(lang, 'Gérer mes cookies', 'Cookie Preferences')}</span>
+                </button>
+              )}
+            </div>
 
             {!confirmDelete ? (
               <button

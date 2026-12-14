@@ -78,6 +78,15 @@ import { BrandLogo } from './components/ui';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import { AuthModal, AuthModalMode } from './components/AuthModal';
 import { LandingPage } from './components/LandingPage';
+import { CookieConsentBanner } from './components/CookieConsentBanner';
+import { LegalPages, type LegalRouteKey } from './components/LegalPages';
+import { NotFoundPage } from './components/NotFoundPage';
+import {
+  type CookieConsentState,
+  loadCookieConsent,
+  saveCookieConsent,
+  syncExternalAnalytics,
+} from './utils/cookieConsent';
 
 // Code-split workspace modules for fast initial paint and isolated vendor chunks
 const GlobalJobSearch = lazy(() =>
@@ -179,10 +188,45 @@ function mapCompanyJobToListing(cj: CompanyJobDoc): JobListing {
   };
 }
 
+const LEGAL_ROUTE_MAP: Record<string, LegalRouteKey> = {
+  '/mentions-legales': 'mentions-legales',
+  '/confidentialite': 'confidentialite',
+  '/cgu': 'cgu',
+};
+
+const KNOWN_SPA_PATHS = new Set<string>([
+  '/',
+  '/admin',
+  '/mentions-legales',
+  '/confidentialite',
+  '/cgu',
+  '/matching',
+  '/jobs',
+  '/cv',
+  '/ats',
+  '/companies',
+  '/watchlist',
+  '/verify',
+  '/career',
+  '/account',
+  '/recruiter',
+  '/messages',
+]);
+
+function normalizeAppPathname(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  return trimmed || '/';
+}
+
 export default function App() {
-  const isInitialAdminPath =
-    typeof window !== 'undefined' &&
-    window.location.pathname.replace(/\/+$/, '') === '/admin';
+  const initialPathname =
+    typeof window !== 'undefined' ? normalizeAppPathname(window.location.pathname) : '/';
+  const isInitialAdminPath = initialPathname === '/admin';
+  const [browserPath, setBrowserPath] = useState<string>(initialPathname);
+  const [cookieConsent, setCookieConsent] = useState<CookieConsentState | null>(() =>
+    loadCookieConsent()
+  );
+  const [cookieModalOpen, setCookieModalOpen] = useState(false);
   const [lang, setLang] = useState<Lang>(() => loadStored<Lang>(STORAGE_KEYS.lang, 'en'));
   const [activeTab, setActiveTab] = useState<WorkspaceTab>(
     isInitialAdminPath ? 'admin' : 'matching'
@@ -228,6 +272,33 @@ export default function App() {
       active = false;
     };
   }, [activeTab]);
+
+  const navigateToPath = (nextPath: string) => {
+    const normalized = normalizeAppPathname(nextPath);
+    if (typeof window !== 'undefined' && normalizeAppPathname(window.location.pathname) !== normalized) {
+      window.history.pushState({}, '', normalized);
+    }
+    setBrowserPath(normalized);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handlePopState = () => {
+      setBrowserPath(normalizeAppPathname(window.location.pathname));
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    syncExternalAnalytics(Boolean(cookieConsent?.analytics));
+  }, [cookieConsent?.analytics]);
+
+  const activeLegalRoute: LegalRouteKey | null = LEGAL_ROUTE_MAP[browserPath] ?? null;
+  const isUnknownRoute = !KNOWN_SPA_PATHS.has(browserPath);
   const [accountRole, setAccountRole] = useState<AccountRole>(() =>
     loadStored<AccountRole>(STORAGE_KEYS.role, 'candidate')
   );
@@ -840,10 +911,62 @@ export default function App() {
 
   const isVerifiedSignedIn = Boolean(verifiedAccount);
 
-  // Automatic lightweight visit telemetry (captures both anonymous visitors and signed-in accounts)
+  // Dynamic SEO title, description & robots indexability per route and language
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const isFr = lang === 'fr';
+    let nextTitle = isFr
+      ? 'JOBFOUNDS — Offres d’emploi internationales vérifiées & plateforme carrière'
+      : 'JOBFOUNDS — Verified International Jobs & Career Platform';
+    let nextDesc = isFr
+      ? 'Plateforme internationale indépendante d’offres d’emploi vérifiées, préparation de CV ATS, suivi de candidatures et mise en relation directe employeurs.'
+      : 'International verified job platform with live company openings, ATS resume preparation, application tracking, and direct employer recruitment.';
+    let robotsContent = 'index, follow';
+
+    if (activeLegalRoute === 'mentions-legales') {
+      nextTitle = isFr ? 'Mentions légales — JOBFOUNDS' : 'Legal Notice — JOBFOUNDS';
+      nextDesc = isFr
+        ? 'Mentions légales, éditeur et informations d’hébergement de la plateforme JOBFOUNDS.'
+        : 'Legal notice, publisher, and hosting disclosures for JOBFOUNDS.';
+    } else if (activeLegalRoute === 'confidentialite') {
+      nextTitle = isFr
+        ? 'Politique de confidentialité & RGPD — JOBFOUNDS'
+        : 'Privacy Policy & GDPR — JOBFOUNDS';
+      nextDesc = isFr
+        ? 'Politique de confidentialité, droits RGPD, sécurité des données et gestion des cookies sur JOBFOUNDS.'
+        : 'Privacy policy, GDPR rights, data protection, and cookie controls on JOBFOUNDS.';
+    } else if (activeLegalRoute === 'cgu') {
+      nextTitle = isFr
+        ? 'Conditions Générales d’Utilisation — JOBFOUNDS'
+        : 'Terms of Use — JOBFOUNDS';
+      nextDesc = isFr
+        ? 'Conditions d’accès, abonnements Stripe et règles d’utilisation de la plateforme JOBFOUNDS.'
+        : 'Terms of access, Stripe billing, and platform usage rules for JOBFOUNDS.';
+    } else if (isUnknownRoute) {
+      nextTitle = isFr ? '404 Page introuvable — JOBFOUNDS' : '404 Page Not Found — JOBFOUNDS';
+      robotsContent = 'noindex, nofollow';
+    } else if (browserPath === '/admin' || (isVerifiedSignedIn && activeTab === 'admin')) {
+      nextTitle = 'Administration — JOBFOUNDS';
+      robotsContent = 'noindex, nofollow';
+    }
+
+    document.title = nextTitle;
+    const descMeta = document.querySelector('meta[name="description"]');
+    if (descMeta) descMeta.setAttribute('content', nextDesc);
+    let robotsMeta = document.querySelector('meta[name="robots"]');
+    if (!robotsMeta) {
+      robotsMeta = document.createElement('meta');
+      robotsMeta.setAttribute('name', 'robots');
+      document.head.appendChild(robotsMeta);
+    }
+    robotsMeta.setAttribute('content', robotsContent);
+  }, [lang, activeLegalRoute, isUnknownRoute, browserPath, isVerifiedSignedIn, activeTab]);
+
+  // Consent-gated visit analytics (only fires after explicit RGPD cookie consent)
   const visitorIdRef = useRef<string>('');
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    if (!cookieConsent?.analytics) return;
     if (!visitorIdRef.current) {
       let storedId = '';
       try {
@@ -861,14 +984,11 @@ export default function App() {
       visitorIdRef.current = storedId;
     }
 
-    const browserPath = window.location.pathname || '/';
     const trackedPath = isVerifiedSignedIn
       ? activeTab === 'admin'
         ? '/admin'
         : `/${activeTab}`
-      : browserPath === '/'
-        ? '/'
-        : browserPath;
+      : browserPath;
 
     void trackSiteVisit({
       visitorId: visitorIdRef.current,
@@ -876,7 +996,7 @@ export default function App() {
       referrer: document.referrer || '',
       lang,
     });
-  }, [isVerifiedSignedIn, verifiedAccount?.uid, activeTab, lang]);
+  }, [cookieConsent?.analytics, isVerifiedSignedIn, verifiedAccount?.uid, activeTab, lang, browserPath]);
 
   // Fetch server-verified subscription entitlements whenever the verified account changes
   // and sync immediately when returning from Stripe Checkout or Customer Portal.
@@ -1665,6 +1785,54 @@ export default function App() {
     );
   }
 
+  const cookieBannerEl = (
+    <CookieConsentBanner
+      lang={lang}
+      consent={cookieConsent}
+      forceOpen={cookieModalOpen}
+      onSaveChoice={(analytics) => {
+        const saved = saveCookieConsent(analytics);
+        setCookieConsent(saved);
+        setCookieModalOpen(false);
+      }}
+      onCloseModal={() => setCookieModalOpen(false)}
+      onOpenPrivacy={() => {
+        setCookieModalOpen(false);
+        navigateToPath('/confidentialite');
+      }}
+    />
+  );
+
+  if (activeLegalRoute) {
+    return (
+      <>
+        <LegalPages
+          route={activeLegalRoute}
+          lang={lang}
+          onChangeLang={handleChangeLang}
+          onNavigateLegal={(nextRoute) => navigateToPath(`/${nextRoute}`)}
+          onGoHome={() => navigateToPath('/')}
+          onOpenCookiePrefs={() => setCookieModalOpen(true)}
+        />
+        {cookieBannerEl}
+      </>
+    );
+  }
+
+  if (isUnknownRoute) {
+    return (
+      <>
+        <NotFoundPage
+          pathname={browserPath}
+          lang={lang}
+          onGoHome={() => navigateToPath('/')}
+          onOpenLegal={(nextRoute) => navigateToPath(`/${nextRoute}`)}
+        />
+        {cookieBannerEl}
+      </>
+    );
+  }
+
   // Public Home Page (original LandingPage) with modal Auth flow
   if (!isVerifiedSignedIn) {
     const needsVerify = Boolean(passwordUser && !passwordUser.emailVerified);
@@ -1687,6 +1855,8 @@ export default function App() {
           }}
           onSignIn={() => openAuthFlow('login')}
           onStartRegister={() => openAuthFlow('register')}
+          onOpenLegalPage={(route) => navigateToPath(`/${route}`)}
+          onOpenCookiePrefs={() => setCookieModalOpen(true)}
         />
 
         <AuthModal
@@ -1706,6 +1876,7 @@ export default function App() {
         />
 
         <OfflineIndicator lang={lang} />
+        {cookieBannerEl}
 
         {toastMessage && (
           <div
@@ -1725,18 +1896,16 @@ export default function App() {
   ) => {
     if (tab === 'home' || tab === 'recruiters' || tab === 'hidden') {
       setActiveTab('matching');
-      if (typeof window !== 'undefined' && window.location.pathname === '/admin') {
-        window.history.pushState({}, '', '/');
+      if (browserPath === '/admin') {
+        navigateToPath('/');
       }
       return;
     }
     setActiveTab(tab);
-    if (typeof window !== 'undefined') {
-      if (tab === 'admin' && window.location.pathname !== '/admin') {
-        window.history.pushState({}, '', '/admin');
-      } else if (tab !== 'admin' && window.location.pathname === '/admin') {
-        window.history.pushState({}, '', '/');
-      }
+    if (tab === 'admin' && browserPath !== '/admin') {
+      navigateToPath('/admin');
+    } else if (tab !== 'admin' && browserPath === '/admin') {
+      navigateToPath('/');
     }
     if (subTab) {
       setCareerSubTab(subTab);
@@ -2291,6 +2460,7 @@ export default function App() {
                 onBillingUpdated={(status) => {
                   if (status?.entitlements) setEntitlements(status.entitlements);
                 }}
+                onOpenCookiePrefs={() => setCookieModalOpen(true)}
                 exportPayload={{
                   profile,
                   cvVersions,
@@ -2412,6 +2582,8 @@ export default function App() {
           />
         </Suspense>
       )}
+
+      {cookieBannerEl}
 
       {toastMessage && (
         <div

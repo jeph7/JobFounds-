@@ -2370,7 +2370,19 @@ export function createIntelligenceRouter() {
     email: z.string().trim().email().max(200),
     lang: z.string().trim().max(8).optional().default('fr'),
     source: z.string().trim().max(40).optional().default('homepage'),
+    websiteHp: z.string().max(120).optional().default(''),
+    elapsedMs: z.number().finite().min(0).max(86_400_000).optional(),
   });
+
+  const DISPOSABLE_EMAIL_DOMAINS = new Set([
+    'mailinator.com',
+    'guerrillamail.com',
+    '10minutemail.com',
+    'temp-mail.org',
+    'yopmail.com',
+    'trashmail.com',
+    'throwawaymail.com',
+  ]);
 
   const VisitTelemetrySchema = z.object({
     visitorId: z.string().trim().min(6).max(80),
@@ -2419,6 +2431,20 @@ export function createIntelligenceRouter() {
     const parsed = NewsletterSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
       res.status(400).json({ error: 'Adresse e-mail invalide.' });
+      return;
+    }
+    // Anti-spam: reject invisible honeypot fills and instantaneous bot submissions (< 700ms)
+    if (parsed.data.websiteHp.trim().length > 0) {
+      res.status(400).json({ error: 'Soumission rejetée par le filtre anti-spam.' });
+      return;
+    }
+    if (typeof parsed.data.elapsedMs === 'number' && parsed.data.elapsedMs < 700) {
+      res.status(400).json({ error: 'Veuillez patienter un instant avant de valider.' });
+      return;
+    }
+    const emailDomain = parsed.data.email.split('@')[1]?.toLowerCase() || '';
+    if (DISPOSABLE_EMAIL_DOMAINS.has(emailDomain)) {
+      res.status(400).json({ error: 'Merci d’utiliser une adresse e-mail permanente.' });
       return;
     }
     try {

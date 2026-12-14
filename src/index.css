@@ -15,7 +15,7 @@
   --jf-border-strong: #CBD5E1;
   --jf-text-primary: #0B1220;
   --jf-text-secondary: #4A5568;
-  --jf-text-muted: #7C899C;
+  --jf-text-muted: #5B677B;
   --jf-green: #0E9F6E;
   --jf-grad: linear-gradient(135deg, #2563EB 0%, #4F46E5 100%);
   --jf-card-sh: 0 1px 1px rgba(11, 18, 32, 0.04), 0 4px 8px -2px rgba(11, 18, 32, 0.06), 0 16px 32px -12px rgba(11, 18, 32, 0.13);
@@ -47,7 +47,7 @@
   --color-slate-200: #E4E9F2;
   --color-slate-300: #CBD5E1;
   --color-slate-400: #94A3B8;
-  --color-slate-500: #7C899C;
+  --color-slate-500: #5B677B;
   --color-slate-600: #4A5568;
   --color-slate-700: #2D3748;
   --color-slate-800: #1C2534;

@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   BookmarkPlus,
@@ -30,6 +30,7 @@ import {
 import { safeExternalUrl } from '../utils/safeUrl';
 import { BrandLogo } from './ui';
 import { CareerBlogSection } from './CareerBlogSection';
+import type { LegalRouteKey } from './LegalPages';
 
 export type CareerSubTab = 'tracker' | 'interview' | 'mobility';
 
@@ -44,6 +45,8 @@ interface LandingPageProps {
   onSelectPersona: (role: AccountRole, targetTab: WorkspaceTab) => void;
   onSignIn: () => void;
   onStartRegister: () => void;
+  onOpenLegalPage?: (route: LegalRouteKey) => void;
+  onOpenCookiePrefs?: () => void;
 }
 
 type InfoModalKey = 'about' | 'legal' | 'terms' | 'cgv' | 'privacy' | 'limits' | 'contact' | null;
@@ -274,6 +277,8 @@ export function LandingPage({
   onSelectPersona,
   onSignIn,
   onStartRegister,
+  onOpenLegalPage,
+  onOpenCookiePrefs,
 }: LandingPageProps) {
   const isFr = lang === 'fr';
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -301,6 +306,8 @@ export function LandingPage({
 
   // 4. REAL NEWSLETTER SUBSCRIPTION STATE (POST /api/newsletter/subscribe)
   const [newsletterEmail, setNewsletterEmail] = useState('');
+  const [newsletterHp, setNewsletterHp] = useState('');
+  const newsletterFormOpenedAtRef = useRef(Date.now());
   const [newsletterSubmitting, setNewsletterSubmitting] = useState(false);
   const [newsletterFeedback, setNewsletterFeedback] = useState<{
     type: 'success' | 'error';
@@ -506,7 +513,10 @@ export function LandingPage({
     setNewsletterSubmitting(true);
     setNewsletterFeedback(null);
     try {
-      const res = await subscribeNewsletter(cleaned, lang, 'landing_newsletter');
+      const res = await subscribeNewsletter(cleaned, lang, 'landing_newsletter', {
+        websiteHp: newsletterHp || undefined,
+        elapsedMs: Math.max(0, Date.now() - newsletterFormOpenedAtRef.current),
+      });
       setNewsletterFeedback({
         type: 'success',
         message: res.alreadySubscribed
@@ -969,7 +979,7 @@ export function LandingPage({
               className="gop-scard max-w-[880px] mx-auto mt-9 p-5 sm:p-6 text-left"
             >
               <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-                <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#7C899C]">
+                <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-[#5B677B]">
                   {isFr ? 'Recherche internationale en direct' : 'Live international job search'}
                 </span>
 
@@ -1015,7 +1025,7 @@ export function LandingPage({
                     {isFr ? 'Poste ou mot-clé' : 'Role or skill'}
                   </label>
                   <div className="relative">
-                    <Search className="w-4 h-4 text-[#7C899C] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Search className="w-4 h-4 text-[#5B677B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       id="hero-q"
                       type="text"
@@ -1032,7 +1042,7 @@ export function LandingPage({
                     {isFr ? 'Ville, pays ou télétravail' : 'City, country, or remote'}
                   </label>
                   <div className="relative">
-                    <MapPin className="w-4 h-4 text-[#7C899C] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <MapPin className="w-4 h-4 text-[#5B677B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       id="hero-loc"
                       type="text"
@@ -1279,7 +1289,7 @@ export function LandingPage({
                                 <p className="text-sm font-bold text-[#0B1220] truncate">
                                   {offer.company}
                                 </p>
-                                <p className="text-xs text-[#7C899C] truncate">
+                                <p className="text-xs text-[#5B677B] truncate">
                                   {offer.isDirectEmployer
                                     ? isFr
                                       ? 'Employeur direct vérifié'
@@ -1296,7 +1306,7 @@ export function LandingPage({
                               className={`p-2 rounded-[10px] border transition-colors shrink-0 cursor-pointer ${
                                 saved
                                   ? 'bg-[#EEF4FF] border-[#DCE7FF] text-[#2563EB]'
-                                  : 'bg-[#F6F9FE] border-[#E4E9F2] text-[#7C899C] hover:text-[#0B1220]'
+                                  : 'bg-[#F6F9FE] border-[#E4E9F2] text-[#5B677B] hover:text-[#0B1220]'
                               }`}
                             >
                               <BookmarkPlus className="w-4 h-4" />
@@ -1339,7 +1349,7 @@ export function LandingPage({
                               <ExternalLink className="w-3.5 h-3.5" />
                             </a>
                           ) : (
-                            <span className="text-xs font-medium text-[#7C899C]">
+                            <span className="text-xs font-medium text-[#5B677B]">
                               {isFr ? 'Portail JOBFOUNDS' : 'JOBFOUNDS Portal'}
                             </span>
                           )}
@@ -1451,7 +1461,7 @@ export function LandingPage({
                         <span>0</span>
                       </div>
 
-                      <p className="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#7C899C]">
+                      <p className="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#5B677B]">
                         {isFr ? 'Pour démarrer · sans carte' : 'Forever free · no card needed'}
                       </p>
                       <p className="text-sm text-[#4A5568] mt-3 leading-relaxed">
@@ -1551,7 +1561,7 @@ export function LandingPage({
                             )}
                           </div>
 
-                          <p className="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#7C899C]">
+                          <p className="text-[12px] font-semibold uppercase tracking-[0.1em] text-[#5B677B]">
                             {isFr ? 'USD / mois · sans engagement' : 'USD / month · cancel anytime'}
                           </p>
                           <p className="text-sm text-[#4A5568] mt-3 leading-relaxed">{planDesc}</p>
@@ -1588,7 +1598,7 @@ export function LandingPage({
               })}
             </div>
 
-            <div className="mt-8 space-y-3 text-[13.5px] text-[#7C899C]">
+            <div className="mt-8 space-y-3 text-[13.5px] text-[#5B677B]">
               <p>
                 {isFr
                   ? 'Paiement sécurisé par Stripe · Changement ou résiliation en 1 clic'
@@ -1696,6 +1706,17 @@ export function LandingPage({
               </div>
 
               <form onSubmit={(e) => void handleNewsletterSubmit(e)} className="flex flex-col gap-2.5">
+                <div className="sr-only" aria-hidden="true">
+                  <label htmlFor="landing-newsletter-hp">Website</label>
+                  <input
+                    id="landing-newsletter-hp"
+                    type="text"
+                    tabIndex={-1}
+                    autoComplete="off"
+                    value={newsletterHp}
+                    onChange={(e) => setNewsletterHp(e.target.value)}
+                  />
+                </div>
                 <div className="flex flex-col sm:flex-row gap-2.5">
                   <input
                     type="email"
@@ -1704,7 +1725,7 @@ export function LandingPage({
                     onChange={(e) => setNewsletterEmail(e.target.value)}
                     placeholder={isFr ? 'Saisissez votre adresse e-mail' : 'Enter your email'}
                     aria-label={isFr ? 'Adresse e-mail newsletter' : 'Newsletter email'}
-                    className="flex-1 h-[56px] px-[18px] rounded-[14px] bg-white/[0.08] border-[1.5px] border-white/[0.18] text-[15.5px] font-medium text-white placeholder:text-white/45 placeholder:font-normal focus:outline-none focus:border-white/55 focus:bg-white/[0.14] focus:ring-4 focus:ring-white/10 transition-all"
+                    className="flex-1 h-[56px] px-[18px] rounded-[14px] bg-white/[0.08] border-[1.5px] border-white/[0.18] text-[15.5px] font-medium text-white placeholder:text-white/65 placeholder:font-normal focus:outline-none focus:border-white/60 focus:bg-white/[0.14] focus:ring-4 focus:ring-white/10 transition-all"
                   />
                   <button
                     type="submit"
@@ -1732,15 +1753,28 @@ export function LandingPage({
                   </p>
                 )}
 
-                <p className="text-[12px] text-white/45">
+                <p className="text-[12px] text-white/75">
                   {isFr ? 'En vous inscrivant, vous acceptez notre ' : 'By subscribing you agree to our '}
-                  <button
-                    type="button"
-                    onClick={() => setInfoModal('privacy')}
-                    className="text-white/75 underline underline-offset-2 hover:text-white cursor-pointer"
-                  >
-                    {isFr ? 'politique de confidentialité' : 'privacy policy'}
-                  </button>
+                  {onOpenLegalPage ? (
+                    <a
+                      href="/confidentialite"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onOpenLegalPage('confidentialite');
+                      }}
+                      className="text-white underline underline-offset-2 hover:text-[#DCE7FF] cursor-pointer"
+                    >
+                      {isFr ? 'politique de confidentialité' : 'privacy policy'}
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setInfoModal('privacy')}
+                      className="text-white underline underline-offset-2 hover:text-[#DCE7FF] cursor-pointer"
+                    >
+                      {isFr ? 'politique de confidentialité' : 'privacy policy'}
+                    </button>
+                  )}
                   .
                 </p>
               </form>
@@ -1782,27 +1816,27 @@ export function LandingPage({
 
             {/* Entreprises & Ressources */}
             <div>
-              <h4 className="text-[11px] font-bold uppercase tracking-[0.13em] text-white/60 mb-4">
+              <h4 className="text-[11px] font-bold uppercase tracking-[0.13em] text-white/80 mb-4">
                 {isFr ? 'Entreprises & Blog' : 'Companies & Blog'}
               </h4>
               <ul className="space-y-2.5 text-sm">
                 <li>
-                  <button type="button" onClick={() => onNavigate('companies')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
+                  <button type="button" onClick={() => onNavigate('companies')} className="text-white/90 hover:text-white hover:underline cursor-pointer">
                     {isFr ? 'Entreprises actives' : 'Active Companies'}
                   </button>
                 </li>
                 <li>
-                  <button type="button" onClick={() => scrollToSection('blog')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
+                  <button type="button" onClick={() => scrollToSection('blog')} className="text-white/90 hover:text-white hover:underline cursor-pointer">
                     {isFr ? 'Guides & Blog' : 'Career Guides & Blog'}
                   </button>
                 </li>
                 <li>
-                  <button type="button" onClick={() => scrollToSection('tarifs')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
+                  <button type="button" onClick={() => scrollToSection('tarifs')} className="text-white/90 hover:text-white hover:underline cursor-pointer">
                     {isFr ? 'Tarifs' : 'Pricing'}
                   </button>
                 </li>
                 <li>
-                  <button type="button" onClick={() => setInfoModal('about')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
+                  <button type="button" onClick={() => setInfoModal('about')} className="text-white/90 hover:text-white hover:underline cursor-pointer">
                     {isFr ? 'À propos' : 'About JOBFOUNDS'}
                   </button>
                 </li>
@@ -1811,41 +1845,81 @@ export function LandingPage({
 
             {/* Assistance & Légal */}
             <div>
-              <h4 className="text-[11px] font-bold uppercase tracking-[0.13em] text-white/60 mb-4">
+              <h4 className="text-[11px] font-bold uppercase tracking-[0.13em] text-white/80 mb-4">
                 {isFr ? 'Assistance & Légal' : 'Support & Legal'}
               </h4>
               <ul className="space-y-2.5 text-sm">
                 <li>
-                  <button type="button" onClick={() => setInfoModal('contact')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
+                  <button type="button" onClick={() => setInfoModal('contact')} className="text-white/90 hover:text-white hover:underline cursor-pointer">
                     {isFr ? 'Nous contacter' : 'Contact us'}
                   </button>
                 </li>
                 <li>
-                  <button type="button" onClick={() => setInfoModal('terms')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    {isFr ? 'Conditions d’utilisation' : 'Terms of Use'}
-                  </button>
+                  <a
+                    href="/mentions-legales"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      if (onOpenLegalPage) onOpenLegalPage('mentions-legales');
+                      else setInfoModal('legal');
+                    }}
+                    className="text-white/90 hover:text-white hover:underline cursor-pointer"
+                  >
+                    {isFr ? 'Mentions légales' : 'Legal Notice'}
+                  </a>
                 </li>
                 <li>
-                  <button type="button" onClick={() => setInfoModal('cgv')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
+                  <a
+                    href="/confidentialite"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      if (onOpenLegalPage) onOpenLegalPage('confidentialite');
+                      else setInfoModal('privacy');
+                    }}
+                    className="text-white/90 hover:text-white hover:underline cursor-pointer"
+                  >
+                    {isFr ? 'Politique de confidentialité' : 'Privacy Policy'}
+                  </a>
+                </li>
+                <li>
+                  <a
+                    href="/cgu"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      if (onOpenLegalPage) onOpenLegalPage('cgu');
+                      else setInfoModal('terms');
+                    }}
+                    className="text-white/90 hover:text-white hover:underline cursor-pointer"
+                  >
+                    {isFr ? 'Conditions d’utilisation (CGU)' : 'Terms of Use (CGU)'}
+                  </a>
+                </li>
+                <li>
+                  <button type="button" onClick={() => setInfoModal('cgv')} className="text-white/90 hover:text-white hover:underline cursor-pointer">
                     {isFr ? 'CGV & Résiliation' : 'Terms of Sale'}
                   </button>
                 </li>
-                <li>
-                  <button type="button" onClick={() => setInfoModal('legal')} className="text-white/85 hover:text-white hover:underline cursor-pointer">
-                    {isFr ? 'Mentions légales' : 'Legal Notice'}
-                  </button>
-                </li>
+                {onOpenCookiePrefs && (
+                  <li>
+                    <button
+                      type="button"
+                      onClick={onOpenCookiePrefs}
+                      className="text-white/90 hover:text-white hover:underline cursor-pointer"
+                    >
+                      {isFr ? 'Gérer mes cookies' : 'Cookie Preferences'}
+                    </button>
+                  </li>
+                )}
               </ul>
             </div>
           </div>
 
-          <p className="pt-6 mb-6 border-t border-white/10 text-[11.5px] leading-[1.75] text-white/60">
+          <p className="pt-6 mb-6 border-t border-white/10 text-[11.5px] leading-[1.75] text-white/80">
             {isFr
               ? 'JOBFOUNDS applique des standards stricts de transparence dans le recrutement international : aucune offre fictive, aucun logo inventé, aucune promesse d’embauche garantie. Les annonces externes renvoient vers les canaux officiels des employeurs, seuls responsables de leurs recrutements.'
               : 'JOBFOUNDS upholds strict transparency standards in international hiring: zero fabricated listings, zero invented logos, and no guaranteed employment claims. External openings link directly to official employer channels.'}
           </p>
 
-          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-[13px] text-white/70">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 text-[13px] text-white/80">
             <span>
               © {new Date().getFullYear()} JOBFOUNDS® — Powered by VADIVAN.{' '}
               {isFr ? 'Trouve le meilleur job. Sans stress.' : 'Find the best job. Stress-free.'} · vadivan@scholarmindpro.com
@@ -1897,7 +1971,7 @@ export function LandingPage({
                 type="button"
                 onClick={() => setInfoModal(null)}
                 aria-label={isFr ? 'Fermer' : 'Close'}
-                className="p-1.5 rounded-full text-[#7C899C] hover:bg-[#F6F9FE] hover:text-[#0B1220] cursor-pointer"
+                className="p-1.5 rounded-full text-[#5B677B] hover:bg-[#F6F9FE] hover:text-[#0B1220] cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
