@@ -1,4 +1,4 @@
-import React, { memo, useDeferredValue, useMemo, useState } from 'react';
+import React, { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
@@ -50,12 +50,101 @@ const CATEGORY_FILTERS: Array<{
   { id: 'academic_global', labelFr: 'Panoramique', labelEn: 'Panoramic' },
 ];
 
+export interface ResponsiveA4PreviewProps {
+  children: React.ReactNode;
+  designWidth?: number;
+  captureRef?: React.RefObject<HTMLDivElement | null>;
+}
+
+/**
+ * Keeps full-size A4 CV templates crisp at any container width:
+ * - Renders at 1:1 natural flow when container >= designWidth (650px).
+ * - Scales down proportionally via CSS transform when narrower (e.g. side preview pane or mobile),
+ *   matching exact visual height while preserving an unscaled inner DOM node for PDF capture.
+ */
+export const ResponsiveA4Preview: React.FC<ResponsiveA4PreviewProps> = ({
+  children,
+  designWidth = 650,
+  captureRef,
+}) => {
+  const outerRef = useRef<HTMLDivElement | null>(null);
+  const innerRef = useRef<HTMLDivElement | null>(null);
+  const [containerWidth, setContainerWidth] = useState<number>(designWidth);
+  const [contentHeight, setContentHeight] = useState<number>(860);
+
+  useEffect(() => {
+    const outer = outerRef.current;
+    if (!outer) return;
+
+    const updateWidth = () => {
+      const w = outer.clientWidth;
+      if (w > 0) setContainerWidth(w);
+    };
+    updateWidth();
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(updateWidth);
+    ro.observe(outer);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    const inner = innerRef.current;
+    if (!inner || typeof ResizeObserver === 'undefined') return;
+
+    const updateHeight = () => {
+      const h = inner.scrollHeight || inner.offsetHeight;
+      if (h > 0) setContentHeight(h);
+    };
+    updateHeight();
+
+    const ro = new ResizeObserver(updateHeight);
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, [children]);
+
+  const scale = containerWidth < designWidth ? Math.max(0.4, containerWidth / designWidth) : 1;
+  const isScaled = scale < 0.999;
+
+  const setInnerAndCaptureRef = (node: HTMLDivElement | null) => {
+    innerRef.current = node;
+    if (captureRef) {
+      captureRef.current = node;
+    }
+  };
+
+  return (
+    <div
+      ref={outerRef}
+      className="relative w-full overflow-hidden"
+      style={isScaled ? { height: `${Math.ceil(contentHeight * scale)}px` } : undefined}
+    >
+      <div
+        className={isScaled ? 'origin-top-left' : 'w-full'}
+        style={
+          isScaled
+            ? {
+                width: `${designWidth}px`,
+                transform: `scale(${scale})`,
+              }
+            : undefined
+        }
+      >
+        <div ref={setInnerAndCaptureRef} className="w-full">
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 interface MiniatureCanvasProps {
   cv: CvDocument;
   lang: Lang;
   tpl: CvTemplateDefinition;
   scale: number;
   widthPx?: number;
+  docHeightPx?: number;
 }
 
 const MiniatureCanvas = memo(function MiniatureCanvas({
@@ -64,24 +153,37 @@ const MiniatureCanvas = memo(function MiniatureCanvas({
   tpl,
   scale,
   widthPx = 650,
+  docHeightPx = 900,
 }: MiniatureCanvasProps) {
+  const scaledWidth = Math.round(widthPx * scale);
+  const scaledHeight = Math.round(docHeightPx * scale);
+
   return (
     <div
-      className="pointer-events-none select-none shrink-0 origin-top bg-white shadow-xs overflow-hidden"
+      className="relative shrink-0 overflow-hidden bg-white shadow-xs rounded-[3px] border border-slate-200/80"
       style={{
-        width: `${widthPx}px`,
-        transform: `scale(${scale})`,
+        width: `${scaledWidth}px`,
+        height: `${scaledHeight}px`,
       }}
     >
-      <CvDocumentRenderer
-        cv={cv}
-        lang={lang}
-        templateOverride={tpl.id as CvTemplateId}
-        accentOverride={tpl.defaultAccent}
-        fontOverride={tpl.defaultFont}
-        layoutOverride={tpl.defaultLayout}
-        miniature
-      />
+      <div
+        className="pointer-events-none select-none absolute left-0 top-0 origin-top-left bg-white"
+        style={{
+          width: `${widthPx}px`,
+          minHeight: `${docHeightPx}px`,
+          transform: `scale(${scale})`,
+        }}
+      >
+        <CvDocumentRenderer
+          cv={cv}
+          lang={lang}
+          templateOverride={tpl.id as CvTemplateId}
+          accentOverride={tpl.defaultAccent}
+          fontOverride={tpl.defaultFont}
+          layoutOverride={tpl.defaultLayout}
+          miniature
+        />
+      </div>
     </div>
   );
 });
@@ -158,7 +260,7 @@ export const CvTemplatesLibrary: React.FC<CvTemplatesLibraryProps> = ({
                 key={tpl.id}
                 role="option"
                 aria-selected={isCommitted}
-                className={`group relative flex w-[122px] shrink-0 flex-col overflow-hidden rounded-xl border bg-white transition-all duration-150 ${
+                className={`group relative flex w-[126px] shrink-0 flex-col overflow-hidden rounded-xl border bg-white transition-all duration-150 ${
                   isPreviewed
                     ? 'border-[#287BC7] ring-2 ring-[#287BC7]/25 shadow-sm'
                     : isCommitted
@@ -177,7 +279,7 @@ export const CvTemplatesLibrary: React.FC<CvTemplatesLibraryProps> = ({
                     }
                   }}
                   onDoubleClick={() => onSelectTemplate(tpl)}
-                  className="relative flex h-[142px] w-full justify-center overflow-hidden bg-[#EEF3F8] pt-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#287BC7] cursor-pointer"
+                  className="relative flex h-[168px] w-full items-center justify-center overflow-hidden bg-[#EEF3F8] p-1.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#287BC7] cursor-pointer"
                   title={
                     isFr
                       ? `Prévisualiser ${tpl.nameFr} (double-clic pour appliquer)`
@@ -190,6 +292,7 @@ export const CvTemplatesLibrary: React.FC<CvTemplatesLibraryProps> = ({
                     tpl={tpl}
                     scale={0.172}
                     widthPx={650}
+                    docHeightPx={900}
                   />
                   {isCommitted && (
                     <span className="absolute right-1.5 top-1.5 inline-flex items-center gap-0.5 rounded bg-[#06132F] px-1.5 py-0.5 text-[9px] font-semibold text-white">
@@ -407,14 +510,15 @@ export const CvTemplatesLibrary: React.FC<CvTemplatesLibraryProps> = ({
                           onSelectTemplate(tpl);
                         }
                       }}
-                      className="relative flex h-[288px] w-full justify-center overflow-hidden border-b border-[#E6EEF6] bg-[#EEF3F8] pt-3 cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#287BC7]"
+                      className="relative flex h-[328px] w-full items-center justify-center overflow-hidden border-b border-[#E6EEF6] bg-[#EEF3F8] p-3 cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#287BC7]"
                     >
                       <MiniatureCanvas
                         cv={deferredPreviewDoc}
                         lang={lang}
                         tpl={tpl}
-                        scale={0.405}
+                        scale={0.338}
                         widthPx={650}
+                        docHeightPx={900}
                       />
 
                       <div className="absolute inset-0 flex items-center justify-center bg-[#06132F]/0 transition-colors duration-150 group-hover:bg-[#06132F]/22">
@@ -621,15 +725,17 @@ export const CvTemplatesLibrary: React.FC<CvTemplatesLibraryProps> = ({
           </div>
 
           <div className="overflow-hidden rounded-2xl border border-[#D5E4F2] bg-[#EEF3F8] p-3">
-            <div className="max-h-[76vh] overflow-y-auto rounded-lg">
-              <CvDocumentRenderer
-                cv={basePreviewDoc}
-                lang={lang}
-                templateOverride={liveStageTemplate.id as CvTemplateId}
-                accentOverride={liveStageTemplate.defaultAccent}
-                fontOverride={liveStageTemplate.defaultFont}
-                layoutOverride={liveStageTemplate.defaultLayout}
-              />
+            <div className="max-h-[82vh] overflow-y-auto rounded-lg">
+              <ResponsiveA4Preview designWidth={650}>
+                <CvDocumentRenderer
+                  cv={basePreviewDoc}
+                  lang={lang}
+                  templateOverride={liveStageTemplate.id as CvTemplateId}
+                  accentOverride={liveStageTemplate.defaultAccent}
+                  fontOverride={liveStageTemplate.defaultFont}
+                  layoutOverride={liveStageTemplate.defaultLayout}
+                />
+              </ResponsiveA4Preview>
             </div>
           </div>
         </aside>

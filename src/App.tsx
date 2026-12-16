@@ -30,7 +30,6 @@ import { LogOut, ShieldAlert } from 'lucide-react';
 import {
   checkIsAdminUser,
   createOrOpenConversation,
-  deleteAllUserCloudData,
   deleteUserApplication,
   deleteUserCv,
   deleteWatchlistItem,
@@ -57,7 +56,6 @@ import {
   authFetchCurrentSession,
   authLogout,
   BillingEntitlements,
-  deleteServerWorkspace,
   fetchApplicationSubmissions,
   fetchBillingStatus,
   fetchServerEmployerJobs,
@@ -1551,43 +1549,6 @@ export default function App() {
     );
   };
 
-  const handleDeleteAllData = async () => {
-    hydratedPasswordUidRef.current = null;
-    if (passwordUser) {
-      await deleteServerWorkspace(true).catch(() => {});
-      await authLogout().catch(() => {});
-    }
-    setPasswordUser(null);
-    setAppSessionToken(null);
-    setIsAdmin(false);
-    setPendingNav(null);
-    if (authUser) {
-      await deleteAllUserCloudData(authUser.uid);
-      await signOutUser();
-    }
-    Object.values(STORAGE_KEYS).forEach((key) => {
-      try {
-        localStorage.removeItem(key);
-      } catch {
-        // ignore
-      }
-    });
-    setProfile(initialCandidateProfile);
-    setCvVersions(initialCvDocuments);
-    setActiveCvId('');
-    setApplications(initialApplications);
-    setWatchlist(initialWatchlist);
-    setDiscoverable(false);
-    setCompanyName('');
-    setCompanyWebsite('');
-    setActiveTab('home');
-    showNotice(
-      lang === 'fr'
-        ? 'Toutes vos données personnelles ont été effacées (RGPD).'
-        : 'All personal data erased in accordance with GDPR.'
-    );
-  };
-
   const tr = t(lang);
 
   const handleTopPrimaryAction = async () => {
@@ -2456,16 +2417,8 @@ export default function App() {
                 onSaveCompanyInfo={handleSaveCompanyInfo}
                 onSignIn={handleOpenLoginModal}
                 onSignOut={() => void handleSignOut('manual')}
-                onDeleteAllData={handleDeleteAllData}
                 onBillingUpdated={(status) => {
                   if (status?.entitlements) setEntitlements(status.entitlements);
-                }}
-                onOpenCookiePrefs={() => setCookieModalOpen(true)}
-                exportPayload={{
-                  profile,
-                  cvVersions,
-                  applications,
-                  watchlist,
                 }}
               />
             )}

@@ -66,7 +66,7 @@ import {
   utf8ToBase64,
 } from '../utils/fileParser';
 import { CvDocumentRenderer } from './CvDocumentRenderer';
-import { CvTemplatesLibrary } from './CvTemplatesLibrary';
+import { CvTemplatesLibrary, ResponsiveA4Preview } from './CvTemplatesLibrary';
 import { auth } from '../firebase';
 import {
   deleteUserCvPhoto,
@@ -297,6 +297,7 @@ export function CvBuilder({
   const [uploading, setUploading] = useState(false);
   const [importStatusText, setImportStatusText] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
+  const [proUpgradeNotice, setProUpgradeNotice] = useState<string | null>(null);
   const [extractionReport, setExtractionReport] = useState<CvExtractionReportClient | null>(null);
   const [exportingPdf, setExportingPdf] = useState(false);
   const [exportingWord, setExportingWord] = useState(false);
@@ -505,14 +506,14 @@ export function CvBuilder({
   const handleApplyTemplate = (tpl: CvTemplateDefinition) => {
     if (!currentCv) return;
     if (isProCvTemplate(tpl.id) && !canUseProTemplates) {
-      setImportError(
+      setProUpgradeNotice(
         isFr
           ? `Le modèle professionnel « ${tpl.nameFr} » est réservé au Plan Premium (29,99 $ / mois). Passez au Plan Premium pour l’appliquer et l’exporter.`
           : `The Pro template "${tpl.nameEn}" is reserved for the Premium Plan ($29.99/mo). Upgrade to Premium to apply and export it.`
       );
-      onUpgradePlan?.();
       return;
     }
+    setProUpgradeNotice(null);
     // Strictly preserve ALL user data when transforming the active CvDocument structure
     patchCurrentCv({
       template: tpl.id,
@@ -885,14 +886,14 @@ export function CvBuilder({
     if (!currentCv) return;
     const targetTemplateId = previewTemplate?.id ?? currentCv.template;
     if (isProCvTemplate(targetTemplateId) && !canUseProTemplates) {
-      setImportError(
+      setProUpgradeNotice(
         isFr
           ? 'L’export PDF avec un modèle professionnel JOBFOUNDS est réservé au Plan Premium. Sélectionnez un modèle standard (Sauge Éditorial, Minimaliste ou Classique) ou passez au Plan Premium.'
           : 'PDF export using a JOBFOUNDS Pro template is reserved for the Premium Plan. Switch to a standard template or upgrade to Premium.'
       );
-      onUpgradePlan?.();
       return;
     }
+    setProUpgradeNotice(null);
     setExportingPdf(true);
     try {
       const resolvedPhoto =
@@ -920,14 +921,14 @@ export function CvBuilder({
     if (!currentCv) return;
     const targetTemplateId = previewTemplate?.id ?? currentCv.template;
     if (isProCvTemplate(targetTemplateId) && !canUseProTemplates) {
-      setImportError(
+      setProUpgradeNotice(
         isFr
           ? 'L’export Word avec un modèle professionnel JOBFOUNDS est réservé au Plan Premium. Sélectionnez un modèle standard ou passez au Plan Premium.'
           : 'Word export using a JOBFOUNDS Pro template is reserved for the Premium Plan. Switch to a standard template or upgrade to Premium.'
       );
-      onUpgradePlan?.();
       return;
     }
+    setProUpgradeNotice(null);
     setExportingWord(true);
     try {
       const resolvedPhoto =
@@ -1305,14 +1306,23 @@ export function CvBuilder({
                         setView('editor');
                       }
                     }}
-                    className="relative h-56 overflow-hidden rounded-t-2xl bg-jf-ice border-b border-jf-border cursor-pointer"
+                    className="relative flex h-64 items-center justify-center overflow-hidden rounded-t-2xl bg-jf-ice border-b border-jf-border p-3 cursor-pointer"
                   >
-                    <div className="pointer-events-none origin-top-left scale-[0.42] w-[238%] select-none">
-                      <CvDocumentRenderer
-                        cv={{ ...cv, photoUrl: cv.photoUrl || loadCvPhoto(cv.id) }}
-                        lang={lang}
-                        miniature
-                      />
+                    <div className="relative h-[228px] w-[166px] overflow-hidden rounded-[3px] border border-slate-200/80 bg-white shadow-xs">
+                      <div
+                        className="pointer-events-none select-none absolute left-0 top-0 origin-top-left bg-white"
+                        style={{
+                          width: '650px',
+                          minHeight: '890px',
+                          transform: 'scale(0.255)',
+                        }}
+                      >
+                        <CvDocumentRenderer
+                          cv={{ ...cv, photoUrl: cv.photoUrl || loadCvPhoto(cv.id) }}
+                          lang={lang}
+                          miniature
+                        />
+                      </div>
                     </div>
                     <div className="absolute inset-0 bg-gradient-to-t from-jf-navy/35 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
                       <span className="px-3.5 py-2 rounded-xl bg-white/95 text-jf-navy text-xs font-semibold shadow-sm">
@@ -1532,6 +1542,35 @@ export function CvBuilder({
         </div>
       </div>
 
+      {/* Inline Pro Template / Export Notice Banner */}
+      {proUpgradeNotice && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-2.5 text-xs text-amber-950">
+            <AlertCircle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+            <p className="font-medium leading-relaxed">{proUpgradeNotice}</p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            {onUpgradePlan && (
+              <button
+                type="button"
+                onClick={onUpgradePlan}
+                className="rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-amber-700 whitespace-nowrap cursor-pointer"
+              >
+                {isFr ? 'Passer à Premium' : 'Upgrade to Premium'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setProUpgradeNotice(null)}
+              className="rounded-lg p-1.5 text-amber-800 hover:bg-amber-100 cursor-pointer"
+              aria-label={isFr ? 'Fermer' : 'Close'}
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Post-import honest verification banner */}
       {extractionReport && view === 'editor' && (
         <div className="rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -1616,7 +1655,7 @@ export function CvBuilder({
                 <div className="text-[11px] font-semibold text-[#556E91]">
                   {isFr ? 'Modèles recommandés pour votre CV' : 'Recommended templates for your CV'}
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {recommendedTemplates.map((tpl) => {
                     const isActive = activeTemplateDef.id === tpl.id;
                     return (
@@ -1624,19 +1663,19 @@ export function CvBuilder({
                         key={tpl.id}
                         type="button"
                         onClick={() => handleApplyTemplate(tpl)}
-                        className={`rounded-xl border px-2.5 py-2 text-left transition-colors cursor-pointer ${
+                        className={`rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer ${
                           isActive
                             ? 'border-[#287BC7] bg-[#F0F7FF]'
                             : 'border-[#D5E4F2] bg-white hover:bg-[#F8FBFE]'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="text-xs font-bold text-[#06132F] truncate">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#06132F]">
                             {isFr ? tpl.nameFr : tpl.nameEn}
                           </span>
                           {isActive && <Check className="h-3.5 w-3.5 text-[#287BC7] shrink-0" />}
                         </div>
-                        <div className="mt-0.5 text-[10px] text-[#556E91] truncate">
+                        <div className="mt-0.5 text-[10px] text-[#556E91]">
                           {isFr ? tpl.atsLabelFr : tpl.atsLabelEn}
                         </div>
                       </button>
@@ -1658,9 +1697,12 @@ export function CvBuilder({
                           <button
                             key={c.hex}
                             type="button"
-                            onClick={() => patchCurrentCv({ accentColor: c.hex })}
+                            onClick={() => {
+                              setPreviewTemplate(null);
+                              patchCurrentCv({ accentColor: c.hex });
+                            }}
                             title={isFr ? c.nameFr : c.nameEn}
-                            className={`h-7 w-7 rounded-full border-2 transition-transform ${
+                            className={`h-7 w-7 rounded-full border-2 transition-transform cursor-pointer ${
                               activeHex.toLowerCase() === c.hex.toLowerCase()
                                 ? 'scale-110 border-[#06132F] ring-2 ring-[#287BC7]/30'
                                 : 'border-white shadow-xs hover:scale-105'
@@ -1679,7 +1721,10 @@ export function CvBuilder({
                       </div>
                       <select
                         value={currentCv.fontFamily || activeTemplateDef.defaultFont}
-                        onChange={(e) => patchCurrentCv({ fontFamily: e.target.value as CvFontFamily })}
+                        onChange={(e) => {
+                          setPreviewTemplate(null);
+                          patchCurrentCv({ fontFamily: e.target.value as CvFontFamily });
+                        }}
                         className="w-full rounded-lg border border-[#D5E4F2] px-2.5 py-1.5 text-xs text-[#06132F]"
                       >
                         {CV_FONT_OPTIONS.map((f) => (
@@ -1695,7 +1740,10 @@ export function CvBuilder({
                       </div>
                       <select
                         value={currentCv.layout || activeTemplateDef.defaultLayout}
-                        onChange={(e) => patchCurrentCv({ layout: e.target.value as CvLayoutMode })}
+                        onChange={(e) => {
+                          setPreviewTemplate(null);
+                          patchCurrentCv({ layout: e.target.value as CvLayoutMode });
+                        }}
                         className="w-full rounded-lg border border-[#D5E4F2] px-2.5 py-1.5 text-xs text-[#06132F]"
                       >
                         {CV_LAYOUT_OPTIONS.map((l) => (
@@ -2286,7 +2334,7 @@ export function CvBuilder({
                 )}
               </div>
 
-              <div ref={livePreviewRef}>
+              <ResponsiveA4Preview designWidth={650} captureRef={livePreviewRef}>
                 <CvDocumentRenderer
                   cv={currentCvWithPhoto}
                   lang={lang}
@@ -2295,7 +2343,7 @@ export function CvBuilder({
                   fontOverride={previewTemplate ? previewTemplate.defaultFont : undefined}
                   layoutOverride={previewTemplate ? previewTemplate.defaultLayout : undefined}
                 />
-              </div>
+              </ResponsiveA4Preview>
             </div>
           </div>
         </div>

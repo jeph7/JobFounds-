@@ -11,7 +11,6 @@ import {
   doc,
   getDocFromServer,
   getFirestore,
-  initializeFirestore,
 } from 'firebase/firestore';
 import firebaseConfigFile from '../firebase-applet-config.json';
 
@@ -20,6 +19,8 @@ const firebaseConfig = {
   apiKey: (env.VITE_FIREBASE_API_KEY || '').trim() || firebaseConfigFile.apiKey,
   authDomain: (env.VITE_FIREBASE_AUTH_DOMAIN || '').trim() || firebaseConfigFile.authDomain,
   projectId: (env.VITE_FIREBASE_PROJECT_ID || '').trim() || firebaseConfigFile.projectId,
+  storageBucket:
+    (env.VITE_FIREBASE_STORAGE_BUCKET || '').trim() || firebaseConfigFile.storageBucket,
   messagingSenderId:
     (env.VITE_FIREBASE_MESSAGING_SENDER_ID || '').trim() || firebaseConfigFile.messagingSenderId,
   appId: (env.VITE_FIREBASE_APP_ID || '').trim() || firebaseConfigFile.appId,
@@ -31,20 +32,10 @@ const firestoreDatabaseId =
 
 const app = initializeApp(firebaseConfig);
 
-function createFirestoreInstance() {
-  const settings = { experimentalForceLongPolling: true };
-  try {
-    return firestoreDatabaseId === '(default)'
-      ? initializeFirestore(app, settings)
-      : initializeFirestore(app, settings, firestoreDatabaseId);
-  } catch {
-    return firestoreDatabaseId === '(default)'
-      ? getFirestore(app)
-      : getFirestore(app, firestoreDatabaseId);
-  }
-}
-
-export const db = createFirestoreInstance();
+export const db =
+  firestoreDatabaseId === '(default)'
+    ? getFirestore(app)
+    : getFirestore(app, firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 

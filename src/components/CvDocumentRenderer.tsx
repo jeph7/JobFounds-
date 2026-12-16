@@ -262,11 +262,13 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
   templateOverride,
   accentOverride,
   fontOverride,
+  layoutOverride,
   miniature = false,
 }) => {
   const tpl = resolveCvTemplate(templateOverride || cv.template);
   const accent = accentOverride || cv.accentColor || tpl.defaultAccent;
   const font = fontOverride || cv.fontFamily || tpl.defaultFont;
+  const effectiveLayout: CvLayoutMode = layoutOverride || cv.layout || tpl.defaultLayout;
   const labels = LABELS[lang] || LABELS.fr;
 
   const fontClass =
@@ -278,6 +280,510 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
   const frameClass = `${fontClass} w-full overflow-hidden bg-white text-[#1E293B] ${
     miniature ? 'pointer-events-none select-none' : 'rounded-xl border border-slate-200 shadow-sm'
   }`;
+
+  // =========================================================================
+  // UNIVERSAL LAYOUT ADAPTER WHEN USER EXPLICITLY CHANGES STRUCTURE MODE
+  // ('sidebar' | 'single' | 'split' !== tpl.defaultLayout)
+  // =========================================================================
+  if (effectiveLayout !== tpl.defaultLayout) {
+    if (effectiveLayout === 'single') {
+      return (
+        <div className={`${frameClass} min-h-[780px] bg-white`}>
+          <header
+            className="px-7 py-5 text-white"
+            style={{ backgroundColor: accent }}
+          >
+            <div className="flex items-center gap-4">
+              {tpl.hasPhoto && (
+                <PortraitAvatar
+                  photoUrl={resolvedPhoto}
+                  fullName={cv.fullName}
+                  accent={accent}
+                  shape="circle"
+                  className="h-20 w-20 border-2 border-white/80"
+                  bgTint="#EBF1F6"
+                />
+              )}
+              <div className="min-w-0 flex-1">
+                <h3 className="text-[23px] font-extrabold tracking-tight leading-tight text-white">
+                  {cv.fullName || 'Prénom Nom'}
+                </h3>
+                {cv.headline && (
+                  <p className="mt-0.5 text-[11.5px] font-medium text-white/90">{cv.headline}</p>
+                )}
+                <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[9.5px] text-white/90">
+                  {cv.email && <span>{cv.email}</span>}
+                  {cv.phone && <span className="tabular-nums">{cv.phone}</span>}
+                  {cv.location && <span>{cv.location}</span>}
+                  {cv.linkedin && <span>{cv.linkedin}</span>}
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <div className="px-7 py-6 space-y-4">
+            {cv.summary && (
+              <section className="space-y-1.5">
+                <h4
+                  className="border-b pb-1 text-[10.5px] font-bold uppercase tracking-[0.14em]"
+                  style={{ color: accent, borderColor: `${accent}44` }}
+                >
+                  {labels.profile}
+                </h4>
+                <p className="text-[10px] leading-[1.55] text-[#334155]">{cv.summary}</p>
+              </section>
+            )}
+
+            {cv.experiences.length > 0 && (
+              <section className="space-y-2.5">
+                <h4
+                  className="border-b pb-1 text-[10.5px] font-bold uppercase tracking-[0.14em]"
+                  style={{ color: accent, borderColor: `${accent}44` }}
+                >
+                  {labels.experience}
+                </h4>
+                <div className="space-y-3">
+                  {cv.experiences.map((exp) => (
+                    <div key={exp.id}>
+                      <div className="flex items-baseline justify-between gap-3">
+                        <div className="text-[11px] font-bold text-[#0F172A]">
+                          {exp.role}
+                          {exp.company ? ` — ${exp.company}` : ''}
+                        </div>
+                        <span className="shrink-0 text-[9.5px] font-semibold text-[#475569] tabular-nums">
+                          {[exp.location, exp.period].filter(Boolean).join(' · ')}
+                        </span>
+                      </div>
+                      {exp.highlights.filter(Boolean).length > 0 && (
+                        <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[10px] leading-[1.45] text-[#334155]">
+                          {exp.highlights.filter(Boolean).map((h, i) => (
+                            <li key={i}>{h}</li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {cv.education.length > 0 && (
+              <section className="space-y-2">
+                <h4
+                  className="border-b pb-1 text-[10.5px] font-bold uppercase tracking-[0.14em]"
+                  style={{ color: accent, borderColor: `${accent}44` }}
+                >
+                  {labels.education}
+                </h4>
+                <div className="space-y-1.5">
+                  {cv.education.map((edu) => (
+                    <div key={edu.id} className="flex items-baseline justify-between gap-3 text-[10px]">
+                      <div>
+                        <strong className="font-bold text-[#0F172A]">{edu.degree}</strong>
+                        {edu.institution ? ` — ${edu.institution}` : ''}
+                      </div>
+                      <span className="shrink-0 text-[9.5px] text-[#475569] tabular-nums">{edu.year}</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {(cv.skills.length > 0 || (cv.softSkills || []).length > 0) && (
+              <section className="space-y-1.5">
+                <h4
+                  className="border-b pb-1 text-[10.5px] font-bold uppercase tracking-[0.14em]"
+                  style={{ color: accent, borderColor: `${accent}44` }}
+                >
+                  {labels.skills}
+                </h4>
+                {cv.skills.length > 0 && (
+                  <p className="text-[10px] leading-[1.55] text-[#1E293B]">
+                    {cv.skills.join('  ·  ')}
+                  </p>
+                )}
+                {(cv.softSkills || []).length > 0 && (
+                  <p className="text-[9.5px] text-[#475569]">
+                    <strong>{labels.softSkills} : </strong>
+                    {(cv.softSkills || []).join('  ·  ')}
+                  </p>
+                )}
+              </section>
+            )}
+
+            {((cv.projects || []).length > 0 || (cv.certifications || []).length > 0) && (
+              <section className="space-y-1.5">
+                <h4
+                  className="border-b pb-1 text-[10.5px] font-bold uppercase tracking-[0.14em]"
+                  style={{ color: accent, borderColor: `${accent}44` }}
+                >
+                  {(cv.projects || []).length > 0 ? labels.projects : labels.certifications}
+                </h4>
+                {(cv.projects || []).map((p) => (
+                  <div key={p.id} className="text-[10px] text-[#334155]">
+                    <strong className="text-[#0F172A]">{p.name}</strong>
+                    {p.period ? ` (${p.period})` : ''}
+                    {p.description ? ` — ${p.description}` : ''}
+                  </div>
+                ))}
+                {(cv.certifications || []).map((c) => (
+                  <div key={c.id} className="flex justify-between text-[10px] text-[#334155]">
+                    <span>
+                      <strong className="text-[#0F172A]">{c.name}</strong>
+                      {c.issuer ? ` · ${c.issuer}` : ''}
+                    </span>
+                    <span className="tabular-nums">{c.year}</span>
+                  </div>
+                ))}
+              </section>
+            )}
+
+            {(cv.languages.length > 0 || cv.otherInfo?.trim()) && (
+              <section className="space-y-1">
+                <h4
+                  className="border-b pb-1 text-[10.5px] font-bold uppercase tracking-[0.14em]"
+                  style={{ color: accent, borderColor: `${accent}44` }}
+                >
+                  {labels.languages} & {labels.activities}
+                </h4>
+                {cv.languages.length > 0 && (
+                  <p className="text-[10px] text-[#334155]">{cv.languages.join('  ·  ')}</p>
+                )}
+                {cv.otherInfo?.trim() && (
+                  <p className="text-[9.5px] text-[#475569]">{cv.otherInfo}</p>
+                )}
+              </section>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    if (effectiveLayout === 'split') {
+      return (
+        <div className={`${frameClass} min-h-[780px] bg-white`}>
+          <header className="grid grid-cols-[1fr_auto] items-center gap-4 border-b-2 px-7 py-5 bg-[#F8FAFC]" style={{ borderColor: accent }}>
+            <div>
+              <h3 className="text-[24px] font-extrabold tracking-tight" style={{ color: accent }}>
+                {cv.fullName || 'Prénom Nom'}
+              </h3>
+              {cv.headline && (
+                <p className="mt-0.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#475569]">
+                  {cv.headline}
+                </p>
+              )}
+              <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[9.5px] text-[#334155]">
+                {cv.email && <span>{cv.email}</span>}
+                {cv.phone && <span className="tabular-nums">{cv.phone}</span>}
+                {cv.location && <span>{cv.location}</span>}
+                {cv.linkedin && <span>{cv.linkedin}</span>}
+              </div>
+            </div>
+            {tpl.hasPhoto && (
+              <PortraitAvatar
+                photoUrl={resolvedPhoto}
+                fullName={cv.fullName}
+                accent={accent}
+                shape="square"
+                className="h-24 w-24 border border-slate-200 shadow-xs"
+              />
+            )}
+          </header>
+
+          <div className="grid grid-cols-[62%_38%] gap-6 px-7 py-6">
+            <main className="space-y-4">
+              {cv.summary && (
+                <section className="space-y-1.5">
+                  <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em]" style={{ color: accent }}>
+                    {labels.profile}
+                  </h4>
+                  <p className="text-[10px] leading-[1.55] text-[#334155]">{cv.summary}</p>
+                </section>
+              )}
+
+              {cv.experiences.length > 0 && (
+                <section className="space-y-2.5">
+                  <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em]" style={{ color: accent }}>
+                    {labels.experience}
+                  </h4>
+                  <div className="space-y-3">
+                    {cv.experiences.map((exp) => (
+                      <div key={exp.id} className="border-l-2 pl-3" style={{ borderColor: `${accent}55` }}>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <div className="text-[10.5px] font-bold text-[#0F172A]">{exp.role}</div>
+                          <span className="shrink-0 text-[9px] text-[#64748B] tabular-nums">{exp.period}</span>
+                        </div>
+                        <div className="text-[9.5px] font-medium text-[#475569]">
+                          {[exp.company, exp.location].filter(Boolean).join(' · ')}
+                        </div>
+                        {exp.highlights.filter(Boolean).length > 0 && (
+                          <ul className="mt-1 list-disc space-y-0.5 pl-3.5 text-[9.5px] leading-[1.45] text-[#334155]">
+                            {exp.highlights.filter(Boolean).map((h, i) => (
+                              <li key={i}>{h}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {(cv.projects || []).length > 0 && (
+                <section className="space-y-2">
+                  <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em]" style={{ color: accent }}>
+                    {labels.projects}
+                  </h4>
+                  {(cv.projects || []).map((p) => (
+                    <div key={p.id} className="text-[9.5px] text-[#334155]">
+                      <strong className="text-[#0F172A]">{p.name}</strong>
+                      {p.period ? ` (${p.period})` : ''}
+                      {p.description ? ` — ${p.description}` : ''}
+                    </div>
+                  ))}
+                </section>
+              )}
+            </main>
+
+            <aside className="space-y-4 border-l border-slate-200 pl-5">
+              {cv.education.length > 0 && (
+                <section className="space-y-2">
+                  <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em]" style={{ color: accent }}>
+                    {labels.education}
+                  </h4>
+                  <div className="space-y-2">
+                    {cv.education.map((edu) => (
+                      <div key={edu.id} className="text-[9.5px]">
+                        <div className="font-bold text-[#0F172A]">{edu.degree}</div>
+                        {edu.institution && <div className="text-[#475569]">{edu.institution}</div>}
+                        {edu.year && <div className="text-[#64748B] tabular-nums">{edu.year}</div>}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {cv.skills.length > 0 && (
+                <section className="space-y-1.5">
+                  <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em]" style={{ color: accent }}>
+                    {labels.skills}
+                  </h4>
+                  <ul className="space-y-1 text-[9.5px] text-[#334155]">
+                    {cv.skills.slice(0, 12).map((s, i) => (
+                      <li key={i}>• {s}</li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              {(cv.softSkills || []).length > 0 && (
+                <section className="space-y-1.5">
+                  <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em]" style={{ color: accent }}>
+                    {labels.softSkills}
+                  </h4>
+                  <p className="text-[9.5px] text-[#334155]">{(cv.softSkills || []).join(' · ')}</p>
+                </section>
+              )}
+
+              {cv.languages.length > 0 && (
+                <section className="space-y-1.5">
+                  <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em]" style={{ color: accent }}>
+                    {labels.languages}
+                  </h4>
+                  <div className="space-y-0.5 text-[9.5px] text-[#334155]">
+                    {cv.languages.map((l, i) => (
+                      <div key={i}>{l}</div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {(cv.certifications || []).length > 0 && (
+                <section className="space-y-1.5">
+                  <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em]" style={{ color: accent }}>
+                    {labels.certifications}
+                  </h4>
+                  {(cv.certifications || []).map((c) => (
+                    <div key={c.id} className="text-[9.5px] text-[#334155]">
+                      <strong className="text-[#0F172A]">{c.name}</strong>
+                      {c.year ? ` (${c.year})` : ''}
+                    </div>
+                  ))}
+                </section>
+              )}
+
+              {cv.otherInfo?.trim() && (
+                <section className="space-y-1">
+                  <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em]" style={{ color: accent }}>
+                    {labels.activities}
+                  </h4>
+                  <p className="text-[9.5px] text-[#475569]">{cv.otherInfo}</p>
+                </section>
+              )}
+            </aside>
+          </div>
+        </div>
+      );
+    }
+
+    // effectiveLayout === 'sidebar' when template's default layout was 'single' or 'split'
+    return (
+      <div className={`${frameClass} grid grid-cols-[34%_66%] min-h-[780px]`}>
+        <aside className="flex flex-col px-5 py-6 text-white space-y-5" style={{ backgroundColor: accent }}>
+          {tpl.hasPhoto && (
+            <div className="flex justify-center">
+              <PortraitAvatar
+                photoUrl={resolvedPhoto}
+                fullName={cv.fullName}
+                accent={accent}
+                shape="circle"
+                className="h-28 w-28 border-2 border-white/80"
+                bgTint="#EBF1F6"
+              />
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <h4 className="border-b border-white/30 pb-1 text-[9.5px] font-bold uppercase tracking-[0.15em] text-white">
+              {labels.contact}
+            </h4>
+            <div className="space-y-1.5 text-[9.5px] text-white/95">
+              {cv.email && <div className="break-all">{cv.email}</div>}
+              {cv.phone && <div className="tabular-nums">{cv.phone}</div>}
+              {cv.location && <div>{cv.location}</div>}
+              {cv.linkedin && <div className="break-all">{cv.linkedin}</div>}
+            </div>
+          </div>
+
+          {cv.skills.length > 0 && (
+            <div className="space-y-2">
+              <h4 className="border-b border-white/30 pb-1 text-[9.5px] font-bold uppercase tracking-[0.15em] text-white">
+                {labels.skills}
+              </h4>
+              <ul className="space-y-1 text-[9.5px] text-white/95">
+                {cv.skills.slice(0, 12).map((s, i) => (
+                  <li key={i}>• {s}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {cv.languages.length > 0 && (
+            <div className="space-y-1.5">
+              <h4 className="border-b border-white/30 pb-1 text-[9.5px] font-bold uppercase tracking-[0.15em] text-white">
+                {labels.languages}
+              </h4>
+              <div className="space-y-1 text-[9.5px] text-white/95">
+                {cv.languages.map((l, i) => (
+                  <div key={i}>{l}</div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {(cv.softSkills || []).length > 0 && (
+            <div className="space-y-1.5">
+              <h4 className="border-b border-white/30 pb-1 text-[9.5px] font-bold uppercase tracking-[0.15em] text-white">
+                {labels.softSkills}
+              </h4>
+              <div className="space-y-1 text-[9.5px] text-white/90">
+                {(cv.softSkills || []).slice(0, 6).map((sf, i) => (
+                  <div key={i}>• {sf}</div>
+                ))}
+              </div>
+            </div>
+          )}
+        </aside>
+
+        <main className="bg-white px-6 py-6 space-y-4">
+          <header className="border-b pb-3" style={{ borderColor: `${accent}33` }}>
+            <h3 className="text-[24px] font-extrabold leading-tight" style={{ color: accent }}>
+              {cv.fullName || 'Prénom Nom'}
+            </h3>
+            {cv.headline && (
+              <p className="mt-0.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-[#475569]">
+                {cv.headline}
+              </p>
+            )}
+            {cv.summary && (
+              <p className="mt-2 text-[10px] leading-[1.55] text-[#334155]">{cv.summary}</p>
+            )}
+          </header>
+
+          {cv.experiences.length > 0 && (
+            <section className="space-y-2.5">
+              <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em]" style={{ color: accent }}>
+                {labels.experience}
+              </h4>
+              <div className="space-y-3">
+                {cv.experiences.map((exp) => (
+                  <div key={exp.id}>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <div className="text-[11px] font-bold text-[#0F172A]">{exp.role}</div>
+                      <span className="shrink-0 text-[9.5px] text-[#64748B] tabular-nums">{exp.period}</span>
+                    </div>
+                    <div className="text-[9.5px] font-medium text-[#475569]">
+                      {[exp.company, exp.location].filter(Boolean).join(' · ')}
+                    </div>
+                    {exp.highlights.filter(Boolean).length > 0 && (
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[9.5px] leading-[1.45] text-[#334155]">
+                        {exp.highlights.filter(Boolean).map((h, i) => (
+                          <li key={i}>{h}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
+          {cv.education.length > 0 && (
+            <section className="space-y-2">
+              <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em]" style={{ color: accent }}>
+                {labels.education}
+              </h4>
+              {cv.education.map((edu) => (
+                <div key={edu.id} className="flex items-baseline justify-between gap-2 text-[10px]">
+                  <div>
+                    <strong className="font-bold text-[#0F172A]">{edu.degree}</strong>
+                    {edu.institution ? ` — ${edu.institution}` : ''}
+                  </div>
+                  <span className="shrink-0 text-[9.5px] text-[#64748B] tabular-nums">{edu.year}</span>
+                </div>
+              ))}
+            </section>
+          )}
+
+          {((cv.projects || []).length > 0 || (cv.certifications || []).length > 0 || cv.otherInfo?.trim()) && (
+            <section className="space-y-1.5">
+              <h4 className="text-[10.5px] font-bold uppercase tracking-[0.14em]" style={{ color: accent }}>
+                {labels.projects} & {labels.certifications}
+              </h4>
+              {(cv.projects || []).map((p) => (
+                <div key={p.id} className="text-[9.5px] text-[#334155]">
+                  <strong className="text-[#0F172A]">{p.name}</strong>
+                  {p.description ? ` — ${p.description}` : ''}
+                </div>
+              ))}
+              {(cv.certifications || []).map((c) => (
+                <div key={c.id} className="flex justify-between text-[9.5px] text-[#334155]">
+                  <span>
+                    <strong className="text-[#0F172A]">{c.name}</strong>
+                    {c.issuer ? ` · ${c.issuer}` : ''}
+                  </span>
+                  <span className="tabular-nums">{c.year}</span>
+                </div>
+              ))}
+              {cv.otherInfo?.trim() && (
+                <p className="text-[9.5px] text-[#475569]">{cv.otherInfo}</p>
+              )}
+            </section>
+          )}
+        </main>
+      </div>
+    );
+  }
 
   // =========================================================================
   // 1. MODERN — Sauge Éditorial (Camilla MARTINE)
@@ -372,17 +878,37 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
             </div>
           )}
 
-          {/* CENTRES D'INTÉRÊT / SOFT SKILLS */}
-          {(interests.length > 0 || (cv.softSkills || []).length > 0) && (
+          {/* PERSONNALITÉ / SOFT SKILLS */}
+          {(cv.softSkills || []).length > 0 && (
             <div className="w-full space-y-2">
               <div
                 className="w-full bg-white py-1 text-center text-[9.5px] font-bold uppercase tracking-[0.16em]"
                 style={{ color: accent }}
               >
-                {interests.length > 0 ? labels.interests : labels.softSkills}
+                {labels.softSkills}
               </div>
               <ul className="grid grid-cols-2 gap-x-2 gap-y-1 text-[9px] text-white/95">
-                {(interests.length > 0 ? interests : cv.softSkills || []).slice(0, 6).map((item, i) => (
+                {(cv.softSkills || []).slice(0, 6).map((item, i) => (
+                  <li key={i} className="flex items-start gap-1">
+                    <span>•</span>
+                    <span className="truncate">{item}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* CENTRES D'INTÉRÊT */}
+          {interests.length > 0 && (
+            <div className="w-full space-y-2">
+              <div
+                className="w-full bg-white py-1 text-center text-[9.5px] font-bold uppercase tracking-[0.16em]"
+                style={{ color: accent }}
+              >
+                {labels.interests}
+              </div>
+              <ul className="grid grid-cols-2 gap-x-2 gap-y-1 text-[9px] text-white/95">
+                {interests.slice(0, 6).map((item, i) => (
                   <li key={i} className="flex items-start gap-1">
                     <span>•</span>
                     <span className="truncate">{item}</span>
@@ -401,7 +927,7 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
             </div>
             {lastName && (
               <div
-                className="font-serif text-[28px] font-extrabold uppercase leading-[1.05] tracking-tight"
+                className="text-[28px] font-extrabold uppercase leading-[1.05] tracking-tight"
                 style={{ color: deepSage }}
               >
                 {lastName}
@@ -480,7 +1006,7 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
             </section>
           )}
 
-          {((cv.projects || []).length > 0 || (cv.certifications || []).length > 0) && (
+          {((cv.projects || []).length > 0 || (cv.certifications || []).length > 0 || cv.otherInfo?.trim()) && (
             <section className="space-y-2">
               <div
                 className="w-full py-1 text-center text-[9.5px] font-bold uppercase tracking-[0.16em] text-white"
@@ -491,6 +1017,7 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
               {(cv.projects || []).map((p) => (
                 <div key={p.id} className="text-[10px] text-[#45514A]">
                   <span className="font-bold text-[#253129]">{p.name}</span>
+                  {p.period ? ` (${p.period})` : ''}
                   {p.description ? ` — ${p.description}` : ''}
                 </div>
               ))}
@@ -503,6 +1030,9 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
                   <span className="tabular-nums">{c.year}</span>
                 </div>
               ))}
+              {cv.otherInfo?.trim() && (
+                <p className="text-[9.5px] text-[#45514A]">{cv.otherInfo}</p>
+              )}
             </section>
           )}
         </main>
@@ -727,14 +1257,21 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
               </section>
             )}
 
-            {(cv.certifications || []).length > 0 && (
+            {((cv.certifications || []).length > 0 || (cv.projects || []).length > 0 || cv.otherInfo?.trim()) && (
               <section className="space-y-1.5">
                 <div
                   className="py-1 text-center text-[10px] font-bold uppercase tracking-[0.14em] text-white"
                   style={{ backgroundColor: accent }}
                 >
-                  {labels.certifications}
+                  {(cv.projects || []).length > 0 ? labels.projects : labels.certifications}
                 </div>
+                {(cv.projects || []).map((p) => (
+                  <div key={p.id} className="text-[10px] text-[#334155]">
+                    <span className="font-semibold text-[#0F172A]">{p.name}</span>
+                    {p.period ? ` (${p.period})` : ''}
+                    {p.description ? ` — ${p.description}` : ''}
+                  </div>
+                ))}
                 {(cv.certifications || []).map((c) => (
                   <div key={c.id} className="flex justify-between text-[10px] text-[#334155]">
                     <span className="font-semibold text-[#0F172A]">
@@ -744,6 +1281,9 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
                     <span className="tabular-nums">{c.year}</span>
                   </div>
                 ))}
+                {cv.otherInfo?.trim() && (
+                  <p className="text-[9.5px] text-[#475569]">{cv.otherInfo}</p>
+                )}
               </section>
             )}
           </main>
@@ -937,14 +1477,52 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
                 </h4>
                 <Sparkles className="h-3.5 w-3.5" style={{ color: accent }} />
               </div>
-              <ul className="grid grid-cols-2 gap-x-4 gap-y-1 text-[9.5px] text-[#3B322C]">
-                {[...cv.skills, ...(cv.softSkills || [])].slice(0, 10).map((s, i) => (
-                  <li key={i} className="flex items-start gap-1.5">
-                    <span className="mt-1.5 h-1 w-1 shrink-0 bg-[#3B322C]" />
-                    <span>{s}</span>
-                  </li>
+              {cv.skills.length > 0 && (
+                <ul className="grid grid-cols-2 gap-x-4 gap-y-1 text-[9.5px] text-[#3B322C]">
+                  {cv.skills.slice(0, 10).map((s, i) => (
+                    <li key={i} className="flex items-start gap-1.5">
+                      <span className="mt-1.5 h-1 w-1 shrink-0 bg-[#3B322C]" />
+                      <span>{s}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {(cv.softSkills || []).length > 0 && (
+                <p className="text-[9.5px] text-[#574D45]">
+                  <strong className="text-[#1E1A17]">{labels.softSkills} : </strong>
+                  {(cv.softSkills || []).join(' · ')}
+                </p>
+              )}
+            </section>
+          )}
+
+          {((cv.projects || []).length > 0 || (cv.certifications || []).length > 0 || cv.otherInfo?.trim()) && (
+            <section className="space-y-2">
+              <div className="flex items-center justify-between border-b pb-1.5" style={{ borderColor: `${accent}66` }}>
+                <h4 className="text-[11px] font-extrabold uppercase tracking-[0.12em]" style={{ color: accent }}>
+                  {(cv.projects || []).length > 0 ? labels.projects : labels.certifications}
+                </h4>
+                <Sparkles className="h-3.5 w-3.5" style={{ color: accent }} />
+              </div>
+              <div className="space-y-1 text-[9.5px] text-[#3B322C]">
+                {(cv.projects || []).map((p) => (
+                  <div key={p.id}>
+                    <strong className="text-[#1E1A17]">{p.name}</strong>
+                    {p.period ? ` (${p.period})` : ''}
+                    {p.description ? ` — ${p.description}` : ''}
+                  </div>
                 ))}
-              </ul>
+                {(cv.certifications || []).map((c) => (
+                  <div key={c.id} className="flex justify-between">
+                    <span>
+                      <strong className="text-[#1E1A17]">{c.name}</strong>
+                      {c.issuer ? ` · ${c.issuer}` : ''}
+                    </span>
+                    <span className="tabular-nums">{c.year}</span>
+                  </div>
+                ))}
+                {cv.otherInfo?.trim() && <p className="text-[#574D45]">{cv.otherInfo}</p>}
+              </div>
             </section>
           )}
         </main>
@@ -1155,7 +1733,19 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
               </section>
             )}
 
-            {((cv.certifications || []).length > 0 || (cv.projects || []).length > 0) && (
+            {(cv.softSkills || []).length > 0 && (
+              <div className="space-y-1.5">
+                <h4
+                  className="border-b-2 pb-1 text-[10.5px] font-extrabold uppercase tracking-wider text-[#0F172A]"
+                  style={{ borderColor: accent }}
+                >
+                  {labels.softSkills}
+                </h4>
+                <p className="text-[9.5px] text-[#1E293B]">{(cv.softSkills || []).join(' · ')}</p>
+              </div>
+            )}
+
+            {((cv.certifications || []).length > 0 || (cv.projects || []).length > 0 || cv.otherInfo?.trim()) && (
               <section className="space-y-2">
                 <h4
                   className="border-b-2 pb-1 text-[10.5px] font-extrabold uppercase tracking-wider text-[#0F172A]"
@@ -1166,6 +1756,7 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
                 {(cv.projects || []).map((p) => (
                   <div key={p.id} className="text-[9.5px] text-[#1E293B]">
                     <strong className="text-[#0F172A]">{p.name}</strong>
+                    {p.period ? ` (${p.period})` : ''}
                     {p.description ? ` — ${p.description}` : ''}
                   </div>
                 ))}
@@ -1178,6 +1769,7 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
                     <span className="tabular-nums">{c.year}</span>
                   </div>
                 ))}
+                {cv.otherInfo?.trim() && <p className="text-[9.5px] text-[#334155]">{cv.otherInfo}</p>}
               </section>
             )}
           </main>
@@ -1276,14 +1868,14 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
               </div>
             </div>
 
-            {((cv.softSkills || []).length > 0 || cv.languages.length > 0) && (
+            {(cv.softSkills || []).length > 0 && (
               <div className="space-y-2">
                 <div className="flex items-center gap-2 text-[11px] font-extrabold uppercase tracking-wider" style={{ color: accent }}>
                   <Sparkles className="h-3.5 w-3.5" />
-                  <span>{labels.skills}</span>
+                  <span>{labels.softSkills}</span>
                 </div>
                 <div className="space-y-1.5">
-                  {((cv.softSkills || []).length > 0 ? cv.softSkills || [] : cv.languages)
+                  {(cv.softSkills || [])
                     .slice(0, 6)
                     .map((item, idx) => (
                       <div key={idx} className="grid grid-cols-[54%_46%] items-center gap-2">
@@ -1298,6 +1890,20 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
                         </div>
                       </div>
                     ))}
+                </div>
+              </div>
+            )}
+
+            {cv.languages.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 text-[11px] font-extrabold uppercase tracking-wider" style={{ color: accent }}>
+                  <Globe className="h-3.5 w-3.5" />
+                  <span>{labels.languages}</span>
+                </div>
+                <div className="space-y-1 text-[9px] text-[#334155]">
+                  {cv.languages.map((l, idx) => (
+                    <div key={idx}>{l}</div>
+                  ))}
                 </div>
               </div>
             )}
@@ -1393,6 +1999,36 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
                       </div>
                     </div>
                   ))}
+                </div>
+              </section>
+            )}
+
+            {((cv.projects || []).length > 0 || (cv.certifications || []).length > 0 || cv.otherInfo?.trim()) && (
+              <section className="space-y-2">
+                <div
+                  className="inline-flex min-w-[200px] items-center justify-center rounded-full px-6 py-1.5 text-[10.5px] font-extrabold uppercase tracking-widest text-white"
+                  style={{ backgroundColor: accent, boxShadow: `5px 0 0 ${cyan}` }}
+                >
+                  {(cv.projects || []).length > 0 ? labels.projects : labels.certifications}
+                </div>
+                <div className="space-y-1 text-[9.5px] text-[#334155]">
+                  {(cv.projects || []).map((p) => (
+                    <div key={p.id}>
+                      <strong className="text-[#0F172A]">{p.name}</strong>
+                      {p.period ? ` (${p.period})` : ''}
+                      {p.description ? ` — ${p.description}` : ''}
+                    </div>
+                  ))}
+                  {(cv.certifications || []).map((c) => (
+                    <div key={c.id} className="flex justify-between">
+                      <span>
+                        <strong className="text-[#0F172A]">{c.name}</strong>
+                        {c.issuer ? ` · ${c.issuer}` : ''}
+                      </span>
+                      <span className="tabular-nums">{c.year}</span>
+                    </div>
+                  ))}
+                  {cv.otherInfo?.trim() && <p>{cv.otherInfo}</p>}
                 </div>
               </section>
             )}
@@ -1659,6 +2295,42 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
                 </div>
               </section>
             )}
+
+            {((cv.projects || []).length > 0 || (cv.certifications || []).length > 0 || (cv.softSkills || []).length > 0 || cv.otherInfo?.trim()) && (
+              <section className="space-y-2">
+                <div
+                  className="rounded-tl-2xl rounded-br-2xl py-1.5 text-center text-[11px] font-extrabold uppercase tracking-widest text-white"
+                  style={{ backgroundColor: accent }}
+                >
+                  {(cv.projects || []).length > 0 ? labels.projects : labels.certifications}
+                </div>
+                <div className="space-y-1 text-[9.5px] text-[#334155]">
+                  {(cv.projects || []).map((p) => (
+                    <div key={p.id}>
+                      <strong className="text-[#0F172A]">{p.name}</strong>
+                      {p.period ? ` (${p.period})` : ''}
+                      {p.description ? ` — ${p.description}` : ''}
+                    </div>
+                  ))}
+                  {(cv.certifications || []).map((c) => (
+                    <div key={c.id} className="flex justify-between">
+                      <span>
+                        <strong className="text-[#0F172A]">{c.name}</strong>
+                        {c.issuer ? ` · ${c.issuer}` : ''}
+                      </span>
+                      <span className="tabular-nums">{c.year}</span>
+                    </div>
+                  ))}
+                  {(cv.softSkills || []).length > 0 && (
+                    <div>
+                      <strong className="text-[#0F172A]">{labels.softSkills} : </strong>
+                      {(cv.softSkills || []).join(', ')}
+                    </div>
+                  )}
+                  {cv.otherInfo?.trim() && <p>{cv.otherInfo}</p>}
+                </div>
+              </section>
+            )}
           </main>
         </div>
 
@@ -1900,6 +2572,32 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
               </div>
             </section>
           )}
+
+          {((cv.projects || []).length > 0 || ((cv.softSkills || []).length > 0 && (cv.certifications || []).length > 0)) && (
+            <section className="space-y-2">
+              <div className="ml-10 rounded-l-full border border-r-0 border-slate-400 bg-white/50 px-5 py-1 text-[10.5px] font-semibold uppercase tracking-[0.14em] text-[#334155]">
+                {(cv.projects || []).length > 0 ? labels.projects : labels.certifications}
+              </div>
+              <div className="pr-6 space-y-1 text-[9.5px] text-[#334155]">
+                {(cv.projects || []).map((p) => (
+                  <div key={p.id}>
+                    <strong className="text-[#0F172A]">{p.name}</strong>
+                    {p.period ? ` (${p.period})` : ''}
+                    {p.description ? ` — ${p.description}` : ''}
+                  </div>
+                ))}
+                {(cv.certifications || []).map((c) => (
+                  <div key={c.id} className="flex justify-between">
+                    <span>
+                      <strong className="text-[#0F172A]">{c.name}</strong>
+                      {c.issuer ? ` · ${c.issuer}` : ''}
+                    </span>
+                    <span className="tabular-nums">{c.year}</span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </main>
       </div>
     );
@@ -2036,7 +2734,7 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
             </section>
           )}
 
-          {cv.skills.length > 0 && (
+          {(cv.skills.length > 0 || (cv.softSkills || []).length > 0) && (
             <section className="space-y-1.5">
               <h4
                 className="text-[11px] font-extrabold uppercase tracking-wider"
@@ -2044,11 +2742,19 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
               >
                 {labels.skills}
               </h4>
-              <ul className="grid grid-cols-2 gap-x-6 gap-y-1 list-disc pl-4 text-[10px] text-[#1E293B]">
-                {cv.skills.slice(0, 10).map((s, i) => (
-                  <li key={i}>{s}</li>
-                ))}
-              </ul>
+              {cv.skills.length > 0 && (
+                <ul className="grid grid-cols-2 gap-x-6 gap-y-1 list-disc pl-4 text-[10px] text-[#1E293B]">
+                  {cv.skills.slice(0, 10).map((s, i) => (
+                    <li key={i}>{s}</li>
+                  ))}
+                </ul>
+              )}
+              {(cv.softSkills || []).length > 0 && (
+                <p className="text-[10px] text-[#334155]">
+                  <strong className="text-[#0F172A]">{labels.softSkills} : </strong>
+                  {(cv.softSkills || []).join('  ·  ')}
+                </p>
+              )}
             </section>
           )}
 
@@ -2061,6 +2767,36 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
                 {labels.languages}
               </h4>
               <p className="text-[10px] text-[#334155]">{cv.languages.join('  ·  ')}</p>
+            </section>
+          )}
+
+          {((cv.projects || []).length > 0 || (cv.certifications || []).length > 0 || cv.otherInfo?.trim()) && (
+            <section className="space-y-1.5">
+              <h4
+                className="text-[11px] font-extrabold uppercase tracking-wider"
+                style={{ color: accent }}
+              >
+                {(cv.projects || []).length > 0 ? labels.projects : labels.activities}
+              </h4>
+              {(cv.projects || []).map((p) => (
+                <div key={p.id} className="text-[10px] text-[#334155]">
+                  <strong className="text-[#0F172A]">{p.name}</strong>
+                  {p.period ? ` (${p.period})` : ''}
+                  {p.description ? ` — ${p.description}` : ''}
+                </div>
+              ))}
+              {(cv.certifications || []).map((c) => (
+                <div key={c.id} className="flex justify-between text-[10px] text-[#334155]">
+                  <span>
+                    <strong className="text-[#0F172A]">{c.name}</strong>
+                    {c.issuer ? ` · ${c.issuer}` : ''}
+                  </span>
+                  <span className="tabular-nums">{c.year}</span>
+                </div>
+              ))}
+              {cv.otherInfo?.trim() && (
+                <p className="text-[10px] text-[#334155]">{cv.otherInfo}</p>
+              )}
             </section>
           )}
         </div>
@@ -2077,7 +2813,7 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
         {/* Header: Left Stacked Slab-Serif Name + Right Teal-Icon Contact Stack */}
         <header className="flex items-start justify-between gap-4">
           <div>
-            <h3 className="font-serif text-[27px] font-black leading-[1.08] tracking-tight text-[#1E293B]">
+            <h3 className="text-[27px] font-black leading-[1.08] tracking-tight text-[#1E293B]">
               <div>{firstName}</div>
               {lastName && <div>{lastName}</div>}
             </h3>
@@ -2120,7 +2856,7 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
         {/* Compétences (2-col with teal bullets) */}
         {cv.skills.length > 0 && (
           <section className="border-t border-slate-200 pt-3">
-            <h4 className="font-serif text-[13.5px] font-black text-[#1E293B]">{labels.skills}</h4>
+            <h4 className="text-[13.5px] font-black text-[#1E293B]">{labels.skills}</h4>
             <ul className="mt-2 grid grid-cols-2 gap-x-6 gap-y-1 text-[10px] text-[#475569]">
               {cv.skills.slice(0, 10).map((s, i) => (
                 <li key={i} className="flex items-start gap-2">
@@ -2138,7 +2874,7 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
         {/* Expérience */}
         {cv.experiences.length > 0 && (
           <section className="border-t border-slate-200 pt-3 space-y-3">
-            <h4 className="font-serif text-[13.5px] font-black text-[#1E293B]">
+            <h4 className="text-[13.5px] font-black text-[#1E293B]">
               {labels.experience}
             </h4>
             {cv.experiences.map((exp) => (
@@ -2148,7 +2884,7 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
                     {exp.period}
                   </div>
                 )}
-                <div className="font-serif text-[12px] font-bold">
+                <div className="text-[12px] font-bold">
                   <span style={{ color: accent }}>{exp.role}</span>
                   {(exp.company || exp.location) && (
                     <span className="text-[#475569]">
@@ -2170,7 +2906,7 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
         {/* Formation */}
         {cv.education.length > 0 && (
           <section className="border-t border-slate-200 pt-3 space-y-2.5">
-            <h4 className="font-serif text-[13.5px] font-black text-[#1E293B]">
+            <h4 className="text-[13.5px] font-black text-[#1E293B]">
               {labels.education}
             </h4>
             {cv.education.map((edu) => (
@@ -2180,7 +2916,7 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
                     {edu.year}
                   </div>
                 )}
-                <div className="font-serif text-[12px] font-bold">
+                <div className="text-[12px] font-bold">
                   <span style={{ color: accent }}>{edu.degree}</span>
                   {edu.institution && (
                     <span className="text-[#475569]">
@@ -2194,14 +2930,26 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
           </section>
         )}
 
-        {/* Activités / Langues / Certifications */}
-        {(cv.languages.length > 0 || (cv.certifications || []).length > 0 || cv.otherInfo) && (
+        {/* Projets / Activités / Langues / Certifications / Soft Skills */}
+        {(cv.languages.length > 0 || (cv.softSkills || []).length > 0 || (cv.certifications || []).length > 0 || (cv.projects || []).length > 0 || cv.otherInfo) && (
           <section className="border-t border-slate-200 pt-3">
-            <h4 className="font-serif text-[13.5px] font-black text-[#1E293B]">
+            <h4 className="text-[13.5px] font-black text-[#1E293B]">
               {labels.activities}
             </h4>
+            {(cv.projects || []).length > 0 && (
+              <div className="mt-1.5 space-y-1 text-[10px] text-[#475569]">
+                {(cv.projects || []).map((p) => (
+                  <div key={p.id}>
+                    <strong style={{ color: accent }}>{p.name}</strong>
+                    {p.period ? ` (${p.period})` : ''}
+                    {p.description ? ` — ${p.description}` : ''}
+                  </div>
+                ))}
+              </div>
+            )}
             <p className="mt-1.5 text-[10px] leading-[1.5] text-[#475569]">
               {[
+                (cv.softSkills || []).length > 0 ? `${labels.softSkills} : ${(cv.softSkills || []).join(', ')}` : '',
                 cv.languages.length > 0 ? `${labels.languages} : ${cv.languages.join(', ')}` : '',
                 (cv.certifications || []).length > 0
                   ? `${labels.certifications} : ${(cv.certifications || []).map((c) => c.name).join(', ')}`
@@ -2406,6 +3154,37 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
                 </div>
               </section>
             )}
+            {((cv.softSkills || []).length > 0 || (cv.certifications || []).length > 0 || (cv.projects || []).length > 0) && (
+              <section className="space-y-2">
+                <h4 className="text-[12px] font-extrabold text-[#0F172A]">
+                  {(cv.projects || []).length > 0 ? labels.projects : labels.certifications}
+                </h4>
+                <div className="space-y-1 text-[9.5px] text-[#334155]">
+                  {(cv.projects || []).map((p) => (
+                    <div key={p.id}>
+                      <strong className="text-[#0F172A]">{p.name}</strong>
+                      {p.period ? ` (${p.period})` : ''}
+                      {p.description ? ` — ${p.description}` : ''}
+                    </div>
+                  ))}
+                  {(cv.certifications || []).map((c) => (
+                    <div key={c.id} className="flex justify-between">
+                      <span>
+                        <strong className="text-[#0F172A]">{c.name}</strong>
+                        {c.issuer ? ` · ${c.issuer}` : ''}
+                      </span>
+                      <span className="tabular-nums">{c.year}</span>
+                    </div>
+                  ))}
+                  {(cv.softSkills || []).length > 0 && (
+                    <div>
+                      <strong className="text-[#0F172A]">{labels.softSkills} : </strong>
+                      {(cv.softSkills || []).join(' · ')}
+                    </div>
+                  )}
+                </div>
+              </section>
+            )}
           </main>
         </div>
       </div>
@@ -2573,6 +3352,10 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
                 {cv.languages.length > 0 && (
                   <div>- {labels.languages} : {cv.languages.join(', ')}</div>
                 )}
+                {(cv.softSkills || []).length > 0 && (
+                  <div>- {labels.softSkills} : {(cv.softSkills || []).join(', ')}</div>
+                )}
+                {cv.otherInfo?.trim() && <div>- {cv.otherInfo}</div>}
               </div>
             </section>
           )}
@@ -2740,6 +3523,34 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
             {cv.languages.join(' · ')}
           </p>
         )}
+
+        {((cv.softSkills || []).length > 0 || (cv.projects || []).length > 0 || (cv.certifications || []).length > 0 || cv.otherInfo?.trim()) && (
+          <section className="space-y-1.5 border-t border-slate-200 pt-3 text-[10px] text-[#334155]">
+            {(cv.softSkills || []).length > 0 && (
+              <p>
+                <strong className="uppercase text-[#0F172A]">{labels.softSkills} : </strong>
+                {(cv.softSkills || []).join(' · ')}
+              </p>
+            )}
+            {(cv.projects || []).map((p) => (
+              <div key={p.id}>
+                <strong style={{ color: accent }}>{p.name}</strong>
+                {p.period ? ` (${p.period})` : ''}
+                {p.description ? ` — ${p.description}` : ''}
+              </div>
+            ))}
+            {(cv.certifications || []).map((c) => (
+              <div key={c.id} className="flex justify-between">
+                <span>
+                  <strong className="text-[#0F172A]">{c.name}</strong>
+                  {c.issuer ? ` · ${c.issuer}` : ''}
+                </span>
+                <span className="tabular-nums">{c.year}</span>
+              </div>
+            ))}
+            {cv.otherInfo?.trim() && <p>{cv.otherInfo}</p>}
+          </section>
+        )}
       </div>
     );
   }
@@ -2749,7 +3560,7 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
   // =========================================================================
   return (
     <div
-      className={`${frameClass} font-serif min-h-[780px] bg-white`}
+      className={`${frameClass} min-h-[780px] bg-white`}
       style={{ border: `12px solid ${accent}` }}
     >
       <div className="py-6 space-y-4">
@@ -2885,23 +3696,30 @@ export const CvDocumentRenderer: React.FC<CvDocumentRendererProps> = ({
           </section>
         )}
 
-        {/* Loisirs / Autres / Certifications */}
-        {(cv.otherInfo || (cv.certifications || []).length > 0) && (
+        {/* Loisirs / Autres / Certifications / Projets */}
+        {(cv.otherInfo || (cv.certifications || []).length > 0 || (cv.projects || []).length > 0) && (
           <section className="space-y-2">
             <div
               className="w-[68%] px-6 py-1 text-[13px] font-bold text-white"
               style={{ backgroundColor: accent }}
             >
-              {labels.interests}
+              {(cv.projects || []).length > 0 ? labels.projects : labels.interests}
             </div>
             <div className="px-6 space-y-1 text-[10px] text-[#1E293B]">
-              {cv.otherInfo && <div>{cv.otherInfo}</div>}
+              {(cv.projects || []).map((p) => (
+                <div key={p.id}>
+                  <strong>{p.name}</strong>
+                  {p.period ? ` (${p.period})` : ''}
+                  {p.description ? ` — ${p.description}` : ''}
+                </div>
+              ))}
               {(cv.certifications || []).map((c) => (
                 <div key={c.id}>
                   <strong>{c.name}</strong>
                   {c.issuer ? ` — ${c.issuer}` : ''} {c.year}
                 </div>
               ))}
+              {cv.otherInfo && <div>{cv.otherInfo}</div>}
             </div>
           </section>
         )}

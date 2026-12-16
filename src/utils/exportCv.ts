@@ -161,7 +161,7 @@ function decodePhotoDataUrl(
 }
 
 interface TemplatePalette {
-  mode: 'sidebar' | 'banner' | 'framed' | 'minimal';
+  mode: 'sidebar' | 'split' | 'banner' | 'framed' | 'minimal';
   sidebarFill: string;
   sidebarDark: boolean;
   accent: string;
@@ -172,6 +172,27 @@ function getTemplateExportPalette(cv: CvDocument): TemplatePalette {
   const tpl = resolveCvTemplate(cv.template);
   const accent = cleanHex(cv.accentColor || tpl.defaultAccent);
   const secondary = cleanHex(tpl.secondaryAccent, 'F1F5F9');
+  const chosenLayout = cv.layout || tpl.defaultLayout;
+
+  if (chosenLayout === 'single') {
+    return {
+      mode: tpl.hasPhoto ? 'banner' : 'minimal',
+      sidebarFill: tpl.hasPhoto ? accent : 'FFFFFF',
+      sidebarDark: tpl.hasPhoto,
+      accent,
+      secondary,
+    };
+  }
+
+  if (chosenLayout === 'split') {
+    return {
+      mode: 'split',
+      sidebarFill: 'F8FAFC',
+      sidebarDark: false,
+      accent,
+      secondary,
+    };
+  }
 
   switch (tpl.id) {
     case 'modern':
@@ -194,12 +215,18 @@ function getTemplateExportPalette(cv: CvDocument): TemplatePalette {
       return { mode: 'sidebar', sidebarFill: 'F8FAFC', sidebarDark: false, accent, secondary: 'EFF4FF' };
     case 'student':
     case 'international':
-      return { mode: 'banner', sidebarFill: accent, sidebarDark: true, accent, secondary };
+      return chosenLayout === 'sidebar'
+        ? { mode: 'sidebar', sidebarFill: accent, sidebarDark: true, accent, secondary }
+        : { mode: 'banner', sidebarFill: accent, sidebarDark: true, accent, secondary };
     case 'classic':
-      return { mode: 'framed', sidebarFill: 'FFFFFF', sidebarDark: false, accent, secondary };
+      return chosenLayout === 'sidebar'
+        ? { mode: 'sidebar', sidebarFill: accent, sidebarDark: true, accent, secondary }
+        : { mode: 'framed', sidebarFill: 'FFFFFF', sidebarDark: false, accent, secondary };
     case 'minimalist':
     default:
-      return { mode: 'minimal', sidebarFill: 'FFFFFF', sidebarDark: false, accent, secondary };
+      return chosenLayout === 'sidebar'
+        ? { mode: 'sidebar', sidebarFill: accent, sidebarDark: true, accent, secondary }
+        : { mode: 'minimal', sidebarFill: 'FFFFFF', sidebarDark: false, accent, secondary };
   }
 }
 
@@ -515,6 +542,237 @@ export function buildCvJsPdfDocument(cv: CvDocument, lang: Lang): jsPDF {
     return doc;
   }
 
+  // SPLIT 2-ZONE LAYOUT (Header band + 2 balanced columns)
+  if (palette.mode === 'split') {
+    const margin = 42;
+    const colGap = 24;
+    const leftW = Math.round((pageWidth - margin * 2 - colGap) * 0.62);
+    const rightX = margin + leftW + colGap;
+    const rightW = pageWidth - rightX - margin;
+    const contactLine = [cv.location, cv.email, cv.phone, cv.linkedin].filter(Boolean).join('  ·  ');
+
+    const drawSplitHeader = () => {
+      doc.setFillColor(248, 250, 252);
+      doc.rect(0, 0, pageWidth, 110, 'F');
+      doc.setFillColor(...accentColor);
+      doc.rect(0, 0, pageWidth, 6, 'F');
+      doc.setDrawColor(...accentColor);
+      doc.setLineWidth(1.2);
+      doc.line(0, 110, pageWidth, 110);
+    };
+
+    drawSplitHeader();
+
+    let textStartX = margin;
+    if (photo && cv.photoUrl) {
+      try {
+        doc.addImage(cv.photoUrl, photo.jsPdfFormat, margin, 22, 68, 68);
+        textStartX = margin + 84;
+      } catch {
+        // Skip invalid photo
+      }
+    }
+
+    doc.setFont(pdfFont, 'bold');
+    doc.setFontSize(20);
+    doc.setTextColor(...accentColor);
+    doc.text(cv.fullName || 'Candidate', textStartX, 42);
+
+    if (cv.headline) {
+      doc.setFont(pdfFont, 'normal');
+      doc.setFontSize(10.5);
+      doc.setTextColor(51, 65, 85);
+      doc.text(cv.headline, textStartX, 60);
+    }
+
+    if (contactLine) {
+      doc.setFont(pdfFont, 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(100, 116, 139);
+      const cLines = doc.splitTextToSize(contactLine, pageWidth - textStartX - margin);
+      doc.text(cLines, textStartX, 78);
+    }
+
+    let ly = 132;
+    let ry = 132;
+
+    const ensureLeftSpace = (needed: number) => {
+      if (ly + needed > pageHeight - 40) {
+        doc.addPage();
+        ly = 44;
+      }
+    };
+
+    const drawSplitHeading = (title: string, x: number, yPos: number, w: number): number => {
+      doc.setFont(pdfFont, 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(...accentColor);
+      doc.text(title.toUpperCase(), x, yPos);
+      doc.setDrawColor(...accentColor);
+      doc.setLineWidth(0.8);
+      doc.line(x, yPos + 5, x + w, yPos + 5);
+      return yPos + 18;
+    };
+
+    // Left Zone (62%): Summary, Experience, Projects
+    if (cv.summary.trim()) {
+      ensureLeftSpace(48);
+      ly = drawSplitHeading(labels.summary, margin, ly, leftW);
+      doc.setFont(pdfFont, 'normal');
+      doc.setFontSize(9.2);
+      doc.setTextColor(30, 41, 59);
+      const sumLines = doc.splitTextToSize(cv.summary, leftW);
+      ensureLeftSpace(sumLines.length * 13 + 8);
+      doc.text(sumLines, margin, ly);
+      ly += sumLines.length * 13 + 14;
+    }
+
+    if (cv.experiences.length > 0) {
+      ensureLeftSpace(48);
+      ly = drawSplitHeading(labels.experience, margin, ly, leftW);
+      for (const exp of cv.experiences) {
+        ensureLeftSpace(42);
+        doc.setFont(pdfFont, 'bold');
+        doc.setFontSize(9.8);
+        doc.setTextColor(15, 23, 42);
+        doc.text(`${exp.role}${exp.company ? ` — ${exp.company}` : ''}`, margin, ly);
+        ly += 12;
+        const meta = [exp.location, exp.period].filter(Boolean).join(' · ');
+        if (meta) {
+          doc.setFont(pdfFont, 'italic');
+          doc.setFontSize(8.5);
+          doc.setTextColor(100, 116, 139);
+          doc.text(meta, margin, ly);
+          ly += 11;
+        }
+        doc.setFont(pdfFont, 'normal');
+        doc.setFontSize(8.8);
+        doc.setTextColor(30, 41, 59);
+        for (const bullet of exp.highlights.filter(Boolean)) {
+          const bLines = doc.splitTextToSize(`• ${bullet}`, leftW - 6);
+          ensureLeftSpace(bLines.length * 12 + 3);
+          doc.text(bLines, margin + 4, ly);
+          ly += bLines.length * 12 + 2;
+        }
+        ly += 8;
+      }
+    }
+
+    if ((cv.projects || []).length > 0) {
+      ensureLeftSpace(40);
+      ly = drawSplitHeading(labels.projects, margin, ly, leftW);
+      for (const p of cv.projects || []) {
+        ensureLeftSpace(30);
+        doc.setFont(pdfFont, 'bold');
+        doc.setFontSize(9.4);
+        doc.setTextColor(15, 23, 42);
+        doc.text(`${p.name}${p.period ? ` (${p.period})` : ''}`, margin, ly);
+        ly += 12;
+        if (p.description) {
+          doc.setFont(pdfFont, 'normal');
+          doc.setFontSize(8.8);
+          doc.setTextColor(30, 41, 59);
+          const dLines = doc.splitTextToSize(p.description, leftW);
+          ensureLeftSpace(dLines.length * 12);
+          doc.text(dLines, margin, ly);
+          ly += dLines.length * 12 + 6;
+        }
+      }
+    }
+
+    // Right Zone (38%): Education, Skills, Soft Skills, Languages, Certifications, Other Info
+    doc.setPage(1);
+    const ensureRightFits = (needed: number) => ry + needed <= pageHeight - 36;
+
+    if (cv.education.length > 0 && ensureRightFits(36)) {
+      ry = drawSplitHeading(labels.education, rightX, ry, rightW);
+      for (const edu of cv.education) {
+        if (!ensureRightFits(28)) break;
+        doc.setFont(pdfFont, 'bold');
+        doc.setFontSize(9.2);
+        doc.setTextColor(15, 23, 42);
+        const degLines = doc.splitTextToSize(edu.degree, rightW);
+        doc.text(degLines, rightX, ry);
+        ry += degLines.length * 12;
+        doc.setFont(pdfFont, 'normal');
+        doc.setFontSize(8.4);
+        doc.setTextColor(71, 85, 105);
+        const instLines = doc.splitTextToSize([edu.institution, edu.location, edu.year].filter(Boolean).join(' · '), rightW);
+        doc.text(instLines, rightX, ry);
+        ry += instLines.length * 11 + 8;
+      }
+    }
+
+    if (cv.skills.length > 0 && ensureRightFits(36)) {
+      ry = drawSplitHeading(labels.skills, rightX, ry, rightW);
+      doc.setFont(pdfFont, 'normal');
+      doc.setFontSize(8.6);
+      doc.setTextColor(30, 41, 59);
+      for (const s of cv.skills.slice(0, 16)) {
+        if (!ensureRightFits(14)) break;
+        const wrapped = doc.splitTextToSize(`• ${s}`, rightW);
+        doc.text(wrapped, rightX, ry);
+        ry += wrapped.length * 11 + 2;
+      }
+      ry += 8;
+    }
+
+    if ((cv.softSkills || []).length > 0 && ensureRightFits(36)) {
+      ry = drawSplitHeading(labels.softSkills, rightX, ry, rightW);
+      doc.setFont(pdfFont, 'normal');
+      doc.setFontSize(8.6);
+      doc.setTextColor(30, 41, 59);
+      for (const sf of (cv.softSkills || []).slice(0, 10)) {
+        if (!ensureRightFits(14)) break;
+        const wrapped = doc.splitTextToSize(`• ${sf}`, rightW);
+        doc.text(wrapped, rightX, ry);
+        ry += wrapped.length * 11 + 2;
+      }
+      ry += 8;
+    }
+
+    if (cv.languages.length > 0 && ensureRightFits(32)) {
+      ry = drawSplitHeading(labels.languages, rightX, ry, rightW);
+      doc.setFont(pdfFont, 'normal');
+      doc.setFontSize(8.6);
+      doc.setTextColor(30, 41, 59);
+      for (const l of cv.languages.slice(0, 8)) {
+        if (!ensureRightFits(14)) break;
+        const wrapped = doc.splitTextToSize(l, rightW);
+        doc.text(wrapped, rightX, ry);
+        ry += wrapped.length * 11 + 3;
+      }
+      ry += 8;
+    }
+
+    if ((cv.certifications || []).length > 0 && ensureRightFits(32)) {
+      ry = drawSplitHeading(labels.certifications, rightX, ry, rightW);
+      doc.setFont(pdfFont, 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(30, 41, 59);
+      for (const c of cv.certifications || []) {
+        if (!ensureRightFits(18)) break;
+        const wrapped = doc.splitTextToSize([c.name, c.issuer, c.year].filter(Boolean).join(' · '), rightW);
+        doc.text(wrapped, rightX, ry);
+        ry += wrapped.length * 11 + 4;
+      }
+      ry += 8;
+    }
+
+    if (cv.otherInfo?.trim() && ensureRightFits(32)) {
+      ry = drawSplitHeading(labels.otherInfo, rightX, ry, rightW);
+      doc.setFont(pdfFont, 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(30, 41, 59);
+      const oLines = doc.splitTextToSize(cv.otherInfo.trim(), rightW);
+      if (ensureRightFits(oLines.length * 11)) {
+        doc.text(oLines, rightX, ry);
+      }
+    }
+
+    return doc;
+  }
+
   // SINGLE / BANNER / FRAMED LAYOUT (student, international, classic, minimalist)
   const margin = palette.mode === 'framed' ? 52 : 46;
   const maxWidth = pageWidth - margin * 2;
@@ -682,6 +940,27 @@ export function buildCvJsPdfDocument(cv: CvDocument, lang: Lang): jsPDF {
     }
   }
 
+  if ((cv.projects || []).length > 0) {
+    drawSectionTitle(labels.projects);
+    for (const p of cv.projects || []) {
+      ensureSpace(30);
+      doc.setFont(pdfFont, 'bold');
+      doc.setFontSize(9.8);
+      doc.setTextColor(6, 19, 47);
+      doc.text(`${p.name}${p.period ? ` (${p.period})` : ''}`, margin, y);
+      y += 12;
+      if (p.description) {
+        doc.setFont(pdfFont, 'normal');
+        doc.setFontSize(9.2);
+        doc.setTextColor(31, 56, 92);
+        const dLines = doc.splitTextToSize(p.description, maxWidth);
+        ensureSpace(dLines.length * 13);
+        doc.text(dLines, margin, y);
+        y += dLines.length * 13 + 7;
+      }
+    }
+  }
+
   if (cv.skills.length > 0) {
     drawSectionTitle(labels.skills);
     doc.setFont(pdfFont, 'normal');
@@ -691,6 +970,17 @@ export function buildCvJsPdfDocument(cv: CvDocument, lang: Lang): jsPDF {
     ensureSpace(skillLines.length * 14);
     doc.text(skillLines, margin, y);
     y += skillLines.length * 14 + 10;
+  }
+
+  if ((cv.softSkills || []).length > 0) {
+    drawSectionTitle(labels.softSkills);
+    doc.setFont(pdfFont, 'normal');
+    doc.setFontSize(9.5);
+    doc.setTextColor(31, 56, 92);
+    const sfLines = doc.splitTextToSize((cv.softSkills || []).join('  ·  '), maxWidth);
+    ensureSpace(sfLines.length * 14);
+    doc.text(sfLines, margin, y);
+    y += sfLines.length * 14 + 10;
   }
 
   if (cv.languages.length > 0) {
@@ -1301,6 +1591,267 @@ export function buildCvWordDocument(cv: CvDocument, lang: Lang): Document {
             },
           },
           children: [layoutTable],
+        },
+      ],
+    });
+  }
+
+  // SPLIT 2-ZONE HEADER + BALANCED 2-COLUMN BODY DOCX LAYOUT
+  if (palette.mode === 'split') {
+    const headerLeft = new Paragraph({
+      spacing: { after: 60 },
+      children: [
+        new TextRun({
+          text: cv.fullName || 'Candidate',
+          bold: true,
+          color: accentHex,
+          size: 40,
+          font: docxFont,
+        }),
+      ],
+    });
+    const headerRole = new Paragraph({
+      spacing: { after: 60 },
+      children: [
+        new TextRun({
+          text: cv.headline || '',
+          color: '475569',
+          size: 21,
+          font: docxFont,
+        }),
+      ],
+    });
+    const headerContact = new Paragraph({
+      children: [
+        new TextRun({
+          text: [cv.email, cv.phone, cv.location, cv.linkedin].filter(Boolean).join('  ·  '),
+          color: '334155',
+          size: 18,
+          font: docxFont,
+        }),
+      ],
+    });
+
+    const headerCells: TableCell[] = [
+      new TableCell({
+        width: { size: photo ? 80 : 100, type: WidthType.PERCENTAGE },
+        shading: { type: ShadingType.CLEAR, fill: 'F8FAFC', color: 'auto' },
+        margins: { top: 200, bottom: 200, left: 220, right: 160 },
+        verticalAlign: VerticalAlign.CENTER,
+        borders: {
+          ...NO_BORDERS,
+          bottom: { style: BorderStyle.SINGLE, size: 12, color: accentHex },
+        },
+        children: [headerLeft, headerRole, headerContact],
+      }),
+    ];
+
+    if (photo) {
+      headerCells.push(
+        new TableCell({
+          width: { size: 20, type: WidthType.PERCENTAGE },
+          shading: { type: ShadingType.CLEAR, fill: 'F8FAFC', color: 'auto' },
+          margins: { top: 160, bottom: 160, left: 80, right: 180 },
+          verticalAlign: VerticalAlign.CENTER,
+          borders: {
+            ...NO_BORDERS,
+            bottom: { style: BorderStyle.SINGLE, size: 12, color: accentHex },
+          },
+          children: [
+            new Paragraph({
+              alignment: AlignmentType.RIGHT,
+              children: [
+                new ImageRun({
+                  data: photo.bytes,
+                  type: photo.type,
+                  transformation: { width: 78, height: 78 },
+                }),
+              ],
+            }),
+          ],
+        })
+      );
+    }
+
+    const leftBodyChildren: Paragraph[] = [];
+    if (cv.summary.trim()) {
+      leftBodyChildren.push(
+        makeSectionHeader(labels.summary, false),
+        new Paragraph({
+          spacing: { after: 100 },
+          children: [new TextRun({ text: cv.summary, color: '334155', size: 19, font: docxFont })],
+        })
+      );
+    }
+    if (cv.experiences.length > 0) {
+      leftBodyChildren.push(makeSectionHeader(labels.experience, false));
+      for (const exp of cv.experiences) {
+        leftBodyChildren.push(
+          new Paragraph({
+            spacing: { before: 80, after: 30 },
+            children: [
+              new TextRun({
+                text: `${exp.role}${exp.company ? ` — ${exp.company}` : ''}`,
+                bold: true,
+                color: '0F172A',
+                size: 20,
+                font: docxFont,
+              }),
+            ],
+          }),
+          new Paragraph({
+            spacing: { after: 45 },
+            children: [
+              new TextRun({
+                text: [exp.location, exp.period].filter(Boolean).join('  ·  '),
+                color: '64748B',
+                size: 17,
+                italics: true,
+                font: docxFont,
+              }),
+            ],
+          })
+        );
+        for (const h of exp.highlights.filter(Boolean)) {
+          leftBodyChildren.push(
+            new Paragraph({
+              bullet: { level: 0 },
+              spacing: { after: 30 },
+              children: [new TextRun({ text: h, color: '334155', size: 18, font: docxFont })],
+            })
+          );
+        }
+      }
+    }
+    if ((cv.projects || []).length > 0) {
+      leftBodyChildren.push(makeSectionHeader(labels.projects, false));
+      for (const p of cv.projects || []) {
+        leftBodyChildren.push(
+          new Paragraph({
+            spacing: { after: 45 },
+            children: [
+              new TextRun({ text: `${p.name}${p.period ? ` (${p.period})` : ''}: `, bold: true, color: '0F172A', size: 18, font: docxFont }),
+              new TextRun({ text: p.description || '', color: '334155', size: 18, font: docxFont }),
+            ],
+          })
+        );
+      }
+    }
+
+    const rightBodyChildren: Paragraph[] = [];
+    if (cv.education.length > 0) {
+      rightBodyChildren.push(makeSectionHeader(labels.education, false));
+      for (const edu of cv.education) {
+        rightBodyChildren.push(
+          new Paragraph({
+            spacing: { before: 60, after: 40 },
+            children: [
+              new TextRun({ text: edu.degree, bold: true, color: '0F172A', size: 18, font: docxFont }),
+              new TextRun({
+                text: `${edu.institution ? `\n${edu.institution}` : ''}${edu.year ? ` (${edu.year})` : ''}`,
+                color: '475569',
+                size: 17,
+                font: docxFont,
+              }),
+            ],
+          })
+        );
+      }
+    }
+    if (cv.skills.length > 0) {
+      rightBodyChildren.push(makeSectionHeader(labels.skills, false));
+      for (const s of cv.skills) {
+        rightBodyChildren.push(
+          new Paragraph({
+            spacing: { after: 30 },
+            children: [new TextRun({ text: `• ${s}`, color: '334155', size: 18, font: docxFont })],
+          })
+        );
+      }
+    }
+    if ((cv.softSkills || []).length > 0) {
+      rightBodyChildren.push(
+        makeSectionHeader(labels.softSkills, false),
+        new Paragraph({
+          spacing: { after: 60 },
+          children: [new TextRun({ text: (cv.softSkills || []).join(' · '), color: '334155', size: 18, font: docxFont })],
+        })
+      );
+    }
+    if (cv.languages.length > 0) {
+      rightBodyChildren.push(
+        makeSectionHeader(labels.languages, false),
+        new Paragraph({
+          spacing: { after: 60 },
+          children: [new TextRun({ text: cv.languages.join(' · '), color: '334155', size: 18, font: docxFont })],
+        })
+      );
+    }
+    if ((cv.certifications || []).length > 0) {
+      rightBodyChildren.push(makeSectionHeader(labels.certifications, false));
+      for (const c of cv.certifications || []) {
+        rightBodyChildren.push(
+          new Paragraph({
+            spacing: { after: 35 },
+            children: [new TextRun({ text: `${c.name}${c.year ? ` (${c.year})` : ''}`, color: '334155', size: 18, font: docxFont })],
+          })
+        );
+      }
+    }
+    if (cv.otherInfo?.trim()) {
+      rightBodyChildren.push(
+        makeSectionHeader(labels.otherInfo, false),
+        new Paragraph({
+          spacing: { after: 60 },
+          children: [new TextRun({ text: cv.otherInfo.trim(), color: '475569', size: 18, font: docxFont })],
+        })
+      );
+    }
+
+    return new Document({
+      creator: 'JOBFOUNDS',
+      title: `${cv.fullName} — CV`,
+      sections: [
+        {
+          properties: { page: { margin: { top: 360, bottom: 360, left: 360, right: 360 } } },
+          children: [
+            new Table({
+              width: { size: 100, type: WidthType.PERCENTAGE },
+              borders: NO_BORDERS,
+              rows: [new TableRow({ children: headerCells })],
+            }),
+            new Table({
+              width: { size: 100, type: WidthType.PERCENTAGE },
+              borders: {
+                ...NO_BORDERS,
+                insideHorizontal: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+                insideVertical: { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' },
+              },
+              rows: [
+                new TableRow({
+                  children: [
+                    new TableCell({
+                      width: { size: 62, type: WidthType.PERCENTAGE },
+                      margins: { top: 200, bottom: 200, left: 160, right: 200 },
+                      verticalAlign: VerticalAlign.TOP,
+                      borders: NO_BORDERS,
+                      children: leftBodyChildren,
+                    }),
+                    new TableCell({
+                      width: { size: 38, type: WidthType.PERCENTAGE },
+                      margins: { top: 200, bottom: 200, left: 200, right: 160 },
+                      verticalAlign: VerticalAlign.TOP,
+                      borders: {
+                        ...NO_BORDERS,
+                        left: { style: BorderStyle.SINGLE, size: 4, color: 'E2E8F0' },
+                      },
+                      children: rightBodyChildren,
+                    }),
+                  ],
+                }),
+              ],
+            }),
+          ],
         },
       ],
     });

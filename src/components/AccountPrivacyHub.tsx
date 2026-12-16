@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   Cloud,
   CreditCard,
-  Download,
   ExternalLink,
   Globe,
   Loader2,
@@ -14,16 +13,11 @@ import {
   RefreshCw,
   Shield,
   Ticket,
-  Trash2,
   X,
 } from 'lucide-react';
 import {
   AccountRole,
-  CandidateProfile,
-  CvDocument,
   Lang,
-  TrackedApplication,
-  WatchlistItem,
 } from '../types';
 import { L, SUPPORTED_LANGUAGES, t } from '../i18n';
 import {
@@ -31,10 +25,8 @@ import {
   changeBillingPlan,
   createBillingCheckout,
   fetchBillingStatus,
-  fetchUserGeoConsentApi,
   openBillingPortal,
   redeemPromoCodeApi,
-  saveUserGeoConsentApi,
   syncBillingStatus,
 } from '../utils/api';
 import { safeExternalUrl } from '../utils/safeUrl';
@@ -55,15 +47,7 @@ interface AccountPrivacyHubProps {
   onSaveCompanyInfo: (name: string, website: string) => void;
   onSignIn: () => void;
   onSignOut: () => void;
-  onDeleteAllData: () => Promise<void>;
   onBillingUpdated?: (status: BillingStatusResponse) => void;
-  onOpenCookiePrefs?: () => void;
-  exportPayload: {
-    profile: CandidateProfile;
-    cvVersions: CvDocument[];
-    applications: TrackedApplication[];
-    watchlist: WatchlistItem[];
-  };
 }
 
 export function AccountPrivacyHub({
@@ -81,14 +65,9 @@ export function AccountPrivacyHub({
   onSaveCompanyInfo,
   onSignIn,
   onSignOut,
-  onDeleteAllData,
   onBillingUpdated,
-  onOpenCookiePrefs,
-  exportPayload,
 }: AccountPrivacyHubProps) {
   const tr = t(lang);
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const [billing, setBilling] = useState<BillingStatusResponse | null>(null);
   const [billingLoading, setBillingLoading] = useState(true);
   const [billingLoadError, setBillingLoadError] = useState<string | null>(null);
@@ -98,108 +77,10 @@ export function AccountPrivacyHub({
     url: string;
     label: string;
   } | null>(null);
-  const [gpsConsent, setGpsConsent] = useState(false);
-  const [gpsCoords, setGpsCoords] = useState<{ lat: number; lng: number } | null>(null);
-  const [gpsBusy, setGpsBusy] = useState(false);
-  const [gpsStatusMsg, setGpsStatusMsg] = useState<string | null>(null);
   const [promoCodeInput, setPromoCodeInput] = useState('');
   const [promoSubmitting, setPromoSubmitting] = useState(false);
   const [promoError, setPromoError] = useState<string | null>(null);
   const [promoSuccess, setPromoSuccess] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!user?.uid) return;
-    fetchUserGeoConsentApi()
-      .then((res) => {
-        setGpsConsent(Boolean(res.gpsConsentGranted));
-        if (res.gpsConsentGranted && res.gpsLat !== null && res.gpsLng !== null) {
-          setGpsCoords({ lat: res.gpsLat, lng: res.gpsLng });
-        } else {
-          setGpsCoords(null);
-        }
-      })
-      .catch(() => {});
-  }, [user?.uid]);
-
-  const handleToggleExplicitGpsConsent = async (enable: boolean) => {
-    if (!user) return;
-    setGpsStatusMsg(null);
-    if (!enable) {
-      setGpsBusy(true);
-      try {
-        await saveUserGeoConsentApi({ consentGranted: false, lat: null, lng: null });
-        setGpsConsent(false);
-        setGpsCoords(null);
-        setGpsStatusMsg(
-          L(
-            lang,
-            'Consentement GPS révoqué et coordonnées effacées.',
-            'GPS consent revoked and coordinates erased.'
-          )
-        );
-      } catch {
-        setGpsStatusMsg(
-          L(lang, 'Impossible de mettre à jour votre préférence.', 'Failed to update preference.')
-        );
-      } finally {
-        setGpsBusy(false);
-      }
-      return;
-    }
-
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setGpsStatusMsg(
-        L(
-          lang,
-          'La géolocalisation n’est pas disponible sur ce navigateur.',
-          'Geolocation is not supported by this browser.'
-        )
-      );
-      return;
-    }
-
-    setGpsBusy(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        try {
-          const saved = await saveUserGeoConsentApi({
-            consentGranted: true,
-            lat: pos.coords.latitude,
-            lng: pos.coords.longitude,
-            accuracyM: pos.coords.accuracy,
-          });
-          setGpsConsent(saved.gpsConsentGranted);
-          if (saved.gpsLat !== null && saved.gpsLng !== null) {
-            setGpsCoords({ lat: saved.gpsLat, lng: saved.gpsLng });
-          }
-          setGpsStatusMsg(
-            L(
-              lang,
-              'Position GPS enregistrée avec votre consentement explicite.',
-              'GPS coordinates saved with your explicit consent.'
-            )
-          );
-        } catch {
-          setGpsStatusMsg(
-            L(lang, 'Erreur lors de l’enregistrement GPS.', 'Error saving GPS consent.')
-          );
-        } finally {
-          setGpsBusy(false);
-        }
-      },
-      () => {
-        setGpsBusy(false);
-        setGpsStatusMsg(
-          L(
-            lang,
-            'Autorisation GPS refusée par le navigateur. Aucune coordonnée collectée.',
-            'Browser geolocation permission denied. No coordinates collected.'
-          )
-        );
-      },
-      { enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 }
-    );
-  };
 
   const openStripeUrlSafely = (rawUrl: string, label: string) => {
     const safeUrl = safeExternalUrl(rawUrl);
@@ -447,42 +328,6 @@ export function AccountPrivacyHub({
     }
   };
 
-  const handleExportGdprJson = () => {
-    const blob = new Blob(
-      [
-        JSON.stringify(
-          {
-            exportedAt: new Date().toISOString(),
-            platform: 'JOBFOUNDS',
-            account: user ? { email: user.email, displayName: user.displayName, accountRole } : 'Local Session',
-            ...exportPayload,
-          },
-          null,
-          2
-        ),
-      ],
-      { type: 'application/json' }
-    );
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `JOB_FONDS_Personal_Data_${new Date().toISOString().slice(0, 10)}.json`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  };
-
-  const handleConfirmDelete = async () => {
-    setDeleting(true);
-    try {
-      await onDeleteAllData();
-      setConfirmDelete(false);
-    } finally {
-      setDeleting(false);
-    }
-  };
-
   return (
     <div className="space-y-6">
       <section className="bg-white border border-jf-border rounded-xl p-6 space-y-2">
@@ -655,110 +500,6 @@ export function AccountPrivacyHub({
               </span>
             </label>
 
-            <div className="md:col-span-2 pt-3 border-t border-slate-100 flex flex-wrap items-start justify-between gap-3">
-              <div className="space-y-0.5 max-w-xl">
-                <div className="text-sm font-medium text-slate-900">
-                  {L(
-                    lang,
-                    'Partage facultatif de position GPS précise (consentement explicite)',
-                    'Optional precise GPS location sharing (explicit opt-in)'
-                  )}
-                </div>
-                <p className="text-xs text-slate-500 leading-relaxed">
-                  {L(
-                    lang,
-                    'Désactivé par défaut. JOBFOUNDS n’active jamais la géolocalisation GPS en arrière-plan sans votre accord explicite. Vous pouvez révoquer et effacer vos coordonnées à tout moment.',
-                    'Disabled by default. JOBFOUNDS never collects background GPS without explicit consent. You can revoke and erase your coordinates anytime.'
-                  )}
-                </p>
-                {gpsCoords && (
-                  <p className="text-[11px] font-mono text-emerald-700">
-                    GPS actif : {gpsCoords.lat.toFixed(4)}, {gpsCoords.lng.toFixed(4)}
-                  </p>
-                )}
-                {gpsStatusMsg && <p className="text-xs text-jf-blue font-medium">{gpsStatusMsg}</p>}
-              </div>
-              <button
-                type="button"
-                disabled={!user || gpsBusy}
-                onClick={() => void handleToggleExplicitGpsConsent(!gpsConsent)}
-                className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
-                  gpsConsent
-                    ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
-                    : 'border-jf-border bg-white text-jf-navy hover:bg-jf-ice'
-                }`}
-              >
-                {gpsBusy
-                  ? L(lang, 'Traitement…', 'Processing…')
-                  : gpsConsent
-                    ? L(lang, 'Révoquer et effacer mon GPS', 'Revoke & erase GPS')
-                    : L(lang, 'Partager ma position GPS', 'Share precise GPS')}
-              </button>
-            </div>
-          </div>
-
-          <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-4">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={handleExportGdprJson}
-                className="px-4 py-2 text-xs font-medium text-jf-dark bg-jf-ice hover:bg-jf-soft rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>
-                  {L(
-                    lang,
-                    'Exporter toutes mes données (JSON RGPD)',
-                    'Export All Personal Data (GDPR JSON)'
-                  )}
-                </span>
-              </button>
-
-              {onOpenCookiePrefs && (
-                <button
-                  type="button"
-                  onClick={onOpenCookiePrefs}
-                  className="px-4 py-2 text-xs font-medium text-jf-navy bg-white hover:bg-jf-ice border border-jf-border rounded-lg inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Shield className="w-3.5 h-3.5 text-jf-blue" />
-                  <span>{L(lang, 'Gérer mes cookies', 'Cookie Preferences')}</span>
-                </button>
-              )}
-            </div>
-
-            {!confirmDelete ? (
-              <button
-                type="button"
-                onClick={() => setConfirmDelete(true)}
-                className="px-4 py-2 text-xs font-medium text-jf-navy bg-jf-soft/75 hover:bg-jf-soft border border-jf-dark/30 rounded-lg inline-flex items-center gap-1.5"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>
-                  {L(lang, 'Supprimer mes données personnelles', 'Erase My Personal Data')}
-                </span>
-              </button>
-            ) : (
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-jf-navy">
-                  {L(lang, 'Confirmer la suppression définitive ?', 'Confirm permanent erasure?')}
-                </span>
-                <button
-                  type="button"
-                  disabled={deleting}
-                  onClick={handleConfirmDelete}
-                  className="px-3 py-1.5 text-xs font-medium text-white bg-jf-navy hover:bg-jf-dark rounded-lg"
-                >
-                  {L(lang, 'Supprimer', 'Confirm Erase')}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmDelete(false)}
-                  className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-jf-navy"
-                >
-                  {L(lang, 'Annuler', 'Cancel')}
-                </button>
-              </div>
-            )}
           </div>
         </section>
 
