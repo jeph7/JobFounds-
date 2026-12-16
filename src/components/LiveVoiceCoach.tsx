@@ -15,14 +15,18 @@ import {
   Minimize2,
   PhoneCall,
   PhoneOff,
+  Play,
   RefreshCw,
   RotateCcw,
   Send,
   ShieldCheck,
   SkipForward,
+  Square,
   Video,
   Volume2,
 } from 'lucide-react';
+import recruiterAiFemaleImg from '../assets/images/recruiter_ai_female.jpg';
+import recruiterAiMaleImg from '../assets/images/recruiter_ai_male.jpg';
 import { auth } from '../firebase';
 import {
   type BehavioralObservationSnapshot,
@@ -202,6 +206,10 @@ export function LiveVoiceCoach({
   const [coachThinking, setCoachThinking] = useState(false);
   const [speechEnergy, setSpeechEnergy] = useState(0);
   const [speechBands, setSpeechBands] = useState<number[]>([0, 0, 0, 0, 0, 0, 0]);
+  const [previewSpeaking, setPreviewSpeaking] = useState(false);
+  const [previewEnergy, setPreviewEnergy] = useState(0);
+  const [previewBands, setPreviewBands] = useState<number[]>([0, 0, 0, 0, 0, 0, 0]);
+  const [previewCaption, setPreviewCaption] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
   const [textFollowUp, setTextFollowUp] = useState('');
@@ -224,17 +232,157 @@ export function LiveVoiceCoach({
   const elapsedSecondsRef = useRef(0);
   const transcriptRef = useRef<TranscriptEntry[]>([]);
   const coachSpeakingRef = useRef(false);
+  const previewSpeakingRef = useRef(false);
+  const previewRafRef = useRef<number | null>(null);
+  const previewTimeoutRef = useRef<number | null>(null);
+  const wordBoundaryBoostRef = useRef(0);
   const nextStartTimeRef = useRef(0);
   const activeSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
 
   mutedRef.current = muted;
   coachSpeakingRef.current = coachSpeaking;
+  previewSpeakingRef.current = previewSpeaking;
   elapsedSecondsRef.current = elapsedSeconds;
   transcriptRef.current = transcript;
 
+  const stopAvatarPreview = useCallback(() => {
+    if (previewRafRef.current !== null) {
+      window.cancelAnimationFrame(previewRafRef.current);
+      previewRafRef.current = null;
+    }
+    if (previewTimeoutRef.current !== null) {
+      window.clearTimeout(previewTimeoutRef.current);
+      previewTimeoutRef.current = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore synthesis cancellation errors
+      }
+    }
+    wordBoundaryBoostRef.current = 0;
+    setPreviewSpeaking(false);
+    setPreviewEnergy(0);
+    setPreviewBands([0, 0, 0, 0, 0, 0, 0]);
+    setPreviewCaption('');
+  }, []);
+
+  const startAvatarPreview = useCallback(
+    (targetPersona?: AvatarPersona) => {
+      if (status !== 'idle') return;
+      const personaChoice: AvatarPersona = targetPersona ?? avatarPersona;
+      stopAvatarPreview();
+
+      const sampleText =
+        personaChoice === 'female'
+          ? L(
+              lang,
+              'Bonjour, je suis votre recruteuse IA JOBFOUNDS. Présentez-moi votre parcours et vos réalisations marquantes.',
+              'Hello, I am your JOBFOUNDS AI recruiter. Tell me about your background and key achievements.'
+            )
+          : L(
+              lang,
+              'Bonjour, je suis votre recruteur IA JOBFOUNDS. Expliquez-moi comment vous avez mené votre dernier projet clé.',
+              'Hello, I am your JOBFOUNDS AI recruiter. Walk me through how you led your latest key project.'
+            );
+
+      setPreviewSpeaking(true);
+      setPreviewCaption(sampleText);
+
+      const startedAt = performance.now();
+      const words = sampleText.split(/\s+/).filter(Boolean);
+      const estimatedMs = Math.max(4200, Math.min(7800, words.length * 420));
+
+      const animateSyllables = (now: number) => {
+        const elapsed = now - startedAt;
+        const t = elapsed / 1000;
+        const wordIdx = Math.min(words.length - 1, Math.floor(elapsed / 340));
+        const wordLenFactor = Math.min(1.15, 0.72 + ((words[wordIdx]?.length ?? 5) % 6) * 0.08);
+        // Sharp inter-word gaps + syllable pulses so mouth physically closes & opens on each word
+        const syllableWave = Math.max(
+          0,
+          Math.sin(t * 14.2) * 0.55 + Math.sin(t * 7.4 + 0.6) * 0.45
+        );
+        const pauseGate = Math.sin(t * 2.9) > -0.62 ? 1 : 0.08;
+        wordBoundaryBoostRef.current *= 0.84;
+        const energy = Math.min(
+          1,
+          Math.max(0.02, (syllableWave * wordLenFactor * pauseGate + wordBoundaryBoostRef.current) * 0.92)
+        );
+
+        setPreviewEnergy(energy);
+        setPreviewBands([
+          Math.min(1, energy * 0.75),
+          Math.min(1, energy * 1.05),
+          Math.min(1, energy * 1.1),
+          Math.min(1, energy * 0.92),
+          Math.min(1, energy * 1.0),
+          Math.min(1, energy * 0.78),
+          Math.min(1, energy * 0.6),
+        ]);
+
+        if (elapsed < estimatedMs + 1500) {
+          previewRafRef.current = window.requestAnimationFrame(animateSyllables);
+        }
+      };
+
+      previewRafRef.current = window.requestAnimationFrame(animateSyllables);
+
+      let usingSpeechApi = false;
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        try {
+          const utterance = new SpeechSynthesisUtterance(sampleText);
+          utterance.lang = lang === 'fr' ? 'fr-FR' : 'en-US';
+          const availableVoices = window.speechSynthesis.getVoices();
+          const langPrefix = lang === 'fr' ? 'fr' : 'en';
+          const langVoices = availableVoices.filter((v) =>
+            v.lang.toLowerCase().startsWith(langPrefix)
+          );
+          const matchingVoice = langVoices.find((v) =>
+            personaChoice === 'female'
+              ? /female|femme|amelie|audrey|thomas.*no|denise|julie|samantha|victoria|karen|zira|hortense/i.test(
+                  v.name
+                )
+              : /male|homme|thomas|paul|henri|daniel|alex|david|mark|george|nicolas/i.test(v.name)
+          );
+          if (matchingVoice) {
+            utterance.voice = matchingVoice;
+          } else if (langVoices.length > 0) {
+            utterance.voice = langVoices[0];
+          }
+          utterance.pitch = personaChoice === 'female' ? 1.1 : 0.86;
+          utterance.rate = 0.98;
+          utterance.onboundary = () => {
+            wordBoundaryBoostRef.current = 0.45;
+          };
+          utterance.onend = () => {
+            stopAvatarPreview();
+          };
+          utterance.onerror = () => {
+            stopAvatarPreview();
+          };
+          window.speechSynthesis.speak(utterance);
+          usingSpeechApi = true;
+        } catch {
+          usingSpeechApi = false;
+        }
+      }
+
+      previewTimeoutRef.current = window.setTimeout(
+        () => {
+          stopAvatarPreview();
+        },
+        usingSpeechApi ? estimatedMs + 1600 : estimatedMs
+      );
+    },
+    [avatarPersona, lang, status, stopAvatarPreview]
+  );
+
   // Bidirectional Gender Sync: Avatar <-> Voice always match cleanly
   const handleSelectAvatarPersona = (nextPersona: AvatarPersona) => {
+    stopAvatarPreview();
     setAvatarPersona(nextPersona);
     if (nextPersona === 'female' && getVoiceGender(voiceName) !== 'female') {
       setVoiceName('Zephyr');
@@ -244,18 +392,15 @@ export function LiveVoiceCoach({
   };
 
   const handleSelectVoice = (nextVoice: VoiceName) => {
+    stopAvatarPreview();
     setVoiceName(nextVoice);
-    if (avatarPersona !== 'robot') {
-      setAvatarPersona(getVoiceGender(nextVoice));
-    }
+    setAvatarPersona(getVoiceGender(nextVoice));
   };
 
   const recruiterLabel =
     avatarPersona === 'female'
-      ? L(lang, 'Recruteuse IA', 'AI Recruiter')
-      : avatarPersona === 'robot'
-        ? L(lang, 'Robot Recruteur IA', 'AI Robot Recruiter')
-        : L(lang, 'Recruteur IA', 'AI Recruiter');
+      ? L(lang, 'IA Féminine (Recruteuse)', 'Female AI Recruiter')
+      : L(lang, 'IA Masculine (Recruteur)', 'Male AI Recruiter');
 
   const candidateTranscriptText = useMemo(
     () =>
@@ -330,9 +475,10 @@ export function LiveVoiceCoach({
     }
   }, [cameraEnabled, immersiveFullscreen, status]);
 
-  // Real-time 60fps AnalyserNode Lip Sync loop driving the AI Recruiter Avatar mouth & bands
+  // Real-time 60fps AnalyserNode Lip Sync loop driving word-by-word jaw opening & vocal bands
   useEffect(() => {
     const freqData = new Uint8Array(32);
+    let smoothedEnergy = 0;
 
     const sampleAudio = () => {
       const analyser = outputAnalyserRef.current;
@@ -342,19 +488,23 @@ export function LiveVoiceCoach({
         for (let i = 1; i < 16; i += 1) {
           energySum += freqData[i];
         }
-        const normalized = Math.min(1, (energySum / (15 * 255)) * 2.15);
-        setSpeechEnergy(normalized);
+        const raw = energySum / (15 * 255);
+        // Noise-floor gate + nonlinear speech envelope so the mouth closes between words and opens crisply on syllables
+        const gated = raw > 0.04 ? Math.min(1, Math.pow((raw - 0.04) * 2.45, 0.84)) : 0;
+        smoothedEnergy = smoothedEnergy * 0.34 + gated * 0.66;
+        setSpeechEnergy(smoothedEnergy);
         setSpeechBands([
-          Math.min(1, (freqData[1] / 255) * 1.6),
-          Math.min(1, (freqData[3] / 255) * 1.8),
-          Math.min(1, (freqData[5] / 255) * 1.9),
-          Math.min(1, (freqData[7] / 255) * 1.85),
-          Math.min(1, (freqData[9] / 255) * 1.75),
-          Math.min(1, (freqData[12] / 255) * 1.6),
-          Math.min(1, (freqData[15] / 255) * 1.45),
+          Math.min(1, Math.max(0, (freqData[1] / 255 - 0.04) * 1.7)),
+          Math.min(1, Math.max(0, (freqData[3] / 255 - 0.04) * 1.95)),
+          Math.min(1, Math.max(0, (freqData[5] / 255 - 0.04) * 2.05)),
+          Math.min(1, Math.max(0, (freqData[7] / 255 - 0.04) * 1.95)),
+          Math.min(1, Math.max(0, (freqData[9] / 255 - 0.04) * 1.85)),
+          Math.min(1, Math.max(0, (freqData[12] / 255 - 0.04) * 1.7)),
+          Math.min(1, Math.max(0, (freqData[15] / 255 - 0.04) * 1.55)),
         ]);
-      } else {
-        setSpeechEnergy((prev) => (prev > 0.02 ? prev * 0.72 : 0));
+      } else if (!previewSpeakingRef.current) {
+        smoothedEnergy = smoothedEnergy > 0.02 ? smoothedEnergy * 0.72 : 0;
+        setSpeechEnergy(smoothedEnergy);
       }
       lipSyncRafRef.current = window.requestAnimationFrame(sampleAudio);
     };
@@ -547,6 +697,7 @@ export function LiveVoiceCoach({
       manualStopRef.current = true;
       activeRef.current = false;
       setReconnecting(false);
+      stopAvatarPreview();
       stopQueuedPlayback();
 
       if (processorRef.current) {
@@ -600,7 +751,7 @@ export function LiveVoiceCoach({
       setCoachThinking(false);
       setStatus('idle');
     },
-    [stopCameraStream, stopQueuedPlayback]
+    [stopAvatarPreview, stopCameraStream, stopQueuedPlayback]
   );
 
   useEffect(() => {
@@ -610,6 +761,7 @@ export function LiveVoiceCoach({
   }, [teardownSession]);
 
   const handleStartVoiceSession = async (launchImmersive = false) => {
+    stopAvatarPreview();
     manualStopRef.current = false;
     autoReconnectCountRef.current = 0;
     setReconnecting(false);
@@ -707,12 +859,7 @@ export function LiveVoiceCoach({
         .filter(Boolean)
         .join(' · ');
 
-      const resolvedGender: 'female' | 'male' =
-        avatarPersona === 'male'
-          ? 'male'
-          : avatarPersona === 'female'
-            ? 'female'
-            : getVoiceGender(voiceName);
+      const resolvedGender: 'female' | 'male' = avatarPersona === 'male' ? 'male' : 'female';
 
       const openLiveSocket = async (resumeContext?: string) => {
         if (manualStopRef.current) return;
@@ -882,18 +1029,26 @@ export function LiveVoiceCoach({
     void onGenerateReport(mapped, behavioralSnapshot);
   };
 
+  const isPreviewActive = status === 'idle' && previewSpeaking;
   const avatarState: AvatarState =
     status === 'connecting'
       ? 'connecting'
       : status === 'idle'
-        ? 'idle'
+        ? isPreviewActive
+          ? 'speaking'
+          : 'idle'
         : coachSpeaking
           ? 'speaking'
           : coachThinking
             ? 'thinking'
             : 'listening';
 
-  const avatarExpression = inferExpression(status, coachSpeaking, coachThinking, lastCoachCaption);
+  const avatarExpression: AvatarExpression = isPreviewActive
+    ? 'welcoming'
+    : inferExpression(status, coachSpeaking, coachThinking, lastCoachCaption);
+  const effectiveSpeechEnergy = isPreviewActive ? previewEnergy : speechEnergy;
+  const effectiveSpeechBands = isPreviewActive ? previewBands : speechBands;
+  const effectiveCaption = isPreviewActive ? previewCaption : lastCoachCaption;
   const roleLabel = `${role || profile.currentTitle || L(lang, 'Entretien simulé', 'Mock Interview')}${company.trim() ? ` · ${company.trim()}` : ''}`;
 
   const candidatePipNode = cameraEnabled ? (
@@ -1059,11 +1214,11 @@ export function LiveVoiceCoach({
               persona={avatarPersona}
               state={reconnecting ? 'connecting' : avatarState}
               expression={avatarExpression}
-              speechEnergy={speechEnergy}
-              speechBands={speechBands}
+              speechEnergy={effectiveSpeechEnergy}
+              speechBands={effectiveSpeechBands}
               candidateMicEnergy={muted ? 0 : micLevel / 100}
               roleLabel={roleLabel}
-              liveCaption={lastCoachCaption}
+              liveCaption={effectiveCaption}
               immersive={immersiveFullscreen}
               pipOverlay={candidatePipNode}
             />
@@ -1278,8 +1433,8 @@ export function LiveVoiceCoach({
         {/* Settings, Format Selection, Explicit Consent & Full Transcript (hidden while in fullscreen stage) */}
         {!immersiveFullscreen && (
           <>
-            {/* Recruiter Avatar & Voice Gender Sync Bar */}
-            <div className="p-3.5 rounded-xl bg-jf-ice/60 border border-jf-border flex flex-col md:flex-row md:items-center justify-between gap-3">
+            {/* Recruiter Avatar & Voice Gender Sync Bar (Female / Male AI Models + Voice & Lip-Sync Preview) */}
+            <div className="p-3.5 rounded-xl bg-jf-ice/60 border border-jf-border flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="space-y-0.5">
                 <div className="text-xs font-semibold text-jf-navy">
                   {L(lang, 'Choisissez votre interlocuteur IA', 'Choose Your AI Interviewer')}
@@ -1287,47 +1442,68 @@ export function LiveVoiceCoach({
                 <p className="text-[11px] text-slate-600">
                   {L(
                     lang,
-                    'L’avatar et la voix se synchronisent automatiquement (Femme -> voix féminine, Homme -> voix masculine).',
-                    'Avatar and voice stay automatically matched (Female -> female voice, Male -> male voice).'
+                    'Sélectionnez le modèle féminin ou masculin : la voix, le mouvement des lèvres et les gestes s’adaptent instantanément.',
+                    'Select the female or male AI model: voice, lip-sync articulation, and gestures adapt automatically.'
                   )}
                 </p>
               </div>
-              <div className="grid grid-cols-3 gap-1.5 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 <button
                   type="button"
                   disabled={status !== 'idle'}
                   onClick={() => handleSelectAvatarPersona('female')}
-                  className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-60 cursor-pointer ${
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap inline-flex items-center gap-2 disabled:opacity-60 cursor-pointer ${
                     avatarPersona === 'female'
                       ? 'bg-jf-navy text-white border-jf-navy'
                       : 'bg-white text-jf-navy border-jf-border hover:bg-jf-soft'
                   }`}
                 >
-                  {L(lang, 'Recruteuse (Femme)', 'Female Recruiter')}
+                  <img
+                    src={recruiterAiFemaleImg}
+                    alt={L(lang, 'IA Féminine', 'Female AI')}
+                    referrerPolicy="no-referrer"
+                    className="w-7 h-7 rounded-full object-cover object-top border border-sky-400/50 shrink-0"
+                  />
+                  <span>{L(lang, 'IA Féminine (Femme)', 'Female AI')}</span>
                 </button>
                 <button
                   type="button"
                   disabled={status !== 'idle'}
                   onClick={() => handleSelectAvatarPersona('male')}
-                  className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-60 cursor-pointer ${
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap inline-flex items-center gap-2 disabled:opacity-60 cursor-pointer ${
                     avatarPersona === 'male'
                       ? 'bg-jf-navy text-white border-jf-navy'
                       : 'bg-white text-jf-navy border-jf-border hover:bg-jf-soft'
                   }`}
                 >
-                  {L(lang, 'Recruteur (Homme)', 'Male Recruiter')}
+                  <img
+                    src={recruiterAiMaleImg}
+                    alt={L(lang, 'IA Masculine', 'Male AI')}
+                    referrerPolicy="no-referrer"
+                    className="w-7 h-7 rounded-full object-cover object-top border border-sky-400/50 shrink-0"
+                  />
+                  <span>{L(lang, 'IA Masculine (Homme)', 'Male AI')}</span>
                 </button>
                 <button
                   type="button"
                   disabled={status !== 'idle'}
-                  onClick={() => handleSelectAvatarPersona('robot')}
-                  className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap disabled:opacity-60 cursor-pointer ${
-                    avatarPersona === 'robot'
-                      ? 'bg-jf-navy text-white border-jf-navy'
-                      : 'bg-white text-jf-navy border-jf-border hover:bg-jf-soft'
+                  onClick={() => (isPreviewActive ? stopAvatarPreview() : startAvatarPreview())}
+                  className={`px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer ${
+                    isPreviewActive
+                      ? 'bg-sky-600 text-white border-sky-700 hover:bg-sky-700'
+                      : 'bg-white text-jf-blue border-jf-blue/35 hover:bg-jf-soft'
                   }`}
                 >
-                  {L(lang, 'Robot IA', 'AI Robot')}
+                  {isPreviewActive ? (
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                  )}
+                  <span>
+                    {isPreviewActive
+                      ? L(lang, 'Stopper l’aperçu', 'Stop Preview')
+                      : L(lang, 'Tester l’avatar', 'Preview Avatar')}
+                  </span>
                 </button>
               </div>
             </div>
